@@ -691,10 +691,6 @@ def _memory_stats_gb() -> tuple[float | None, float | None]:
         return None, None
 
 
-def ram_total_gb() -> float | None:
-    return _memory_stats_gb()[0]
-
-
 def ram_available_gb() -> float | None:
     return _memory_stats_gb()[1]
 

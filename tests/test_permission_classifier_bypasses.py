@@ -11,10 +11,8 @@
 import http.client
 import json
 import socket
-import tempfile
 import threading
 import unittest
-from pathlib import Path
 from unittest import mock
 
 import agent
