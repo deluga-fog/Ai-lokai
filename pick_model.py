@@ -2,7 +2,7 @@
 """Выбор модели для сервера KoboldCpp, как выбор чата в агенте.
 Список берётся из папки models\\, Enter - последняя выбранная модель.
 Последний выбранный контекст сохраняется в agent_context.bat и используется для всех моделей.
-Перед запуском выбирается режим агента: обычный чат или генерация текстовых промтов Animagine XL 4.0 Opt."""
+Перед запуском выбирается режим: обычный чат, Blender или текстовые промты Animagine XL 4.0 Opt."""
 import os
 import re
 import signal
@@ -31,6 +31,7 @@ VOICE_MODEL_CONFIG_FILE = ROOT / "voice_models.conf"
 LAST = ROOT / "last_model.txt"
 LAST_REVIEWER = ROOT / "last_reviewer_model.txt"
 WORK_MODE_FILE = ROOT / "agent_work_mode.txt"
+BLENDER_PATH_FILE = ROOT / "blender_path.txt"
 VISION_FILE = ROOT / "vision_mode.txt"
 PRIMARY_STATE_FILE = ROOT / "primary_server.conf"
 REVIEWER_CONFIG_FILE = ROOT / "agent_reviewer.conf"
@@ -47,6 +48,7 @@ PRIMARY_PORT, REVIEWER_PORT = 5001, 5002
 # Keep the established six-minute startup limit; the readiness probe below must
 # check loopback directly rather than extending this timeout when a proxy interferes.
 SERVER_START_TIMEOUT = 360
+MODE_BLENDER = "blender"
 MODE_CHAT = "chat"
 MODE_ANIMAGINE_PROMPT = "animagine_prompt"
 DRY = os.environ.get("PICK_DRY") == "1"  # для проверки: только печатает команду
@@ -118,6 +120,8 @@ def load_work_mode() -> str:
         value = WORK_MODE_FILE.read_text(encoding="ascii").strip().lower()
     except OSError:
         return MODE_CHAT
+    if value == MODE_BLENDER:
+        return MODE_BLENDER
     return MODE_ANIMAGINE_PROMPT if value in ("animagine_prompt", "prompt", "2") else MODE_CHAT
 
 
@@ -130,18 +134,44 @@ def parse_work_mode(text: str, default: str = MODE_CHAT) -> str:
         return MODE_CHAT
     if value in ("2", "prompt", "animagine", "animagine_prompt", "промт", "промты"):
         return MODE_ANIMAGINE_PROMPT
-    raise ValueError("введи 1 для обычного чата или 2 для генерации промтов Animagine")
+    if value in ("3", "blender", "блендер"):
+        return MODE_BLENDER
+    raise ValueError("введи 1 для чата, 2 для промтов Animagine или 3 для Blender")
+
+
+def ensure_blender_path() -> Path:
+    """Сохраняет выбранный пользователем полный путь к blender.exe, не запускает его."""
+    try:
+        saved = BLENDER_PATH_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        saved = ""
+    if saved:
+        candidate = Path(saved)
+        if candidate.is_absolute() and candidate.name.lower() == "blender.exe" and candidate.is_file():
+            print(f"Blender: {candidate}")
+            return candidate
+        print("Сохранённый Blender не найден; укажи актуальный путь.")
+    raw = input('Полный путь к blender.exe (например C:\\Program Files\\Blender Foundation\\Blender 4.0\\blender.exe): ').strip().strip('"')
+    candidate = Path(raw)
+    if not candidate.is_absolute() or candidate.name.lower() != "blender.exe" or not candidate.is_file():
+        raise ValueError("укажи полный путь к существующему blender.exe")
+    BLENDER_PATH_FILE.write_text(str(candidate), encoding="utf-8")
+    return candidate
 
 
 def choose_work_mode() -> str:
     last = load_work_mode()
-    default_num = "2" if last == MODE_ANIMAGINE_PROMPT else "1"
+    default_num = {MODE_CHAT: "1", MODE_ANIMAGINE_PROMPT: "2", MODE_BLENDER: "3"}[last]
     print("\nРежим работы агента:")
     print("  1. Обычный чат")
     print("  2. Только текстовые промты для Animagine XL 4.0 Opt")
     print("     (картинки не генерируются; промт пишет выбранная GGUF-модель)")
+    print("  3. Blender — создание и изменение сцен через Python API")
     answer = input(f"Режим [{default_num}]: ")
-    return parse_work_mode(answer, last)
+    mode = parse_work_mode(answer, last)
+    if mode == MODE_BLENDER:
+        ensure_blender_path()
+    return mode
 
 
 def is_mmproj_file(name: str) -> bool:
@@ -1733,7 +1763,7 @@ def main():
     save_context(context)
     WORK_MODE_FILE.write_text(work_mode + "\n", encoding="ascii")
     _save_primary_state(model, context, layers)
-    mode_label = "обычный чат" if work_mode == MODE_CHAT else "текстовые промты Animagine XL 4.0 Opt"
+    mode_label = {MODE_CHAT: "обычный чат", MODE_BLENDER: "Blender", MODE_ANIMAGINE_PROMPT: "текстовые промты Animagine XL 4.0 Opt"}[work_mode]
     args = build_args(model, context, layers, port=PRIMARY_PORT)
     print(f"\nРежим агента: {mode_label}")
     print(f"Запускаю сервер: {model.name} | контекст {context} токенов (~{model_ctx_gb(model, context):.1f} ГБ) | "

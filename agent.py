@@ -12,7 +12,7 @@
   - web_fetch(url)      скачать и прочитать страницу
   - run_command(cmd)    выполнить команду; простые записи в рабочую папку обрабатываются без shell
   - write_file / download_file  безопасная запись текста или публичная HTTP(S)-загрузка в папку чата
-  - режимы:             обычный чат или только текстовые промты Animagine XL 4.0 Opt (выбор в pick_model.py)
+  - режимы:             обычный чат, Blender или текстовые промты Animagine (выбор в pick_model.py)
   - картинки:           /image ПУТЬ вопрос по картинке
   - сессии:             чаты автосохраняются в папку chats рядом с agent.py;
                           без ключей - меню чатов, -r продолжить последний,
@@ -74,6 +74,7 @@ if _PROJECT_DIR not in sys.path:
 
 from workspace_metrics import workspace_size_bytes
 import workspace_ops
+import blender_tools
 
 WORK_MODE_FILE = Path(__file__).resolve().with_name("agent_work_mode.txt")
 
@@ -84,11 +85,14 @@ def _load_work_mode() -> str:
         value = WORK_MODE_FILE.read_text(encoding="ascii").strip().lower()
     except OSError:
         return "chat"
+    if value == "blender":
+        return "blender"
     return "animagine_prompt" if value in ("animagine_prompt", "prompt", "2") else "chat"
 
 
 WORK_MODE = _load_work_mode()
 PROMPT_MODE = WORK_MODE == "animagine_prompt"
+BLENDER_MODE = WORK_MODE == "blender"
 
 AGENT_DIR = Path(__file__).resolve().parent
 def _default_workspace(agent_dir: Path, platform: str) -> Path:
@@ -882,6 +886,15 @@ def system_prompt_for_workspace(workspace_dir: Path | None = None) -> str:
     else:
         base = SYSTEM_PROMPT_BASE.replace("{WORKSPACE_DIR}", str(workspace))
         env = _env_info(workspace)
+        if BLENDER_MODE:
+            env += """
+Режим Blender: инструмент blender доступен только в этом режиме и работает через Python API установленного Blender.
+Для создания или изменения сцены вызови blender с action=python и code (Python с bpy). Чтобы открыть существующий .blend, обязательно передай его в blend: перед выполнением будет сохранена версия этого файла, а её ID вернётся в результате. Для новой сцены оставь blend пустым и явно сохрани новый файл в папке чата через bpy.ops.wm.save_as_mainfile. Если код самостоятельно открывает и меняет другие файлы, их копии не создаются автоматически. Не перезаписывай исходный .blend без явной просьбы пользователя. Каждое выполнение требует подтверждения; код не изолирован и может воздействовать на другие файлы.
+Для отката используй action=restore и version=ID: результат — отдельная копия, не замена оригинала. Получить последние версии можно через action=versions. Сохранить дополнительную версию можно через action=snapshot и blend=путь. По просьбе пользователя action=snapshot_packed упаковывает поддерживаемые ресурсы в отдельную версию; автоматическая версия перед Python остаётся обычной копией. При отсутствии доступной версии не обещай восстановить файл. Обычные версии хранят только .blend; упакованная версия может включать поддерживаемые ресурсы, но не гарантирует сохранение всех зависимостей.
+Чтобы узнать данные модели без рендера, вызови action=inspect с blend=путь: получишь количество вершин, рёбер, граней, треугольников, объектов и свойства. Счёт базовых мешей без применения модификаторов, общая сетка учитывается на каждом объекте.
+Для визуальной проверки вызови action=render, blend=путь и level=solid (быстро, без теней), eevee или cycles. Одним вызовом рендерятся выбранные views (front, back, left, right, top, bottom, front_left, front_right, back_left, back_right) и все камеры сцены; результат — один подписанный atlas.png. Ракурсы выбери сам по задаче. Если не указаны, используются front,back,left,right,top. Метки V01 и C001 сопоставляй с названиями ракурсов и камер в выводе инструмента. Передавай атлас через read_image при доступном vision. Blender работает в фоне, автоматическое выполнение скриптов из .blend выключено. Это рендер сцены Blender, не подключение отключённого генератора изображений.
+Пример: <tool>{"name":"blender","args":{"action":"render","blend":"scene.blend","level":"solid","views":"front,back,left,right,top"}}</tool>
+"""
     return base + env + SYSTEM_PROMPT_TAIL
 
 
@@ -929,9 +942,9 @@ def _parse_json_object(snippet: str):
 
 TOOL_ARG_KEYS = {"web_search": "query", "web_fetch": "url", "run_command": "command",
                  "run_agent": "task", "run_tests": "path", "read_image": "path",
-                 "write_file": "path", "download_file": "url"}
-FUNC_CALL_RE = re.compile(r"^\s*(web_search|web_fetch|run_command|run_tests|read_image|write_file|download_file)\s*\((.*)\)\s*$", re.DOTALL)
-FUNC_START_RE = re.compile(r"(web_search|web_fetch|run_command|run_tests|read_image|write_file|download_file)\s*\(")
+                 "write_file": "path", "download_file": "url", "blender": "action"}
+FUNC_CALL_RE = re.compile(r"^\s*(web_search|web_fetch|run_command|run_tests|read_image|write_file|download_file|blender)\s*\((.*)\)\s*$", re.DOTALL)
+FUNC_START_RE = re.compile(r"(web_search|web_fetch|run_command|run_tests|read_image|write_file|download_file|blender)\s*\(")
 TOOL_CALLS_TEXT_RE = re.compile(r"\[TOOL_CALLS\]\s*([A-Za-z_]\w*)\s*(\{)", re.IGNORECASE)
 NATIVE_FUNC_RE = re.compile(r"<function=([A-Za-z_]\w*)>(.*?)</function>", re.DOTALL)
 NATIVE_PARAM_RE = re.compile(r"<parameter=([A-Za-z_]\w*)>(.*?)</parameter>", re.DOTALL)
@@ -1010,10 +1023,11 @@ def _parse_function_call(text: str):
         parsed = ast.parse(f"_f({inner})", mode="eval").body
     except SyntaxError:
         pass
-    if name in ("write_file", "download_file"):
+    if name in ("write_file", "download_file", "blender"):
         if not isinstance(parsed, ast.Call):
             raise ValueError(f"не смог разобрать аргументы вызова {name}(...)")
-        fields = ("path", "content", "mode") if name == "write_file" else ("url", "path")
+        fields = (("path", "content", "mode") if name == "write_file" else
+                  ("action", "blend", "code", "level", "views", "version") if name == "blender" else ("url", "path"))
         if len(parsed.args) > len(fields):
             raise ValueError("слишком много аргументов")
         obj = {}
@@ -1058,8 +1072,8 @@ def _parse_function_call(text: str):
 
 
 NAME_JSON_RE = re.compile(
-    r"^\s*(web_search|web_fetch|run_command|run_tests|read_image|write_file|download_file)\s*[:=]?\s*(\{.*\})\s*$", re.DOTALL)
-NAME_JSON_START_RE = re.compile(r"^\s*(web_search|web_fetch|run_command|run_tests|read_image|write_file|download_file)\s*[:=]?\s*\{")
+    r"^\s*(web_search|web_fetch|run_command|run_tests|read_image|write_file|download_file|blender)\s*[:=]?\s*(\{.*\})\s*$", re.DOTALL)
+NAME_JSON_START_RE = re.compile(r"^\s*(web_search|web_fetch|run_command|run_tests|read_image|write_file|download_file|blender)\s*[:=]?\s*\{")
 
 
 def _args_from_json(name: str, blob: str) -> dict:
@@ -1082,6 +1096,8 @@ def _args_from_mapping(name: str, obj: dict) -> dict:
         value = next(iter(obj.values()))
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"в вызове {name} нет поля {key}")
+    if name == "blender":
+        return {"name": name, "args": {k: v for k, v in obj.items() if k in ("action", "blend", "code", "level", "views", "version") and isinstance(v, str)}}
     if name == "write_file":
         content = obj.get("content")
         if not isinstance(content, str):
@@ -1124,7 +1140,7 @@ def _parse_native_tool_call(text: str):
         params = {key: next(iter(params.values()))}
     if not params.get(key):
         raise ValueError(f"в вызове {name} нет параметра {key}")
-    if name in ("write_file", "download_file"):
+    if name in ("write_file", "download_file", "blender"):
         return _args_from_mapping(name, params)
     args = {key: params[key]}
     if name == "read_image" and params.get("question"):
@@ -1331,10 +1347,23 @@ TOOLS_SCHEMA = [
 ]
 
 
+BLENDER_SCHEMA = {"type": "function", "function": {
+    "name": "blender",
+    "description": "Blender: Python API, сведения о сцене без рендера, один атлас, сохранение/восстановление версии. Каждая операция требует подтверждения.",
+    "parameters": {"type": "object", "properties": {
+        "action": {"type": "string", "enum": ["python", "render", "inspect", "snapshot", "snapshot_packed", "restore", "versions"]},
+        "blend": {"type": "string", "description": "путь существующего .blend; для новой сцены оставить пустым"},
+        "code": {"type": "string", "description": "Python-код для bpy при action=python"},
+        "version": {"type": "string", "description": "ID версии для action=restore"},
+        "level": {"type": "string", "enum": ["solid", "eevee", "cycles"]},
+        "views": {"type": "string", "description": "ракурсы через запятую, например front,back,left,right,top"}},
+        "required": ["action"]}}}
+
+
 def _tools_schema_for_mode() -> list:
     """В prompt-only режиме разрешены только поиск и чтение веб-справки."""
     if not PROMPT_MODE:
-        return TOOLS_SCHEMA
+        return TOOLS_SCHEMA + ([BLENDER_SCHEMA] if BLENDER_MODE else [])
     allowed = {"web_search", "web_fetch"}
     return [item for item in TOOLS_SCHEMA
             if (item.get("function") or {}).get("name") in allowed]
@@ -5097,6 +5126,64 @@ def tool_run_agent(task: str, workspace_dir: Path | str | None = None) -> str:
     return "Субагент не уложился в лимит шагов; проверь частичный результат выше."
 
 
+def tool_blender(args: dict, workspace_dir: Path | str | None = None) -> str:
+    if not BLENDER_MODE:
+        return "Инструмент Blender доступен только в режиме Blender."
+    workspace = Path(workspace_dir).expanduser().resolve() if workspace_dir else ensure_agent_workspace()
+    workspace.mkdir(parents=True, exist_ok=True)
+    try:
+        try:
+            blender_path = (AGENT_DIR / "blender_path.txt").read_text(encoding="utf-8").strip()
+        except OSError:
+            blender_path = ""
+        executable = Path(blender_path)
+        plan = blender_tools.prepare(args, workspace, executable)
+    except (OSError, ValueError, TypeError) as exc:
+        return f"Blender не запущен: {exc}"
+    action = plan['action']
+    if action == 'python':
+        description = ("Blender Python API\nФайл: " + str(plan['blend'] or '(новая сцена)')
+                       + "\nКод:\n" + plan['code'])
+    elif action == 'render':
+        description = ("Blender атлас\nФайл: " + str(plan['blend']) + "\nУровень: " + plan['level']
+                       + "\nРакурсы: " + ', '.join(plan['views']) + " и все камеры сцены")
+    elif action == 'restore':
+        description = "Восстановить версию в новую копию\nID: " + plan['version']
+    elif action == 'snapshot':
+        description = "Сохранить копию версии\nФайл: " + str(plan['blend'])
+    elif action == 'snapshot_packed':
+        description = "Blender: сохранить отдельную версию с упаковкой поддерживаемых ресурсов\nФайл: " + str(plan['blend'])
+    elif action == 'versions':
+        description = "Показать версии Blender в папке этого чата"
+    else:
+        description = "Данные Blender без рендера\nФайл: " + str(plan['blend'])
+    command = "blender " + description
+    if len(command) > 7900:
+        return "Blender не запущен: описание слишком длинное для полного подтверждения. Сократи код или путь."
+    klass = "read" if action == "versions" else "write" if action in ("snapshot", "restore") else "exec"
+    description_short = ("показывает сохранённые версии" if klass == "read" else
+                         "создаёт копию файла" if klass == "write" else "запускает Blender и может изменять файлы")
+    an = {"klass": klass, "parts": [(command, "blender", klass, description_short)],
+          "sensitive": [], "danger_reasons": (["Python и файлы Blender не изолированы; возможны изменения вне папки чата"] if klass == "exec" else []),
+          "external_write_requires_once": True, "external_write_targets": [], "external_write_reasons": []}
+    for rule in list(DEFAULT_DENY) + _load_policy()["deny"]:
+        if _analysis_rule_hits(rule, command, "blender", klass):
+            return f"ЗАПРЕЩЕНО правилом безопасности ({rule}); операция не выполнена."
+    permission = ask_permission(command, an, "каждая операция Blender требует разового подтверждения, даже в --yolo")
+    if permission in ("timed_out", "timeout"):
+        return _permission_timeout_result("Blender")
+    if permission != "allowed" or _workspace_cancelled():
+        return "Blender не запущен: подтверждение не получено или ход остановлен."
+    try:
+        return blender_tools.execute(plan, workspace, executable,
+                                     lambda: _workspace_cancelled() or bool(_INTERRUPTED["flag"]),
+                                     _kill_command_tree)
+    except workspace_ops.WorkspaceCancelled:
+        return "Операция Blender остановлена; исходный файл не изменён."
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return f"Не удалось выполнить Blender: {exc}"
+
+
 def run_tool(call: dict, yolo: bool, workspace_dir: Path | str | None = None) -> str:
     name = call.get("name", "")
     args = call.get("args", {}) or {}
@@ -5111,7 +5198,9 @@ def run_tool(call: dict, yolo: bool, workspace_dir: Path | str | None = None) ->
         return result
     print(f"[инструмент] {name} {args}")
     try:
-        if name == "run_command":
+        if name == "blender":
+            result = tool_blender(args, workspace_dir=workspace_dir)
+        elif name == "run_command":
             if WEB_MODE:
                 file_changes = []
                 result = tool_run_command(str(args.get("command", "")), yolo,
@@ -7443,6 +7532,8 @@ def main():
     print(_status_line(args.base_url, args.model))
     if PROMPT_MODE:
         print("Режим: только текстовые промты Animagine XL 4.0 Opt; генерация изображений отключена.")
+    elif BLENDER_MODE:
+        print("Режим: Blender.")
     else:
         print("Режим: обычный чат.")
     reviewer_cfg = _reviewer_config()
