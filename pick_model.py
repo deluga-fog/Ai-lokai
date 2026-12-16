@@ -15,6 +15,12 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+# Windows embeddable Python can omit the script directory from sys.path.
+# Load only modules beside this entry point, regardless of the current folder.
+_PROJECT_DIR = str(Path(__file__).resolve().parent)
+if _PROJECT_DIR not in sys.path:
+    sys.path.insert(0, _PROJECT_DIR)
+
 import launcher_common
 from launcher_common import process_alive as _process_alive, read_pid as _read_pid, legacy_agent_running as _legacy_agent_running
 

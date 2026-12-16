@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import sys
 import threading
 import time
 import traceback
@@ -20,6 +21,12 @@ from collections import deque
 from email import policy as email_policy
 from email.parser import BytesParser
 from pathlib import Path
+
+# Windows embeddable Python can omit the script directory from sys.path.
+# Load only modules beside this entry point, regardless of the current folder.
+_PROJECT_DIR = str(Path(__file__).resolve().parent)
+if _PROJECT_DIR not in sys.path:
+    sys.path.insert(0, _PROJECT_DIR)
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit

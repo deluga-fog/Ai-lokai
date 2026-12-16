@@ -20,6 +20,18 @@ class InstallLocationTests(unittest.TestCase):
             (root / '.workspace_in_install_dir').write_text('local')
             self.assertEqual(agent._default_workspace(root, 'nt'), root / 'agent_workspace')
 
+    def test_entry_points_import_in_isolated_python_from_another_directory(self):
+        # -I mimics embeddable Python's isolated path: no project directory or PYTHONPATH.
+        for name in ('one_click.py', 'pick_model.py', 'web_app.py', 'agent.py'):
+            with self.subTest(entry_point=name), tempfile.TemporaryDirectory() as tmp:
+                result = subprocess.run(
+                    [sys.executable, '-I', '-c',
+                     "import runpy,sys; runpy.run_path(sys.argv[1], run_name='isolated_import_test')",
+                     str(ROOT / name)],
+                    cwd=tmp, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_installer_crlf_and_unpack_preserves_user_files(self):
         data = (ROOT / '0_INSTALL_ALL.bat').read_bytes()
         self.assertNotIn(b'\r\r\n', data)
@@ -28,6 +40,7 @@ class InstallLocationTests(unittest.TestCase):
         self.assertIn('set /p "INSTALL_DIR=', text)
         self.assertIn('if not defined INSTALL_DIR set "INSTALL_DIR=D:\\AI"', text)
         self.assertIn('rd /s /q "%AI_INSTALL_TMP%"', text)
+        self.assertIn("installer_import_check", text)
         lines = []
         for line in text.splitlines():
             if line.startswith(('>"%AI_INSTALL_TMP%\\unpack.py" echo ', '>>"%AI_INSTALL_TMP%\\unpack.py" echo ')):
