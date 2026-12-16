@@ -43,7 +43,6 @@ import json
 import mimetypes
 import os
 import signal
-from workspace_metrics import workspace_size_bytes
 import platform
 import re
 import shlex
@@ -67,6 +66,13 @@ from datetime import datetime
 from html.parser import HTMLParser
 from pathlib import Path
 
+# Windows embeddable Python can omit the script directory from sys.path.
+# Load only modules beside this entry point, regardless of the current folder.
+_PROJECT_DIR = str(Path(__file__).resolve().parent)
+if _PROJECT_DIR not in sys.path:
+    sys.path.insert(0, _PROJECT_DIR)
+
+from workspace_metrics import workspace_size_bytes
 import workspace_ops
 
 WORK_MODE_FILE = Path(__file__).resolve().with_name("agent_work_mode.txt")

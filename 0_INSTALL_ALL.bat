@@ -169,6 +169,10 @@ python\python.exe -m py_compile pick_model.py
 if errorlevel 1 goto AGENTFAIL
 python\python.exe -m py_compile one_click.py
 if errorlevel 1 goto AGENTFAIL
+rem Compilation does not test imports; portable Python may run in isolated mode.
+echo Checking program imports with portable Python...
+python\python.exe -I -c "import runpy; [runpy.run_path(p, run_name='installer_import_check') for p in ('one_click.py', 'pick_model.py', 'web_app.py', 'agent.py')]"
+if errorlevel 1 goto AGENTFAIL
 if /I "%CD%"=="D:\AI" goto WORKSPACE_READY
 >".workspace_in_install_dir" echo Chat workspaces are stored next to agent.py.
 if errorlevel 1 goto AGENTFAIL
