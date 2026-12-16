@@ -1681,7 +1681,13 @@ class RequestHandler(BaseHTTPRequestHandler):
             return False
         return parts.scheme == "http" and parts.hostname in {"127.0.0.1", "localhost"} and port == self.server.server_port
 
-    def _send_bytes(self, status: int, body: bytes, content_type: str, extra_headers: dict | None = None):
+    def _send_bytes(self, status: int, body: bytes, content_type: str, extra_headers: dict | None = None,
+                    close: bool = False):
+        if close:
+            # HTTP/1.1 keep-alive: если тело запроса не вычитано до конца, оставлять
+            # соединение открытым нельзя — остаток тела будет разобран как следующий
+            # запрос (ошибка «Bad request» после обновления страницы или старого CSRF).
+            self.close_connection = True
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -1690,28 +1696,34 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        if close:
+            self.send_header("Connection", "close")
         for key, value in (extra_headers or {}).items():
             self.send_header(key, value)
         self.end_headers()
         if body:
             self.wfile.write(body)
 
-    def _send_json(self, status: int, data: dict):
+    def _send_json(self, status: int, data: dict, close: bool = False):
         raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        self._send_bytes(status, raw, "application/json; charset=utf-8")
+        self._send_bytes(status, raw, "application/json; charset=utf-8", close=close)
 
     def _read_body(self, max_bytes: int) -> bytes:
         length_text = self.headers.get("Content-Length", "0")
         try:
             length = int(length_text)
         except ValueError as exc:
+            self.close_connection = True
             raise ValueError("Некорректная длина запроса.") from exc
         if length <= 0:
             raise ValueError("Тело запроса пустое.")
         if length > max_bytes:
+            # Тело не вычитываем (слишком большое) — соединение переиспользовать нельзя.
+            self.close_connection = True
             raise ValueError(f"Размер запроса превышает лимит {max_bytes // (1024 * 1024)} МБ.")
         raw = self.rfile.read(length)
         if len(raw) != length:
+            self.close_connection = True
             raise ValueError("Тело запроса передано не полностью.")
         return raw
 
@@ -1769,10 +1781,14 @@ class RequestHandler(BaseHTTPRequestHandler):
             last_id = int(self.headers.get("Last-Event-ID", "0") or "0")
         except ValueError:
             last_id = 0
+        # SSE-ответ не имеет ни Content-Length, ни chunked-кодирования: конец тела
+        # определяется только закрытием соединения. Поэтому после завершения потока
+        # соединение закрывается, а не переиспользуется для следующего запроса.
+        self.close_connection = True
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-cache, no-store")
-        self.send_header("Connection", "keep-alive")
+        self.send_header("Connection", "close")
         self.send_header("X-Accel-Buffering", "no")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
@@ -1797,11 +1813,11 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self._host_is_local() or not self._origin_is_local():
-            self._send_json(403, {"error": "Доступ разрешён только из локального браузера."})
+            self._send_json(403, {"error": "Доступ разрешён только из локального браузера."}, close=True)
             return
         supplied = self.headers.get("X-CSRF-Token", "")
         if not secrets.compare_digest(supplied, self.csrf_token):
-            self._send_json(403, {"error": "Проверка безопасности не пройдена. Обнови страницу."})
+            self._send_json(403, {"error": "Проверка безопасности не пройдена. Обнови страницу."}, close=True)
             return
 
         route = urlsplit(self.path).path
@@ -1810,7 +1826,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 body = self._read_body(MAX_UPLOAD_REQUEST_BYTES)
                 files = _parse_multipart_uploads(self.headers.get("Content-Type", ""), body)
             except ValueError as exc:
-                self._send_json(400, {"error": str(exc)[:1000]})
+                self._send_json(400, {"error": str(exc)[:1000]}, close=self.close_connection)
                 return
             try:
                 self._send_json(200, self.manager.upload_files(files))
@@ -1832,7 +1848,9 @@ class RequestHandler(BaseHTTPRequestHandler):
                 max_bytes = MAX_REQUEST_BYTES
             data = self._read_json(max_bytes)
         except ValueError as exc:
-            self._send_json(400, {"error": str(exc)})
+            # Тело может быть не вычитано до конца — соединение keep-alive закрываем.
+            self.close_connection = True
+            self._send_json(400, {"error": str(exc)}, close=True)
             return
         try:
             if route == "/api/send":

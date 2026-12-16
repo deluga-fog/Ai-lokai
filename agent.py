@@ -3569,7 +3569,8 @@ CMD_INFO = {
     "file": ("read", "определяет тип файла"), "stat": ("read", "сведения о файле"),
     "du": ("read", "размер папок"), "df": ("read", "свободное место на дисках"),
     "tree": ("read", "дерево папок"), "md5sum": ("read", "контрольная сумма"),
-    "sha256sum": ("read", "контрольная сумма"), "certutil": ("read", "хэш/кодирование файла"),
+    "sha256sum": ("read", "контрольная сумма"),
+    "certutil": ("exec", "работа с сертификатами/файлами; может скачивать и записывать"),
     "diff": ("read", "сравнивает файлы"), "sort": ("read", "сортирует строки"),
     "uniq": ("read", "убирает повторы строк"), "cut": ("read", "вырезает колонки"),
     "awk": ("read", "обрабатывает текст"), "sed": ("read", "обрабатывает текст"),
@@ -3653,18 +3654,53 @@ def _save_policy(pol: dict) -> str:
         return f"не смог записать {PERMISSIONS_FILE}: {e}"
 
 
+def _cmd_exe_quoting() -> bool:
+    """True, когда строку команд исполняет cmd.exe (Windows).
+
+    В cmd.exe кавычки только двойные, а экран — символ ^; в sh (POSIX) кавычки
+    оба вида, экран — обратный слеш. Отдельная функция, чтобы это можно было
+    проверить в тестах на любой ОС.
+    """
+    return os.name == "nt"
+
+
 def _split_subcommands(command: str) -> list:
-    """Делит строку на подкоманды по cmd-операторам &, &&, ||, ;, | и переводам строк."""
+    """Делит строку на подкоманды по операторам оболочки &, &&, ||, ;, | и переводам строк.
+
+    Кавычки и экранирование разбираются по правилам той оболочки, которая реально
+    исполнит строку (cmd.exe или sh). Иначе `echo 'x & del file'` в cmd.exe скрыла бы
+    del от проверки разрешений, хотя cmd.exe исполнит все три команды.
+    """
+    windows = _cmd_exe_quoting()
+    quote_chars = '"' if windows else "'\""
     parts, buf, i, in_q = [], [], 0, None
     while i < len(command):
         ch = command[i]
+        nxt = command[i + 1] if i + 1 < len(command) else ""
         if in_q:
             buf.append(ch)
+            if not windows and ch == "\\" and in_q == '"' and nxt:
+                # sh: внутри двойных кавычек обратный слеш экранирует " и \.
+                buf.append(nxt)
+                i += 2
+                continue
             if ch == in_q:
                 in_q = None
             i += 1
             continue
-        if ch in "'\"":
+        if ch == "^" and windows and nxt:
+            # cmd.exe: ^ снимает особое значение со следующего символа (^&, ^", ^| …).
+            buf.append(ch)
+            buf.append(nxt)
+            i += 2
+            continue
+        if ch == "\\" and not windows and nxt:
+            # sh: обратный слеш экранирует следующий символ, в том числе & ; | " '
+            buf.append(ch)
+            buf.append(nxt)
+            i += 2
+            continue
+        if ch in quote_chars:
             in_q = ch
             buf.append(ch)
             i += 1
@@ -3674,6 +3710,20 @@ def _split_subcommands(command: str) -> list:
             parts.append("".join(buf))
             buf = []
             i += 2
+            continue
+        if ch == "&" and not windows and nxt == ">":
+            # bash: &> file и &>> file — перенаправление обоих потоков, не разделитель.
+            buf.append(ch)
+            buf.append(nxt)
+            i += 2
+            continue
+        if ch == "&" and buf and buf[-1] == ">":
+            # 2>&1, 1>&2, >&- — дублирование дескриптора, а не разделитель команд.
+            buf.append(ch)
+            i += 1
+            while i < len(command) and (command[i].isdigit() or command[i] == "-"):
+                buf.append(command[i])
+                i += 1
             continue
         if ch in ";|&\n":
             parts.append("".join(buf))
@@ -3767,8 +3817,14 @@ def _classify_sub(sub: str):
         cls, desc = "exec", "find запускает вложенные команды с непроверяемыми побочными эффектами"
     if prog == "awk" and re.search(r"\bsystem\s*\(|>>?", sub, re.IGNORECASE):
         cls, desc = "exec", "awk может запускать вложенные команды или записывать в файл"
-    if prog == "certutil" and any(a in ("-decode", "-encode", "-decodehex", "-encodehex") for a in low):
-        cls, desc = "write", "certutil создаёт или изменяет файл"
+    if prog == "certutil":
+        # Большинство режимов certutil (urlcache, decode, importpfx, addstore, delstore…)
+        # скачивают файлы или меняют хранилище сертификатов. Без вопроса разрешён
+        # только расчёт хэша существующего файла — он ничего не пишет и не ходит в сеть.
+        if low and low[0] == "-hashfile":
+            cls, desc = "read", "certutil -hashfile считает контрольную сумму файла"
+        else:
+            cls, desc = "exec", "certutil может скачивать файлы и менять сертификаты/файлы"
     if prog in ("echo", "printf") and re.search(r"(?<![0-9&])>>?\s*\S", sub):
         cls, desc = "write", "запись в файл через >"
     if prog == "curl" and re.search(r"\|\s*(ba)?sh", sub):
