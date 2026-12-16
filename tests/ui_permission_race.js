@@ -1,13 +1,14 @@
-// Optional Node-only test: compile the complete inline script and exercise
+// Optional Node-only test: compile the UI script and exercise
 // the actual permission UI functions with a minimal DOM stub.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const html = fs.readFileSync(path.join(__dirname, '..', 'web_ui.html'), 'utf8');
-const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-assert(scriptMatch, 'inline UI script not found');
-new vm.Script(scriptMatch[1], {filename: 'web_ui.html'});
+const markup = fs.readFileSync(path.join(__dirname, '..', 'web_ui.html'), 'utf8');
+const script = fs.readFileSync(path.join(__dirname, '..', 'web', 'static', 'app.js'), 'utf8');
+const html = markup + '\n' + script;
+assert(markup.includes('/static/app.js'), 'UI script not linked');
+new vm.Script(script, {filename: 'app.js'});
 assert(html.includes("case 'permission_closed': if(closePermission(e.id)"), 'close events must match IDs');
 assert(html.includes('id="imageFile" type="file" multiple'), 'file picker must accept multiple files');
 assert(html.includes('id="dropOverlay"'), 'file-drop overlay should be present');
@@ -94,6 +95,15 @@ vm.runInContext(fragment, context);
 const ev = id => ({id, why: 'test', command: 'python script.py', analysis: {}, choices: ['y', 'n'],
                    expires_at_ms: Date.now() + 1800000});
 (async () => {
+  const apiStart = script.indexOf('async function api(');
+  const apiEnd = script.indexOf('function setVoiceStatus(', apiStart);
+  assert(apiStart >= 0 && apiEnd > apiStart);
+  const apiContext = vm.createContext({
+    CSRF:'test-token', FormData: class FormData {},
+    fetch: async () => ({ok:false, status:409, json:async()=>({error:'устарело'})}),
+  });
+  vm.runInContext(script.slice(apiStart, apiEnd), apiContext);
+  await assert.rejects(apiContext.api('/api/permission'), err => err.status === 409 && err.message === 'устарело');
   context.showPermission(ev('old'));
   assert.strictEqual(context.permissionId, 'old');
   const pendingClick = buttons[0].onclick();
@@ -107,5 +117,9 @@ const ev = id => ({id, why: 'test', command: 'python script.py', analysis: {}, c
   assert(element('permissionOverlay').classList.contains('open'));
   assert.strictEqual(context.closePermission('new'), true);
   assert(!element('permissionOverlay').classList.contains('open'));
+  context.api = async () => {const error = new Error('устарело'); error.status = 409; throw error};
+  context.showPermission(ev('expired'));
+  await buttons[0].onclick();
+  assert.strictEqual(context.permissionId, null, '409 должен закрывать устаревшее подтверждение');
   console.log('permission UI syntax and stale-response race: OK; multi-image previews: OK');
 })().catch(err => {console.error(err); process.exitCode = 1});

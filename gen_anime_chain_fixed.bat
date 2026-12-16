@@ -8,7 +8,7 @@ pause
 exit /b %rc%
 ###POWERSHELL###
 $ErrorActionPreference='Stop'
-$root='D:\AI'
+$root=Split-Path -Parent $env:CHAIN_SELF
 $cli="$root\image\stable-diffusion.cpp\build\bin\sd-cli.exe"
 $dir=Split-Path $env:CHAIN_SELF
 $utf=New-Object System.Text.UTF8Encoding($true)

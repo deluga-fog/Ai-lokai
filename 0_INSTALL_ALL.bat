@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 cd /d "%~dp0"
 title Local AI Automatic Installer
 
@@ -9,9 +9,30 @@ echo   Downloads: KoboldCpp engine, model ~2.5 GB, vision ~0.45 GB,
 echo   portable Python and the program files from GitHub. Internet is required.
 echo   Free space needed: at least 5 GB.
 echo   DO NOT close this window until it says DONE.
-echo   NOTE: agent.py, web_app.py, *.bat and docs in this folder are REPLACED
+echo   NOTE: agent.py, web_app.py, *.bat and docs in the chosen folder are REPLACED
 echo         by the current GitHub version. Your chats and models are kept.
 echo ============================================================
+echo.
+echo Enter the full installation folder path without quotes.
+echo Press Enter to use D:\AI. A missing folder will be created.
+echo The chosen folder will contain the program, models and Python.
+echo When using another folder, new chat workspaces will be inside it.
+echo Existing chats and models are not moved or deleted.
+set "INSTALL_DIR="
+set /p "INSTALL_DIR=Installation folder [D:\AI]: "
+if not defined INSTALL_DIR set "INSTALL_DIR=D:\AI"
+if not exist "%INSTALL_DIR%\." mkdir "%INSTALL_DIR%" 2>nul
+cd /d "%INSTALL_DIR%" 2>nul
+if errorlevel 1 goto BADDIR
+echo.
+echo Installation folder: "%CD%"
+echo Program files in this folder may be replaced. Continue?
+choice /C YN /N /M "Y = continue, N = cancel: "
+if errorlevel 2 goto CANCELLED
+if errorlevel 1 goto CHOOSE_CPU
+goto CANCELLED
+
+:CHOOSE_CPU
 echo.
 echo Choose your CPU:
 echo   1 = OLD AMD A6-3500 ^(no AVX^)
@@ -97,38 +118,46 @@ if errorlevel 1 goto PYFAIL
 
 echo.
 echo [5/7] Downloading program files from GitHub...
-if not exist src mkdir src
-if exist "src\Ai-lokai.zip" del "src\Ai-lokai.zip" 2>nul
-if exist src\unpack.py del src\unpack.py 2>nul
->src\unpack.py echo import os, shutil, zipfile
->>src\unpack.py echo z = zipfile.ZipFile(os.path.join('src', 'Ai-lokai.zip'))
->>src\unpack.py echo z.extractall('src')
->>src\unpack.py echo root = [os.path.join('src', n) for n in os.listdir('src') if os.path.isdir(os.path.join('src', n))][0]
->>src\unpack.py echo skip_root = {'0_INSTALL_ALL.bat', 'agent_context.bat'}
->>src\unpack.py echo skip_names = {'MY_NOTES.md'}
->>src\unpack.py echo skip_dirs = {'src', 'models', 'python', '.git'}
->>src\unpack.py echo for cur, dirs, files in os.walk(root):
->>src\unpack.py echo     dirs[:] = [d for d in dirs if d not in skip_dirs]
->>src\unpack.py echo     rel = os.path.relpath(cur, root)
->>src\unpack.py echo     dest = '.' if rel == '.' else rel
->>src\unpack.py echo     os.makedirs(dest, exist_ok=True)
->>src\unpack.py echo     for f in files:
->>src\unpack.py echo         if f in skip_names:
->>src\unpack.py echo             continue
->>src\unpack.py echo         if rel == '.' and f in skip_root:
->>src\unpack.py echo             continue
->>src\unpack.py echo         shutil.copy2(os.path.join(cur, f), os.path.join(dest, f))
->>src\unpack.py echo print('UNPACK_OK')
+rem Use a private temporary folder; never delete an existing user's src folder.
+:NEW_TEMP_DIR
+set "AI_INSTALL_TMP=ai_install_%RANDOM%_%RANDOM%"
+if exist "%AI_INSTALL_TMP%" goto NEW_TEMP_DIR
+mkdir "%AI_INSTALL_TMP%" 2>nul
+if errorlevel 1 goto AGENTFAIL
+>"%AI_INSTALL_TMP%\unpack.py" echo import os, shutil, zipfile
+>>"%AI_INSTALL_TMP%\unpack.py" echo tmp = os.environ['AI_INSTALL_TMP']
+>>"%AI_INSTALL_TMP%\unpack.py" echo z = zipfile.ZipFile(os.path.join(tmp, 'Ai-lokai.zip'))
+>>"%AI_INSTALL_TMP%\unpack.py" echo z.extractall(tmp)
+>>"%AI_INSTALL_TMP%\unpack.py" echo root = [os.path.join(tmp, n) for n in os.listdir(tmp) if os.path.isdir(os.path.join(tmp, n))][0]
+>>"%AI_INSTALL_TMP%\unpack.py" echo skip_root = {'0_INSTALL_ALL.bat', 'agent_context.bat', '.workspace_in_install_dir'}
+>>"%AI_INSTALL_TMP%\unpack.py" echo skip_names = {'MY_NOTES.md'}
+>>"%AI_INSTALL_TMP%\unpack.py" echo skip_dirs = {'src', 'models', 'python', '.git'}
+>>"%AI_INSTALL_TMP%\unpack.py" echo for cur, dirs, files in os.walk(root):
+>>"%AI_INSTALL_TMP%\unpack.py" echo     dirs[:] = [d for d in dirs if d not in skip_dirs]
+>>"%AI_INSTALL_TMP%\unpack.py" echo     rel = os.path.relpath(cur, root)
+>>"%AI_INSTALL_TMP%\unpack.py" echo     dest = '.' if rel == '.' else rel
+>>"%AI_INSTALL_TMP%\unpack.py" echo     os.makedirs(dest, exist_ok=True)
+>>"%AI_INSTALL_TMP%\unpack.py" echo     for f in files:
+>>"%AI_INSTALL_TMP%\unpack.py" echo         if f in skip_names:
+>>"%AI_INSTALL_TMP%\unpack.py" echo             continue
+>>"%AI_INSTALL_TMP%\unpack.py" echo         if rel == '.' and f in skip_root:
+>>"%AI_INSTALL_TMP%\unpack.py" echo             continue
+>>"%AI_INSTALL_TMP%\unpack.py" echo         shutil.copy2(os.path.join(cur, f), os.path.join(dest, f))
+>>"%AI_INSTALL_TMP%\unpack.py" echo print('UNPACK_OK')
 call :DL_PROG
 if errorlevel 1 goto AGENTFAIL
-python\python.exe src\unpack.py
+python\python.exe "%AI_INSTALL_TMP%\unpack.py"
 if errorlevel 1 goto AGENTFAIL
 if not exist agent.py goto AGENTFAIL
 if not exist web_app.py goto AGENTFAIL
 if not exist web_ui.html goto AGENTFAIL
+if not exist web\static\app.js goto AGENTFAIL
+if not exist web\static\app.css goto AGENTFAIL
+if not exist launcher_common.py goto AGENTFAIL
 if not exist pick_model.py goto AGENTFAIL
 if not exist one_click.py goto AGENTFAIL
 if not exist workspace_ops.py goto AGENTFAIL
+if not exist workspace_metrics.py goto AGENTFAIL
 if not exist 3_ONE_CLICK_ALL.bat goto AGENTFAIL
 if not exist START_AI.bat goto AGENTFAIL
 if not exist 2_START_AGENT.bat goto AGENTFAIL
@@ -140,7 +169,13 @@ python\python.exe -m py_compile pick_model.py
 if errorlevel 1 goto AGENTFAIL
 python\python.exe -m py_compile one_click.py
 if errorlevel 1 goto AGENTFAIL
-echo Program files are in: %CD%
+if /I "%CD%"=="D:\AI" goto WORKSPACE_READY
+>".workspace_in_install_dir" echo Chat workspaces are stored next to agent.py.
+if errorlevel 1 goto AGENTFAIL
+:WORKSPACE_READY
+if not exist "0_INSTALL_ALL.bat" copy /y "%~f0" "0_INSTALL_ALL.bat" >nul
+echo New chat workspace root is selected by the installed agent.
+echo Program files are in: "%CD%"
 echo   agent.py - terminal chat; web_app.py + web_ui.html - browser chat
 
 echo.
@@ -157,18 +192,30 @@ echo This installer will NOT touch the driver. If the video card works in games,
 :DONE
 echo.
 echo [7/7] Cleaning temporary files...
-rd /s /q src 2>nul
+rd /s /q "%AI_INSTALL_TMP%" 2>nul
 del vc_redist.x64.exe 2>nul
 del python-embed.zip 2>nul
 echo.
 echo ============================================================
 echo   DONE! Installation finished.
+echo   Installed in: "%CD%"
 echo.
 echo   HOW TO USE: double-click  3_ONE_CLICK_ALL.bat
 echo   First choose a model in the "Local AI Server" window.
 echo   Then the browser chat opens (terminal chat is not started).
 echo   Terminal chat (optional): 2_START_AGENT.bat
 echo ============================================================
+pause
+exit /b 0
+
+:BADDIR
+echo.
+echo [FAILED] Cannot create or open the selected folder. Check the path and permissions.
+pause
+exit /b 1
+
+:CANCELLED
+echo Installation cancelled. No downloads were started.
 pause
 exit /b 0
 
@@ -221,13 +268,13 @@ if errorlevel 1 exit /b 1
 exit /b 0
 
 :DL_PROG
-echo Downloading: src\Ai-lokai.zip
+echo Downloading: program archive
 echo Source: %PROGURL%
 if "%USECURL%"=="0" goto DL_PROG_PS
-curl -L --fail --retry 10 --retry-delay 5 -o "src\Ai-lokai.zip" "%PROGURL%"
+curl -L --fail --retry 10 --retry-delay 5 -o "%AI_INSTALL_TMP%\Ai-lokai.zip" "%PROGURL%"
 if errorlevel 1 exit /b 1
 exit /b 0
 :DL_PROG_PS
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '%PROGURL%' -OutFile 'src\Ai-lokai.zip'"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '%PROGURL%' -OutFile ($env:AI_INSTALL_TMP + '\Ai-lokai.zip')"
 if errorlevel 1 exit /b 1
 exit /b 0

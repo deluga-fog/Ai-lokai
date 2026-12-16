@@ -302,8 +302,14 @@ class VoiceHTTPRouteTests(unittest.TestCase):
                 page = response.read().decode("utf-8")
                 self.assertIn('id="voiceBtn"', page)
                 self.assertIn('id="voiceStatus"', page)
-                self.assertIn('const CSRF = "test-csrf-token";', page)
+                self.assertIn('<meta name="csrf-token" content="test-csrf-token">', page)
+                self.assertIn("script-src 'self';", response.headers['Content-Security-Policy'])
+                self.assertNotIn("'unsafe-inline'", response.headers['Content-Security-Policy'])
                 self.assertNotIn("__CSRF__", page)
+            for path, expected_type in (("/static/app.js", "application/javascript"), ("/static/app.css", "text/css")):
+                with urllib.request.urlopen(origin + path, timeout=3) as response:
+                    self.assertTrue(response.headers["Content-Type"].startswith(expected_type))
+                    self.assertTrue(response.read())
             with urllib.request.urlopen(origin + "/api/voice/status", timeout=3) as response:
                 self.assertTrue(json.loads(response.read().decode())["ready"])
 

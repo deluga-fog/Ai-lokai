@@ -28,6 +28,8 @@ import agent as agent_core
 
 ROOT = Path(__file__).resolve().parent
 HTML_FILE = ROOT / "web_ui.html"
+STATIC_FILES = {"/static/app.js": (ROOT / "web/static/app.js", "application/javascript; charset=utf-8"),
+                "/static/app.css": (ROOT / "web/static/app.css", "text/css; charset=utf-8")}
 HOST = "127.0.0.1"  # Deliberately loopback-only: this agent can execute approved local commands.
 try:
     DEFAULT_PORT = int(os.environ.get("AI_WEB_PORT", "8765"))
@@ -44,6 +46,7 @@ MAX_UPLOAD_FILES = 20
 MAX_UPLOAD_FILE_BYTES = 25 * 1024 * 1024
 MAX_UPLOAD_BATCH_BYTES = 100 * 1024 * 1024
 MAX_UPLOAD_REQUEST_BYTES = MAX_UPLOAD_BATCH_BYTES + 1024 * 1024
+WORKSPACE_SIZE_CACHE_SECONDS = 10
 LOG_TAIL_BYTES = 512 * 1024
 LOG_PORTS = {5001, 5002}
 ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
@@ -1376,7 +1379,7 @@ class WebManager:
                     "mime_type": item["mime_type"],
                 } for item in saved)
                 metadata_saved = bool(agent_core.save_session(self.session))
-            size = agent_core.workspace_size_bytes(workspace)
+            size = self._workspace_size_cached(str(workspace), refresh=True)
 
         return {
             "ok": not failed,
@@ -1527,6 +1530,21 @@ class WebManager:
             self.session.setdefault("ui_details", [])
         return self.state_payload()
 
+    def _workspace_size_cached(self, workspace: str, *, refresh: bool = False) -> int:
+        # Separate lock prevents duplicate walks without blocking chat state updates.
+        with self.lock:
+            if not hasattr(self, "_workspace_size_lock"):
+                self._workspace_size_lock = threading.Lock()
+            cache_lock = self._workspace_size_lock
+        with cache_lock:
+            now = time.monotonic()
+            cached = getattr(self, "_workspace_size_cache", None)
+            if not refresh and cached and cached[0] == workspace and now - cached[1] < WORKSPACE_SIZE_CACHE_SECONDS:
+                return cached[2]
+            size = agent_core.workspace_size_bytes(workspace)
+            self._workspace_size_cache = (workspace, time.monotonic(), size)
+            return size
+
     def state_payload(self) -> dict:
         with self.lock:
             session = dict(self.session)
@@ -1562,7 +1580,7 @@ class WebManager:
         reviewer = agent_core._reviewer_config()
         mode = "Animagine · только промты" if agent_core.PROMPT_MODE else "обычный чат"
         workspace_dir = str(session.get("cwd", ""))
-        workspace_size = agent_core.workspace_size_bytes(workspace_dir)
+        workspace_size = self._workspace_size_cached(workspace_dir)
         return {
             "session_id": session_id,
             "workspace_dir": workspace_dir,
@@ -1695,7 +1713,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
         if close:
             self.send_header("Connection", "close")
         for key, value in (extra_headers or {}).items():
@@ -1750,6 +1768,15 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return
             page = page.replace("__CSRF__", self.csrf_token)
             self._send_bytes(200, page.encode("utf-8"), "text/html; charset=utf-8")
+            return
+        if parsed.path in STATIC_FILES:
+            asset_path, content_type = STATIC_FILES[parsed.path]
+            try:
+                content = asset_path.read_bytes()
+            except OSError:
+                self._send_json(404, {"error": "Файл интерфейса не найден."})
+                return
+            self._send_bytes(200, content, content_type)
             return
         if parsed.path == "/api/state":
             self._send_json(200, self.manager.state_payload())

@@ -42,6 +42,8 @@ import io
 import json
 import mimetypes
 import os
+import signal
+from workspace_metrics import workspace_size_bytes
 import platform
 import re
 import shlex
@@ -83,7 +85,15 @@ WORK_MODE = _load_work_mode()
 PROMPT_MODE = WORK_MODE == "animagine_prompt"
 
 AGENT_DIR = Path(__file__).resolve().parent
-_DEFAULT_WORKSPACE = Path(r"D:\AI\agent_workspace") if os.name == "nt" else (AGENT_DIR / "agent_workspace")
+def _default_workspace(agent_dir: Path, platform: str) -> Path:
+    # Existing Windows installs keep their established D: path; an installer
+    # choosing another folder opts in to storing workspaces beside the agent.
+    if platform == "nt" and not (agent_dir / ".workspace_in_install_dir").is_file():
+        return Path(r"D:\AI\agent_workspace")
+    return agent_dir / "agent_workspace"
+
+
+_DEFAULT_WORKSPACE = _default_workspace(AGENT_DIR, os.name)
 AGENT_WORKSPACE_DIR = Path(
     os.environ.get("AGENT_WORKSPACE_DIR", "").strip() or _DEFAULT_WORKSPACE
 ).expanduser().resolve()
@@ -120,34 +130,6 @@ def ensure_chat_workspace(chat_id: str) -> Path:
         raise ValueError("Папка чата выходит за пределы корневой рабочей папки или подменена ссылкой.")
     return resolved
 
-
-def workspace_size_bytes(path: Path | str | None) -> int:
-    """Сумма размеров обычных файлов в дереве папки чата; ссылки не обходятся."""
-    if not path:
-        return 0
-    try:
-        root = Path(path).expanduser()
-        if not root.is_dir():
-            return 0
-    except (OSError, TypeError, ValueError):
-        return 0
-    total = 0
-    pending = [root]
-    while pending:
-        current = pending.pop()
-        try:
-            with os.scandir(current) as entries:
-                for entry in entries:
-                    try:
-                        if entry.is_dir(follow_symlinks=False):
-                            pending.append(Path(entry.path))
-                        elif entry.is_file(follow_symlinks=False):
-                            total += entry.stat(follow_symlinks=False).st_size
-                    except OSError:
-                        continue
-        except OSError:
-            continue
-    return total
 
 
 def workspace_size_level(size_bytes: int) -> str:
@@ -460,7 +442,7 @@ def _block_rows(block: dict, expanded: bool, width: int, selected: bool = False)
 
 def _print_collapsed(block: dict) -> None:
     """Заголовок блока и 3 последние строки под ним."""
-    for ln in _block_rows(block, True, _term_width()):
+    for ln in _block_rows(block, False, _term_width()):
         print(ln, flush=True)
 
 
@@ -772,6 +754,7 @@ def _env_info(workspace_dir: Path | None = None) -> str:
         f"- Операционная система: {platform.platform()}\n"
         f"- Процессор: {cpu}\n"
         f"- Оболочка инструмента run_command: {shell}\n"
+        f"- Папка программы: {AGENT_DIR}\n"
         f"- Корень рабочих папок всех чатов: {AGENT_WORKSPACE_DIR}\n"
         f"- Рабочая папка этого чата: {workspace_dir}\n"
         "- Навыки встроенных инструментов (читай нужный SKILL.md командой type или cat): "
@@ -804,13 +787,12 @@ SYSTEM_PROMPT_BASE = """Ты — локальный агент на ПК с Wind
 - run_command {"command": "..."} — выполнить команду cmd.exe. PowerShell: powershell -NoProfile -Command "...". Простые mkdir/touch/echo/curl/wget внутри папки чата могут выполняться внутренне, без оболочки.
 - write_file {"path": "...", "content": "...", "mode": "overwrite"} — записать UTF-8 текст только внутри папки текущего чата; не запускает код.
 - download_file {"url": "https://...", "path": "..."} — скачать публичный HTTP(S) файл только внутрь папки текущего чата; DNS и редиректы проверяются, оболочка не запускается.
-- read_image {"path": "...", "question": "..."} — передать локальную картинку vision-модели, если vision включено; вне папки чата система запросит разовое подтверждение.
 - web_search {"query": "..."} — найти страницы в интернете.
 - web_fetch {"url": "..."} — загрузить текст страницы из результатов поиска.
 - run_agent {"task": "..."} — передать отдельную большую задачу субагенту.
 - run_tests {"path": "..."} — запустить тесты проекта.
 - read_image {"path": "...", "question": "..."} — передать локальную картинку vision-модели, если vision включено; вне папки чата система запросит разовое подтверждение.
-- Картинки: run_command с командой D:\\AI\\gen_anime.bat и описанием через пробел, без скобок и кавычек. Описание пиши на английском тегами через запятую.
+- Генерация изображений не подключена к агенту. Не запускай генераторы изображений через run_command; честно сообщай об этом. Просмотр изображений через read_image — отдельная функция.
 Подробности по встроенным инструментам лежат в файлах навыков web_search/SKILL.md, run_command/SKILL.md, read_image/SKILL.md, run_tests/SKILL.md и subagent/SKILL.md рядом с agent.py. Открывай только нужный файл встроенного инструмента командой type.
 
 Оформление чата:
@@ -826,7 +808,7 @@ SYSTEM_PROMPT_BASE = """Ты — локальный агент на ПК с Wind
 5. Не придумывай пути, файлы, факты и ссылки. Если не знаешь — проверь инструментом.
 6. Само упоминание пути не означает разрешение запускать содержащуюся там программу.
 7. Рабочая папка для терминала и тестов — {WORKSPACE_DIR}; относительные пути разрешаются от неё. Читать другие папки можно.
-8. Для записи UTF-8 текста внутри папки чата используй write_file; для одной публичной HTTP(S)-загрузки до 10 ГиБ — download_file. Оба инструмента ограничены папкой текущего чата, не запускают shell и не исполняют скачанный файл. Обычное создание и перезапись файлов через run_command внутри рабочей папки этого чата {WORKSPACE_DIR} выполняй без отдельного вопроса, если система распознала все цели как находящиеся внутри неё. Простую загрузку одного файла по HTTP(S) через curl/wget в эту папку тоже можно выполнять без вопроса только как GET: у curl используй --disable и явный --output, у wget — --no-config и явный --output-document либо имя файла из URL. Не используй для этого POST, загрузку файлов на сервер, пользовательскую конфигурацию, shell-подстановки или неясные пути. Создание/перезапись вне рабочей папки, перемещение/переименование и удаление требуют отдельного подтверждения на конкретную команду; --yolo и allow-правила его не заменяют. Любой запуск кода/скрипта (Python, PowerShell, cmd, Node и т.п.) требует разового подтверждения даже из рабочей папки; не обходи проверку через оболочки, пайпы или скачанный скрипт. Отказ означает, что команда не выполняется.
+8. Для записи UTF-8 текста внутри папки чата используй write_file; для одной публичной HTTP(S)-загрузки до 10 ГиБ — download_file. Оба инструмента ограничены папкой текущего чата, не запускают shell и не исполняют скачанный файл. Без отдельного вопроса через run_command могут выполняться только поддерживаемые внутренние операции записи (например mkdir, touch и echo), когда они полностью распознаны внутри рабочей папки чата {WORKSPACE_DIR}; другие команды могут требовать подтверждения даже внутри неё. Простую загрузку одного файла по HTTP(S) через curl/wget в эту папку тоже можно выполнять без вопроса только как GET: у curl используй --disable и явный --output, у wget — --no-config и явный --output-document либо имя файла из URL. Не используй для этого POST, загрузку файлов на сервер, пользовательскую конфигурацию, shell-подстановки или неясные пути. Создание/перезапись вне рабочей папки, перемещение/переименование и удаление требуют отдельного подтверждения на конкретную команду; --yolo и allow-правила его не заменяют. Любой запуск кода/скрипта (Python, PowerShell, cmd, Node и т.п.) требует разового подтверждения даже из рабочей папки; не обходи проверку через оболочки, пайпы или скачанный скрипт. Отказ означает, что команда не выполняется.
 9. Установку пакетов/программ, форматирование и выключение выполняй только по явной просьбе пользователя; вызови инструмент, чтобы система проверила и при необходимости запросила подтверждение. Не продолжай после отказа и не заменяй вызов словами «напишите да».
 10. Не повторяй без изменений неудачную команду или поисковый запрос; выбери другой способ.
 11. Если поиск или загрузка страницы не удались, прямо скажи это. Не выдумывай результаты.
@@ -844,7 +826,7 @@ SYSTEM_PROMPT_BASE = """Ты — локальный агент на ПК с Wind
 
 ANIMAGINE_PROMPT_SYSTEM = """Ты — текстовый генератор промтов для checkpoint animagine-xl-4.0-opt.safetensors (Animagine XL 4.0 Opt).
 Это отдельный текстовый режим: ты только составляешь промты и НИКОГДА не создаёшь изображение.
-Не запускай run_command, D:\\AI\\gen_anime.bat, run_agent, run_tests и не пытайся вызвать любой графический генератор. Файлы не меняй. Если нужны справочные данные, допустимы только web_search и web_fetch.
+Не запускай run_command, gen_anime.bat, run_agent, run_tests и не пытайся вызвать любой графический генератор. Файлы не меняй. Если нужны справочные данные, допустимы только web_search и web_fetch.
 
 ЦЕЛЬ
 Превращай описание пользователя в точный, компактный набор тегов для Animagine XL 4.0 Opt. Модель лучше понимает теги, а не длинные предложения. Не добавляй вступление, рассуждения, настройки генерации, ссылки или объяснения в финальный ответ.
@@ -1450,6 +1432,23 @@ def _queue_typed_text() -> None:
         INJECT["cut"] = True
 
 
+def _kill_command_tree(proc) -> None:
+    """Остановить оболочку и её дочерние процессы (насколько позволяет ОС)."""
+    try:
+        if os.name == "nt":
+            result = subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                                    capture_output=True, text=True, timeout=10)
+            if result.returncode != 0:
+                proc.kill()
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, subprocess.SubprocessError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
 def _run_live(command: str, env: dict, workspace_dir: Path | str | None = None):
     """Запускает команду и показывает её живой UTF-8 вывод. Возвращает CompletedProcess.
     При таймауте 300 с процесс убивается и поднимается TimeoutExpired."""
@@ -1466,7 +1465,8 @@ def _run_live(command: str, env: dict, workspace_dir: Path | str | None = None):
     workspace.mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen(shell_command, shell=True, cwd=str(workspace),
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            env=env, encoding="utf-8", errors="replace")
+                            env=env, encoding="utf-8", errors="replace",
+                            start_new_session=(os.name != "nt"))
     if WEB_MODE:
         with _WEB_IO_LOCK:
             _WEB_CURRENT_COMMAND = proc
@@ -1503,24 +1503,14 @@ def _run_live(command: str, env: dict, workspace_dir: Path | str | None = None):
                 reason = "restart" if _restart_requested() else "user"
                 _INTERRUPTED["flag"] = True
                 _INTERRUPTED["reason"] = reason
-                try:
-                    if os.name == "nt":
-                        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                                       capture_output=True, text=True, timeout=10)
-                    else:
-                        proc.terminate()
-                except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
+                _kill_command_tree(proc)
             try:
                 proc.wait(timeout=0.3)
                 break
             except subprocess.TimeoutExpired:
                 elapsed = time.perf_counter() - started
                 if elapsed > 300:
-                    proc.kill()
+                    _kill_command_tree(proc)
                     proc.wait()
                     raise subprocess.TimeoutExpired(command, 300, output="\n".join(out_lines),
                                                     stderr="\n".join(err_lines))
@@ -2421,7 +2411,7 @@ name: run_command
 description: Команды терминала. Открой этот файл, когда нужно выполнить команду, посмотреть файлы или разобрать архив.
 ---
 
-<!-- версия навыка: 7. Файл обновляет агент. Свои заметки клади в MY_NOTES.md рядом -->
+<!-- версия навыка: 9. Файл обновляет агент. Свои заметки клади в MY_NOTES.md рядом -->
 # Навык: команды терминала
 
 ## Какая система
@@ -2448,8 +2438,8 @@ description: Команды терминала. Открой этот файл, 
 - Архивы: unzip архив.zip -d папка
 
 ## Рабочая папка и внешние записи
-- Корень рабочих папок чатов на Windows — `D:\\AI\\agent_workspace`; у каждого чата в нём своя подпапка с ID сессии. На других системах корень — `agent_workspace` рядом с agent.py, если не задан `AGENT_WORKSPACE_DIR`. Команды и тесты запускаются из подпапки активного чата; у разных чатов отдельные относительные пути, а у возобновлённого чата сохраняется его прежняя папка.
-- Читать файлы за её пределами можно. Обычное создание и перезапись файлов внутри workspace выполняются без вопроса только когда все цели распознаны внутри текущей папки чата.
+- Корень рабочих папок указан в системном сообщении; у каждого чата своя подпапка с ID сессии. По умолчанию Windows использует `D:\\AI\\agent_workspace`, а при установке в другую папку — `agent_workspace` рядом с agent.py. Переменная `AGENT_WORKSPACE_DIR` имеет приоритет. Команды и тесты запускаются из подпапки активного чата; возобновлённый чат использует прежнюю папку.
+- Читать файлы за её пределами можно. Только поддерживаемые внутренние операции записи (например mkdir, touch и echo) могут выполняться без вопроса, если полностью распознаны внутри текущей папки чата; другие команды могут требовать подтверждения.
 - Простая HTTP(S)-загрузка одного файла через curl/wget в workspace выполняется без вопроса только при безопасном GET и явном пути вывода: для curl добавляй `--disable --output`, для wget — `--no-config --output-document`. Не используй POST, upload, конфигурационные файлы, shell-подстановки и неясные пути.
 - Запись за пределами workspace, перемещение/переименование, удаление и неясные операции требуют отдельного подтверждения; внешние записи нельзя разрешить постоянным allow-правилом или `--yolo`.
 - Запуск любого кода/скрипта/интерпретатора требует разовое подтверждение даже внутри workspace. Не обходи проверку через PowerShell, cmd, Python, пайпы или выполнение скачанного файла.
@@ -6427,7 +6417,7 @@ IDLE = {"thread": None, "stop": False, "status": ""}
 
 
 def _idle_compact_start(messages, base_url, model):
-    """Пока пользователь молчит, сжимаем историю на том же сервере (как простойное сжатие)."""
+    """Пока пользователь молчит, сжимаем историю на том же сервере (как фоновое сжатие)."""
     if IDLE_COMPACT_SEC <= 0:
         return
     IDLE["stop"] = False

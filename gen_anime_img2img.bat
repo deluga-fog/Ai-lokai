@@ -5,14 +5,14 @@ title Animagine XL - image-to-image
 
 REM Image-to-image helper for the same stable-diffusion.cpp setup as gen_anime.bat.
 REM Usage: drag an image onto this BAT, or run it and enter the input path.
-set "SD_CLI=D:\AI\image\stable-diffusion.cpp\build\bin\sd-cli.exe"
-set "MODEL_DIR=D:\AI\models"
+set "SD_CLI=%~dp0image\stable-diffusion.cpp\build\bin\sd-cli.exe"
+set "MODEL_DIR=%~dp0models"
 set "PREFERRED_MODEL=animagine-xl-4.0-opt.safetensors"
 set "LAST_MODEL_FILE=%~dp0gen_anime_img2img_last_model.txt"
 set "LAST_SEED_FILE=%~dp0gen_anime_img2img_last_seed.txt"
 set "LAST_SEED=42"
 if exist "%LAST_SEED_FILE%" set /p "LAST_SEED="<"%LAST_SEED_FILE%"
-set "OUT=D:\AI\out"
+set "OUT=%~dp0out"
 set "NEG=тебе это не надо"
 set "STEPS=24"
 set "CFG=6.0"
