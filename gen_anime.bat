@@ -4,14 +4,14 @@ chcp 65001 >nul
 title Animagine XL - interactive
 
 REM ==== Settings ====
-set "SD_CLI=D:\AI\image\stable-diffusion.cpp\build\bin\sd-cli.exe"
-set "MODEL_DIR=D:\AI\models"
+set "SD_CLI=%~dp0image\stable-diffusion.cpp\build\bin\sd-cli.exe"
+set "MODEL_DIR=%~dp0models"
 set "PREFERRED_MODEL=animagine-xl-4.0-opt.safetensors"
 set "LAST_MODEL_FILE=%~dp0gen_anime_last_model.txt"
 set "LAST_SEED_FILE=%~dp0gen_anime_last_seed.txt"
 set "LAST_SEED=42"
 if exist "%LAST_SEED_FILE%" set /p "LAST_SEED="<"%LAST_SEED_FILE%"
-set "OUT=D:\AI\out"
+set "OUT=%~dp0out"
 set "NEG=тебе это не надо"
 set "W=1024"
 set "H=1024"

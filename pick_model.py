@@ -15,6 +15,9 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+import launcher_common
+from launcher_common import process_alive as _process_alive, read_pid as _read_pid, legacy_agent_running as _legacy_agent_running
+
 ROOT = Path(__file__).resolve().parent
 MODELS = ROOT / "models"
 VOICE_MODELS_DIR = MODELS / "voice"
@@ -66,6 +69,11 @@ def parse_context(text: str, kb_per_token: float = KV_KB_PER_TOKEN) -> int:
     if not CTX_MIN <= tokens <= CTX_MAX:
         raise ValueError(f"контекст должен быть от {CTX_MIN} до {CTX_MAX} токенов")
     return tokens
+
+
+def save_context(context: int) -> None:
+    """Записывает BAT с одним CRLF независимо от платформы."""
+    (ROOT / "agent_context.bat").write_bytes(f'@set "AI_CONTEXT={context}"\r\n'.encode("ascii"))
 
 
 def load_last_context() -> int | None:
@@ -691,10 +699,6 @@ def _memory_stats_gb() -> tuple[float | None, float | None]:
         return None, None
 
 
-def ram_total_gb() -> float | None:
-    return _memory_stats_gb()[0]
-
-
 def ram_available_gb() -> float | None:
     return _memory_stats_gb()[1]
 
@@ -1027,23 +1031,7 @@ def build_args(model: Path, context: int, layers: int = 99, port: int = PRIMARY_
 
 
 def _http_ready(port: int, timeout: float = 1.5) -> bool:
-    """Проверяет HTTP KoboldCpp напрямую: системный proxy не должен перехватить loopback."""
-    # urlopen() uses the machine's configured HTTP proxy by default. Some Windows proxy
-    # configurations do not bypass 127.0.0.1, so the server can work in a browser while
-    # this readiness probe gets a proxy error. Force a direct loopback connection here.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    for path in ("/v1/models", "/api/v1/model", "/"):
-        try:
-            req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers={"User-Agent": "local-agent-picker"})
-            with opener.open(req, timeout=timeout) as response:
-                if 200 <= response.status < 400:
-                    return True
-        except urllib.error.HTTPError as exc:
-            if 200 <= exc.code < 400:
-                return True
-        except Exception:
-            continue
-    return False
+    return launcher_common.http_ready(port, timeout, user_agent="local-agent-picker")
 
 
 def _wait_http(port: int, seconds: int = SERVER_START_TIMEOUT,
@@ -1115,74 +1103,10 @@ def _read_primary_state(models: list[Path]) -> tuple[Path | None, int, int | Non
     return model, context, layers
 
 
-def _process_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        try:
-            import ctypes
-            kernel32 = ctypes.windll.kernel32
-            kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
-            kernel32.OpenProcess.restype = ctypes.c_void_p
-            kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
-            kernel32.GetExitCodeProcess.restype = ctypes.c_int
-            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-            handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-            if not handle:
-                return False
-            code = ctypes.c_ulong()
-            ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
-            kernel32.CloseHandle(handle)
-            return bool(ok and code.value == 259)  # STILL_ACTIVE
-        except Exception:
-            try:
-                out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"],
-                                     capture_output=True, text=True, timeout=5)
-                return str(pid) in out.stdout
-            except Exception:
-                return False
-    try:
-        os.kill(pid, 0)
-        stat = Path(f"/proc/{pid}/stat")
-        if stat.exists():
-            try:
-                if stat.read_text(encoding="ascii").split()[2] == "Z":
-                    return False
-            except (OSError, IndexError):
-                pass
-        return True
-    except OSError:
-        return False
-
-
-def _read_pid(path: Path) -> int:
-    try:
-        return int(path.read_text(encoding="ascii").strip())
-    except (OSError, ValueError):
-        return 0
-
 
 def _agent_is_running() -> bool:
     return _process_alive(_read_pid(AGENT_PID_FILE))
 
-
-def _legacy_agent_running() -> bool:
-    """Detects an agent started by an older build that has no cooperative restart marker."""
-    if os.name != "nt":
-        return False
-    command = ('Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and '
-               '$_.CommandLine -match "(?i)agent[.]py" } | ForEach-Object { $_.ProcessId }')
-    try:
-        result = subprocess.run(["powershell.exe", "-NoProfile", "-Command", command],
-                                capture_output=True, text=True, timeout=8)
-        return any(line.strip().isdigit() for line in result.stdout.splitlines())
-    except Exception:
-        try:
-            result = subprocess.run(["wmic", "process", "get", "CommandLine,ProcessId", "/FORMAT:CSV"],
-                                    capture_output=True, text=True, timeout=8)
-            return any("agent.py" in line.lower() for line in result.stdout.splitlines())
-        except Exception:
-            return False
 
 
 def _agent_process_present() -> bool:
@@ -1800,7 +1724,7 @@ def main():
         return 1
 
     LAST.write_text(model.name, encoding="utf-8")
-    (ROOT / "agent_context.bat").write_text(f'@set "AI_CONTEXT={context}"\r\n', encoding="ascii")
+    save_context(context)
     WORK_MODE_FILE.write_text(work_mode + "\n", encoding="ascii")
     _save_primary_state(model, context, layers)
     mode_label = "обычный чат" if work_mode == MODE_CHAT else "текстовые промты Animagine XL 4.0 Opt"

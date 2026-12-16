@@ -42,6 +42,8 @@ import io
 import json
 import mimetypes
 import os
+import signal
+from workspace_metrics import workspace_size_bytes
 import platform
 import re
 import shlex
@@ -83,7 +85,15 @@ WORK_MODE = _load_work_mode()
 PROMPT_MODE = WORK_MODE == "animagine_prompt"
 
 AGENT_DIR = Path(__file__).resolve().parent
-_DEFAULT_WORKSPACE = Path(r"D:\AI\agent_workspace") if os.name == "nt" else (AGENT_DIR / "agent_workspace")
+def _default_workspace(agent_dir: Path, platform: str) -> Path:
+    # Existing Windows installs keep their established D: path; an installer
+    # choosing another folder opts in to storing workspaces beside the agent.
+    if platform == "nt" and not (agent_dir / ".workspace_in_install_dir").is_file():
+        return Path(r"D:\AI\agent_workspace")
+    return agent_dir / "agent_workspace"
+
+
+_DEFAULT_WORKSPACE = _default_workspace(AGENT_DIR, os.name)
 AGENT_WORKSPACE_DIR = Path(
     os.environ.get("AGENT_WORKSPACE_DIR", "").strip() or _DEFAULT_WORKSPACE
 ).expanduser().resolve()
@@ -120,34 +130,6 @@ def ensure_chat_workspace(chat_id: str) -> Path:
         raise ValueError("Папка чата выходит за пределы корневой рабочей папки или подменена ссылкой.")
     return resolved
 
-
-def workspace_size_bytes(path: Path | str | None) -> int:
-    """Сумма размеров обычных файлов в дереве папки чата; ссылки не обходятся."""
-    if not path:
-        return 0
-    try:
-        root = Path(path).expanduser()
-        if not root.is_dir():
-            return 0
-    except (OSError, TypeError, ValueError):
-        return 0
-    total = 0
-    pending = [root]
-    while pending:
-        current = pending.pop()
-        try:
-            with os.scandir(current) as entries:
-                for entry in entries:
-                    try:
-                        if entry.is_dir(follow_symlinks=False):
-                            pending.append(Path(entry.path))
-                        elif entry.is_file(follow_symlinks=False):
-                            total += entry.stat(follow_symlinks=False).st_size
-                    except OSError:
-                        continue
-        except OSError:
-            continue
-    return total
 
 
 def workspace_size_level(size_bytes: int) -> str:
@@ -333,7 +315,7 @@ try:
 except Exception:
     pass
 
-# Включаем ANSI-цвета в современной консоли Windows (в Termux они и так работают).
+# Включаем ANSI-цвета в современной консоли Windows.
 if os.name == "nt":
     try:
         os.system("")
@@ -460,7 +442,7 @@ def _block_rows(block: dict, expanded: bool, width: int, selected: bool = False)
 
 def _print_collapsed(block: dict) -> None:
     """Заголовок блока и 3 последние строки под ним."""
-    for ln in _block_rows(block, True, _term_width()):
+    for ln in _block_rows(block, False, _term_width()):
         print(ln, flush=True)
 
 
@@ -763,11 +745,8 @@ def _env_info(workspace_dir: Path | None = None) -> str:
     else:
         shell = "/bin/sh (Linux)"
         hint = ("Используй обычные Linux-команды: ls, cat, grep, python3.\n"
-                "- Android/Termux: домашняя папка = /data/data/com.termux/files/home (это ~).\n"
-                "  Скачанные файлы лежат НЕ в ~/Download, а тут: /storage/emulated/0/Download\n"
-                "  (то же самое: ~/storage/downloads). Файла нет в ~/Download - ищи там.\n"
                 "- Пути со скобками и пробелами ВСЕГДА в кавычках: "
-                "\"/storage/emulated/0/Download/файл (10).zip\"")
+                "\"/home/user/Download/файл (10).zip\"")
         py_cmd = "python3"
     cpu = os.environ.get("PROCESSOR_IDENTIFIER") or platform.processor() or platform.machine()
     return (
@@ -775,6 +754,7 @@ def _env_info(workspace_dir: Path | None = None) -> str:
         f"- Операционная система: {platform.platform()}\n"
         f"- Процессор: {cpu}\n"
         f"- Оболочка инструмента run_command: {shell}\n"
+        f"- Папка программы: {AGENT_DIR}\n"
         f"- Корень рабочих папок всех чатов: {AGENT_WORKSPACE_DIR}\n"
         f"- Рабочая папка этого чата: {workspace_dir}\n"
         "- Навыки встроенных инструментов (читай нужный SKILL.md командой type или cat): "
@@ -807,13 +787,12 @@ SYSTEM_PROMPT_BASE = """Ты — локальный агент на ПК с Wind
 - run_command {"command": "..."} — выполнить команду cmd.exe. PowerShell: powershell -NoProfile -Command "...". Простые mkdir/touch/echo/curl/wget внутри папки чата могут выполняться внутренне, без оболочки.
 - write_file {"path": "...", "content": "...", "mode": "overwrite"} — записать UTF-8 текст только внутри папки текущего чата; не запускает код.
 - download_file {"url": "https://...", "path": "..."} — скачать публичный HTTP(S) файл только внутрь папки текущего чата; DNS и редиректы проверяются, оболочка не запускается.
-- read_image {"path": "...", "question": "..."} — передать локальную картинку vision-модели, если vision включено; вне папки чата система запросит разовое подтверждение.
 - web_search {"query": "..."} — найти страницы в интернете.
 - web_fetch {"url": "..."} — загрузить текст страницы из результатов поиска.
 - run_agent {"task": "..."} — передать отдельную большую задачу субагенту.
 - run_tests {"path": "..."} — запустить тесты проекта.
 - read_image {"path": "...", "question": "..."} — передать локальную картинку vision-модели, если vision включено; вне папки чата система запросит разовое подтверждение.
-- Картинки: run_command с командой D:\\AI\\gen_anime.bat и описанием через пробел, без скобок и кавычек. Описание пиши на английском тегами через запятую.
+- Генерация изображений не подключена к агенту. Не запускай генераторы изображений через run_command; честно сообщай об этом. Просмотр изображений через read_image — отдельная функция.
 Подробности по встроенным инструментам лежат в файлах навыков web_search/SKILL.md, run_command/SKILL.md, read_image/SKILL.md, run_tests/SKILL.md и subagent/SKILL.md рядом с agent.py. Открывай только нужный файл встроенного инструмента командой type.
 
 Оформление чата:
@@ -829,7 +808,7 @@ SYSTEM_PROMPT_BASE = """Ты — локальный агент на ПК с Wind
 5. Не придумывай пути, файлы, факты и ссылки. Если не знаешь — проверь инструментом.
 6. Само упоминание пути не означает разрешение запускать содержащуюся там программу.
 7. Рабочая папка для терминала и тестов — {WORKSPACE_DIR}; относительные пути разрешаются от неё. Читать другие папки можно.
-8. Для записи UTF-8 текста внутри папки чата используй write_file; для одной публичной HTTP(S)-загрузки до 10 ГиБ — download_file. Оба инструмента ограничены папкой текущего чата, не запускают shell и не исполняют скачанный файл. Обычное создание и перезапись файлов через run_command внутри рабочей папки этого чата {WORKSPACE_DIR} выполняй без отдельного вопроса, если система распознала все цели как находящиеся внутри неё. Простую загрузку одного файла по HTTP(S) через curl/wget в эту папку тоже можно выполнять без вопроса только как GET: у curl используй --disable и явный --output, у wget — --no-config и явный --output-document либо имя файла из URL. Не используй для этого POST, загрузку файлов на сервер, пользовательскую конфигурацию, shell-подстановки или неясные пути. Создание/перезапись вне рабочей папки, перемещение/переименование и удаление требуют отдельного подтверждения на конкретную команду; --yolo и allow-правила его не заменяют. Любой запуск кода/скрипта (Python, PowerShell, cmd, Node и т.п.) требует разового подтверждения даже из рабочей папки; не обходи проверку через оболочки, пайпы или скачанный скрипт. Отказ означает, что команда не выполняется.
+8. Для записи UTF-8 текста внутри папки чата используй write_file; для одной публичной HTTP(S)-загрузки до 10 ГиБ — download_file. Оба инструмента ограничены папкой текущего чата, не запускают shell и не исполняют скачанный файл. Без отдельного вопроса через run_command могут выполняться только поддерживаемые внутренние операции записи (например mkdir, touch и echo), когда они полностью распознаны внутри рабочей папки чата {WORKSPACE_DIR}; другие команды могут требовать подтверждения даже внутри неё. Простую загрузку одного файла по HTTP(S) через curl/wget в эту папку тоже можно выполнять без вопроса только как GET: у curl используй --disable и явный --output, у wget — --no-config и явный --output-document либо имя файла из URL. Не используй для этого POST, загрузку файлов на сервер, пользовательскую конфигурацию, shell-подстановки или неясные пути. Создание/перезапись вне рабочей папки, перемещение/переименование и удаление требуют отдельного подтверждения на конкретную команду; --yolo и allow-правила его не заменяют. Любой запуск кода/скрипта (Python, PowerShell, cmd, Node и т.п.) требует разового подтверждения даже из рабочей папки; не обходи проверку через оболочки, пайпы или скачанный скрипт. Отказ означает, что команда не выполняется.
 9. Установку пакетов/программ, форматирование и выключение выполняй только по явной просьбе пользователя; вызови инструмент, чтобы система проверила и при необходимости запросила подтверждение. Не продолжай после отказа и не заменяй вызов словами «напишите да».
 10. Не повторяй без изменений неудачную команду или поисковый запрос; выбери другой способ.
 11. Если поиск или загрузка страницы не удались, прямо скажи это. Не выдумывай результаты.
@@ -847,7 +826,7 @@ SYSTEM_PROMPT_BASE = """Ты — локальный агент на ПК с Wind
 
 ANIMAGINE_PROMPT_SYSTEM = """Ты — текстовый генератор промтов для checkpoint animagine-xl-4.0-opt.safetensors (Animagine XL 4.0 Opt).
 Это отдельный текстовый режим: ты только составляешь промты и НИКОГДА не создаёшь изображение.
-Не запускай run_command, D:\\AI\\gen_anime.bat, run_agent, run_tests и не пытайся вызвать любой графический генератор. Файлы не меняй. Если нужны справочные данные, допустимы только web_search и web_fetch.
+Не запускай run_command, gen_anime.bat, run_agent, run_tests и не пытайся вызвать любой графический генератор. Файлы не меняй. Если нужны справочные данные, допустимы только web_search и web_fetch.
 
 ЦЕЛЬ
 Превращай описание пользователя в точный, компактный набор тегов для Animagine XL 4.0 Opt. Модель лучше понимает теги, а не длинные предложения. Не добавляй вступление, рассуждения, настройки генерации, ссылки или объяснения в финальный ответ.
@@ -899,10 +878,6 @@ def system_prompt_for_workspace(workspace_dir: Path | None = None) -> str:
         env = _env_info(workspace)
     return base + env + SYSTEM_PROMPT_TAIL
 
-
-SYSTEM_PROMPT = system_prompt_for_workspace(AGENT_WORKSPACE_DIR)
-
-TOOL_RE = re.compile(r"<tool>\s*(\{.*?\})\s*</tool>", re.DOTALL)
 
 def _balance_json(candidate: str) -> str:
     """Дописывает недостающие закрывающие скобки/кавычку в конце JSON."""
@@ -1235,7 +1210,6 @@ def _looks_like_tool_call(text: str) -> bool:
     except ValueError:
         return True
 
-MAX_TOOL_STEPS = 8
 # -1 = без ограничения: ответ идёт до конца, границей остаётся CONTEXT. AI_MAX_TOKENS задаёт свой лимит.
 # Температура: LFM и Qwen держат 0.3, а DeepSeek-R1 советует 0.5-0.7 (иначе зацикливание).
 MODEL_TEMP = float(os.environ.get("AI_TEMP", "0.3"))
@@ -1243,7 +1217,6 @@ MAX_ANSWER_TOKENS = int(os.environ.get("AI_MAX_TOKENS", "-1"))
 MAX_TOOL_OUTPUT = 6000      # что модель видит сразу после вызова (поиск, страницы)
 MAX_CMD_OUTPUT = 3000       # вывод команды: длиннее - режем и просим читать участками
 HISTORY_TOOL_LIMIT = 1800   # сколько из этого остаётся в истории (экономим префилл)
-COMPACT_AT = 0.55           # доля контекста, после которой история сжимается
 THINK_RE = re.compile(r"<think>\s*(.*?)\s*</think>\s*", re.DOTALL | re.IGNORECASE)
 
 
@@ -1459,6 +1432,23 @@ def _queue_typed_text() -> None:
         INJECT["cut"] = True
 
 
+def _kill_command_tree(proc) -> None:
+    """Остановить оболочку и её дочерние процессы (насколько позволяет ОС)."""
+    try:
+        if os.name == "nt":
+            result = subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                                    capture_output=True, text=True, timeout=10)
+            if result.returncode != 0:
+                proc.kill()
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, subprocess.SubprocessError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
 def _run_live(command: str, env: dict, workspace_dir: Path | str | None = None):
     """Запускает команду и показывает её живой UTF-8 вывод. Возвращает CompletedProcess.
     При таймауте 300 с процесс убивается и поднимается TimeoutExpired."""
@@ -1475,7 +1465,8 @@ def _run_live(command: str, env: dict, workspace_dir: Path | str | None = None):
     workspace.mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen(shell_command, shell=True, cwd=str(workspace),
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            env=env, encoding="utf-8", errors="replace")
+                            env=env, encoding="utf-8", errors="replace",
+                            start_new_session=(os.name != "nt"))
     if WEB_MODE:
         with _WEB_IO_LOCK:
             _WEB_CURRENT_COMMAND = proc
@@ -1512,24 +1503,14 @@ def _run_live(command: str, env: dict, workspace_dir: Path | str | None = None):
                 reason = "restart" if _restart_requested() else "user"
                 _INTERRUPTED["flag"] = True
                 _INTERRUPTED["reason"] = reason
-                try:
-                    if os.name == "nt":
-                        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                                       capture_output=True, text=True, timeout=10)
-                    else:
-                        proc.terminate()
-                except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
+                _kill_command_tree(proc)
             try:
                 proc.wait(timeout=0.3)
                 break
             except subprocess.TimeoutExpired:
                 elapsed = time.perf_counter() - started
                 if elapsed > 300:
-                    proc.kill()
+                    _kill_command_tree(proc)
                     proc.wait()
                     raise subprocess.TimeoutExpired(command, 300, output="\n".join(out_lines),
                                                     stderr="\n".join(err_lines))
@@ -1658,7 +1639,6 @@ class _StreamProgress:
 # ---------------------------------------------------------------- прерывание ответа
 # Пока модель генерирует, агент читает нажатия клавиш. Esc или Ctrl+C закрывают
 # поток и возвращают управление в приглашение "Ты:", не убивая программу.
-CANCEL_HINT = "Esc или Ctrl+C — прервать · Tab — блоки"
 _INTERRUPTED = {"flag": False, "reason": ""}
 # Ввод во время ответа: буфер строки, очередь готовых сообщений, флаги разрыва потока.
 INJECT = {"buf": bytearray(), "queue": [], "cut": False, "was_cut": False, "after_cr": False}
@@ -1971,10 +1951,6 @@ def consume_interrupt_reason() -> str:
     _INTERRUPTED["flag"] = False
     _INTERRUPTED["reason"] = ""
     return reason
-
-
-def consume_interrupt() -> bool:
-    return bool(consume_interrupt_reason())
 
 
 def _stream_chat(base_url: str, model: str, messages: list, timeout: int,
@@ -2338,10 +2314,10 @@ def _call_model_plain(base_url: str, model: str, messages: list, timeout: int = 
         if e.code in (400, 413) and any(w in body for w in _OVERFLOW_WORDS):
             raise ContextOverflow(body[:300])
         raise ModelError(f"Сервер модели вернул {e.code}: {e.reason}. "
-                         f"Попробуй ещё раз; если повторяется - /reset или перезапусти ai.")
+                         f"Попробуй ещё раз; если повторяется - /reset или перезапусти сервер (START_AI.bat).")
     except urllib.error.URLError as e:
         raise ModelError(f"Не могу подключиться к серверу модели ({base_url}): {e}. "
-                         f"Проверь, что сервер запущен (ai-status).")
+                         f"Проверь, что сервер запущен (START_AI.bat).")
     except OSError as e:
         if WEB_MODE and (WEB_CANCEL_EVENT.is_set() or _restart_requested()):
             _INTERRUPTED["flag"] = True
@@ -2435,11 +2411,11 @@ name: run_command
 description: Команды терминала. Открой этот файл, когда нужно выполнить команду, посмотреть файлы или разобрать архив.
 ---
 
-<!-- версия навыка: 6. Файл обновляет агент. Свои заметки клади в MY_NOTES.md рядом -->
+<!-- версия навыка: 9. Файл обновляет агент. Свои заметки клади в MY_NOTES.md рядом -->
 # Навык: команды терминала
 
 ## Какая система
-Смотри в блоке окружения, которое агент передаёт в начале. Windows - команды cmd. Linux и Termux - команды bash.
+Смотри в блоке окружения, которое агент передаёт в начале. Windows - команды cmd. Linux - команды bash.
 
 ## Полный просмотр папок и поиск файлов
 - Если пользователь попросил найти/перечислить файлы или объекты внутри папки, одного `dir "путь"` недостаточно: выполняй рекурсивный поиск по всему запрошенному дереву.
@@ -2456,14 +2432,14 @@ description: Команды терминала. Открой этот файл, 
 - Если в пути есть пробелы или русские буквы, всегда бери путь в кавычки.
 - Папку, которую назвал пользователь (например D:\\загрузки\\...), читай здесь, через dir и type, а не через web_search.
 
-## Linux и Termux (bash)
+## Linux (bash)
 - Список: ls -la, поиск: find . -name "*.py"
 - Текст: cat файл. Несколько файлов пачкой: cat a.py b.py, а не по одному.
 - Архивы: unzip архив.zip -d папка
 
 ## Рабочая папка и внешние записи
-- Корень рабочих папок чатов на Windows — `D:\\AI\\agent_workspace`; у каждого чата в нём своя подпапка с ID сессии. На других системах корень — `agent_workspace` рядом с agent.py, если не задан `AGENT_WORKSPACE_DIR`. Команды и тесты запускаются из подпапки активного чата; у разных чатов отдельные относительные пути, а у возобновлённого чата сохраняется его прежняя папка.
-- Читать файлы за её пределами можно. Обычное создание и перезапись файлов внутри workspace выполняются без вопроса только когда все цели распознаны внутри текущей папки чата.
+- Корень рабочих папок указан в системном сообщении; у каждого чата своя подпапка с ID сессии. По умолчанию Windows использует `D:\\AI\\agent_workspace`, а при установке в другую папку — `agent_workspace` рядом с agent.py. Переменная `AGENT_WORKSPACE_DIR` имеет приоритет. Команды и тесты запускаются из подпапки активного чата; возобновлённый чат использует прежнюю папку.
+- Читать файлы за её пределами можно. Только поддерживаемые внутренние операции записи (например mkdir, touch и echo) могут выполняться без вопроса, если полностью распознаны внутри текущей папки чата; другие команды могут требовать подтверждения.
 - Простая HTTP(S)-загрузка одного файла через curl/wget в workspace выполняется без вопроса только при безопасном GET и явном пути вывода: для curl добавляй `--disable --output`, для wget — `--no-config --output-document`. Не используй POST, upload, конфигурационные файлы, shell-подстановки и неясные пути.
 - Запись за пределами workspace, перемещение/переименование, удаление и неясные операции требуют отдельного подтверждения; внешние записи нельзя разрешить постоянным allow-правилом или `--yolo`.
 - Запуск любого кода/скрипта/интерпретатора требует разовое подтверждение даже внутри workspace. Не обходи проверку через PowerShell, cmd, Python, пайпы или выполнение скачанного файла.
@@ -3569,7 +3545,8 @@ CMD_INFO = {
     "file": ("read", "определяет тип файла"), "stat": ("read", "сведения о файле"),
     "du": ("read", "размер папок"), "df": ("read", "свободное место на дисках"),
     "tree": ("read", "дерево папок"), "md5sum": ("read", "контрольная сумма"),
-    "sha256sum": ("read", "контрольная сумма"), "certutil": ("read", "хэш/кодирование файла"),
+    "sha256sum": ("read", "контрольная сумма"),
+    "certutil": ("exec", "работа с сертификатами/файлами; может скачивать и записывать"),
     "diff": ("read", "сравнивает файлы"), "sort": ("read", "сортирует строки"),
     "uniq": ("read", "убирает повторы строк"), "cut": ("read", "вырезает колонки"),
     "awk": ("read", "обрабатывает текст"), "sed": ("read", "обрабатывает текст"),
@@ -3653,18 +3630,53 @@ def _save_policy(pol: dict) -> str:
         return f"не смог записать {PERMISSIONS_FILE}: {e}"
 
 
+def _cmd_exe_quoting() -> bool:
+    """True, когда строку команд исполняет cmd.exe (Windows).
+
+    В cmd.exe кавычки только двойные, а экран — символ ^; в sh (POSIX) кавычки
+    оба вида, экран — обратный слеш. Отдельная функция, чтобы это можно было
+    проверить в тестах на любой ОС.
+    """
+    return os.name == "nt"
+
+
 def _split_subcommands(command: str) -> list:
-    """Делит строку на подкоманды по cmd-операторам &, &&, ||, ;, | и переводам строк."""
+    """Делит строку на подкоманды по операторам оболочки &, &&, ||, ;, | и переводам строк.
+
+    Кавычки и экранирование разбираются по правилам той оболочки, которая реально
+    исполнит строку (cmd.exe или sh). Иначе `echo 'x & del file'` в cmd.exe скрыла бы
+    del от проверки разрешений, хотя cmd.exe исполнит все три команды.
+    """
+    windows = _cmd_exe_quoting()
+    quote_chars = '"' if windows else "'\""
     parts, buf, i, in_q = [], [], 0, None
     while i < len(command):
         ch = command[i]
+        nxt = command[i + 1] if i + 1 < len(command) else ""
         if in_q:
             buf.append(ch)
+            if not windows and ch == "\\" and in_q == '"' and nxt:
+                # sh: внутри двойных кавычек обратный слеш экранирует " и \.
+                buf.append(nxt)
+                i += 2
+                continue
             if ch == in_q:
                 in_q = None
             i += 1
             continue
-        if ch in "'\"":
+        if ch == "^" and windows and nxt:
+            # cmd.exe: ^ снимает особое значение со следующего символа (^&, ^", ^| …).
+            buf.append(ch)
+            buf.append(nxt)
+            i += 2
+            continue
+        if ch == "\\" and not windows and nxt:
+            # sh: обратный слеш экранирует следующий символ, в том числе & ; | " '
+            buf.append(ch)
+            buf.append(nxt)
+            i += 2
+            continue
+        if ch in quote_chars:
             in_q = ch
             buf.append(ch)
             i += 1
@@ -3674,6 +3686,20 @@ def _split_subcommands(command: str) -> list:
             parts.append("".join(buf))
             buf = []
             i += 2
+            continue
+        if ch == "&" and not windows and nxt == ">":
+            # bash: &> file и &>> file — перенаправление обоих потоков, не разделитель.
+            buf.append(ch)
+            buf.append(nxt)
+            i += 2
+            continue
+        if ch == "&" and buf and buf[-1] == ">":
+            # 2>&1, 1>&2, >&- — дублирование дескриптора, а не разделитель команд.
+            buf.append(ch)
+            i += 1
+            while i < len(command) and (command[i].isdigit() or command[i] == "-"):
+                buf.append(command[i])
+                i += 1
             continue
         if ch in ";|&\n":
             parts.append("".join(buf))
@@ -3767,8 +3793,14 @@ def _classify_sub(sub: str):
         cls, desc = "exec", "find запускает вложенные команды с непроверяемыми побочными эффектами"
     if prog == "awk" and re.search(r"\bsystem\s*\(|>>?", sub, re.IGNORECASE):
         cls, desc = "exec", "awk может запускать вложенные команды или записывать в файл"
-    if prog == "certutil" and any(a in ("-decode", "-encode", "-decodehex", "-encodehex") for a in low):
-        cls, desc = "write", "certutil создаёт или изменяет файл"
+    if prog == "certutil":
+        # Большинство режимов certutil (urlcache, decode, importpfx, addstore, delstore…)
+        # скачивают файлы или меняют хранилище сертификатов. Без вопроса разрешён
+        # только расчёт хэша существующего файла — он ничего не пишет и не ходит в сеть.
+        if low and low[0] == "-hashfile":
+            cls, desc = "read", "certutil -hashfile считает контрольную сумму файла"
+        else:
+            cls, desc = "exec", "certutil может скачивать файлы и менять сертификаты/файлы"
     if prog in ("echo", "printf") and re.search(r"(?<![0-9&])>>?\s*\S", sub):
         cls, desc = "write", "запись в файл через >"
     if prog == "curl" and re.search(r"\|\s*(ba)?sh", sub):
@@ -4624,7 +4656,7 @@ def ask_permission(command: str, an: dict, why: str) -> str:
 SHELLISH = re.compile(
     r"(?m)^\s*(?:\$\s*)?(ls|cd|cp|mv|rm|cat|head|tail|grep|find|unzip|zip|tar|curl|wget|"
     r"python3?|pip3?|pkg|apt|npm|node|git|mkdir|chmod|chown|sed|awk|echo|export|"
-    r"termux-setup-storage|adb|mount|robocopy|dir|type|copy|del)\b")
+    r"mount|robocopy|dir|type|copy|del)\b")
 OFFER_PHRASES = re.compile(
     r"(?i)(напишите\s+[«\"']?да|скажите\s+[«\"']?да|нажмите|если\s+хотите|если\s+вы\s+хотите|"
     r"если\s+(нужно|надо|потребуется)|могу\s+(начать|проверить|сделать|продолжить|разобрать|помочь)|"
@@ -6203,21 +6235,9 @@ TOOL_ROLE_MODE = os.environ.get("AI_TOOL_ROLE", "auto")  # auto | tool | user
 
 
 def _tool_role_enabled() -> bool:
-    """Результаты инструментов с ролью tool: только для Qwen3 (его шаблон знает роль tool).
-    auto - по MODEL_FILE из config.env; tool / user - принудительно."""
-    if TOOL_ROLE_MODE == "tool":
-        return True
-    if TOOL_ROLE_MODE == "user":
-        return False
-    cfg = os.path.join(os.environ.get("AI_HOME", os.path.expanduser("~/ai")), "config.env")
-    try:
-        with open(cfg, encoding="utf-8") as f:
-            for line in f:
-                if line.startswith("MODEL_FILE="):
-                    return "qwen3" in line.lower()
-    except OSError:
-        pass
-    return False
+    """Результаты инструментов с ролью tool (нужно, только если шаблон модели знает роль tool).
+    Принудительно: AI_TOOL_ROLE=tool или AI_TOOL_ROLE=user; по умолчанию - user."""
+    return TOOL_ROLE_MODE == "tool"
 
 
 def _result_msg(body: str, tail: str = "") -> dict:
@@ -6293,18 +6313,9 @@ def _compact_history(messages, budget_tokens: int = CONTEXT_HINT) -> int:
 # Три уровня: 1) _compact_history - старые результаты инструментов (дёшево);
 # 2) _auto_compact - конспект пишет сама модель, последние сообщения идут дословно;
 # 3) _carry_over - запасной вариант, если модель не смогла написать конспект 3 раза подряд.
-COMPACT_SUMMARY_PROMPT = (
-    "Ты сжимаешь историю рабочего чата ИИ-агента, чтобы продолжить задачу в меньшем контексте. "
-    "Ответь только текстом, без вызовов инструментов и без тегов <tool>. "
-    "Структура ответа: 1) задача пользователя и цель; 2) что уже сделано (файлы, команды, "
-    "пути); 3) важные факты и числа из результатов инструментов (пути, ошибки, значения); "
-    "4) решения и ограничения пользователя; 5) открытые вопросы и следующий шаг. "
-    "Не выдумывай: если чего-то нет в истории, так и напиши. Не больше 1500 символов."
-)
 COMPACT_TRIGGER = float(os.environ.get("AI_AUTOCOMPACT", "0.8"))  # доля контекста, после которой сжимаем конспектом
 COMPACT_TAIL_SHARE = 0.3          # доля бюджета, которую оставляем дословно (последние сообщения)
 COMPACT_MAX_FAILS = 3             # после стольких неудач подряд - запасной механизм
-COMPACT_MAX_PER_TURN = 3          # больше сжатий за один ход - значит, что-то раздувает контекст
 COMPACT_FAILS = {"n": 0}
 CTX_CAL = {"est": 0, "real": 0}   # калибровка: реальные токены сервера / наша оценка
 SYNTHETIC_PREFIXES = ("Результат инструмента", "Твой вызов", "Ты уже вызывал",
@@ -6326,17 +6337,6 @@ def _ctx_factor() -> float:
 
 def _ctx_used(messages) -> int:
     return int(_est_tokens(messages) * _ctx_factor())
-
-
-def _render_for_summary(messages, start: int, end: int) -> str:
-    labels = {"user": "Пользователь", "assistant": "Агент", "system": "Система"}
-    parts = []
-    for m in messages[start:end]:
-        content = m.get("content")
-        if not isinstance(content, str):
-            content = "[вложение]"
-        parts.append(f"{labels.get(m.get('role'), m.get('role'))}: {_trim_for_history(content, 700)}")
-    return "\n\n".join(parts)
 
 
 COMPACT_INSTRUCTION = (
@@ -6417,7 +6417,7 @@ IDLE = {"thread": None, "stop": False, "status": ""}
 
 
 def _idle_compact_start(messages, base_url, model):
-    """Пока пользователь молчит, сжимаем историю на том же сервере (как простойное сжатие)."""
+    """Пока пользователь молчит, сжимаем историю на том же сервере (как фоновое сжатие)."""
     if IDLE_COMPACT_SEC <= 0:
         return
     IDLE["stop"] = False
@@ -6574,41 +6574,6 @@ def _local_nudge(bad_tool, image_task: bool = False):
             "Путь бери из задачи пользователя, в кавычках. "
             "Не отвечай, что у тебя нет доступа: доступ есть через run_command. "
             "Сначала открой папку, потом читай нужные файлы.")
-
-
-def _local_path_from(text):
-    """Достаёт путь из задачи: C:\\папка, ~/папка или /storage/... (без пробелов)."""
-    text = str(text or "")
-    m = (re.search(r'[A-Za-z]:\\[^\s"\'<>|]+', text)
-         or re.search(r'(?<![\w/])~/[^\s"\'<>|]+', text)
-         or re.search(r'(?<![\w:])/(?:home|storage|data|sdcard|tmp|usr|etc|var|opt)/[^\s"\'<>|]+', text))
-    return m.group(0).rstrip(".,;:)") if m else None
-
-
-def _auto_list_local(messages, yolo, seen_calls, workspace_dir: Path | str | None = None):
-    """Задача про папку этой машины: сами открываем её (read-only), а не ждём, пока модель догадается."""
-    last = messages[-1] if messages else {}
-    if last.get("role") != "user":
-        return 0
-    path = _local_path_from(last.get("content", ""))
-    if not path:
-        return 0
-    cmd = f'dir "{path}"' if os.name == "nt" else f'ls -la "{path}"'
-    call = {"name": "run_command", "args": {"command": cmd}}
-    seen_calls.add(json.dumps(call, ensure_ascii=False, sort_keys=True, default=str))
-    print(_paint(f"[агент] сам открываю папку: {cmd}", "90"), flush=True)
-    try:
-        result = run_tool(call, yolo, workspace_dir=workspace_dir)
-    except KeyboardInterrupt:
-        return 0
-    messages.append({"role": "assistant",
-                     "content": "<tool>" + json.dumps(call, ensure_ascii=False) + "</tool>"})
-    messages.append(_result_msg(
-        "Результат инструмента run_command:\n" + _trim_for_history(result),
-        "Это содержимое папки. Задача пользователя - проверить файлы на ошибки. "
-        "Открывай нужные файлы вызовом run_command (type / cat / head), "
-        "не спрашивай разрешения и не пиши советов. Начни с самого важного файла."))
-    return 1
 
 
 def _reviewer_config() -> dict:
@@ -6856,8 +6821,6 @@ def chat_turn(base_url, model, messages, yolo, workspace_dir: Path | str | None 
         if content.startswith("!!"):
             force = True
             messages[-1]["content"] = content[2:].strip()
-    # Автозапуск по упоминанию пути отключён: команды пишет только модель и выполняются по правилам.
-    # (_auto_list_local оставлена в коде, но не вызывается.)
     turn_compacts = 0
     empty_responses = 0
     tool_format_errors = 0
@@ -7155,7 +7118,6 @@ def chat_turn(base_url, model, messages, yolo, workspace_dir: Path | str | None 
 # ---------------------------------------------------------------- команды и подсказки
 COMMANDS = [
     ("/help", "список команд"),
-    ("/model", "какая модель работает и список моделей для выбора"),
     ("/context", "сколько контекста занято"),
     ("/compact", "сжать историю (можно указания после команды)"),
     ("/undo", "откатить последнее изменение файлов"),
@@ -7163,12 +7125,9 @@ COMMANDS = [
     ("/new", "сохранить текущий чат и начать новый с чистым контекстом"),
     ("/n", "короткий вариант /new"),
     ("/reset", "то же, совместимый старый вариант /new"),
-    ("/pause", "выгрузить модель и сохранить чат - память освободится"),
-    ("/resume", "снова загрузить модель и вернуть состояние чата"),
     ("/image", "/image ПУТЬ вопрос - вопрос по картинке"),
     ("/b", "панель блоков: рассуждения и терминал"),
     ("/perms", "права на команды"),
-    ("/pick", "выбрать модель и контекст (перезапуск сервера, чат сохранится)"),
     ("/exit", "выйти из агента"),
 ]
 
@@ -7407,173 +7366,7 @@ def read_prompt(prompt: str) -> str:
             pass
 
 
-# ---------------------------------------------------------------- выбор модели (телефон)
-PHONE_HOME = os.path.expanduser("~/ai")
-QWEN_VL_URL = ("https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/"
-               "1cd86afb9a95c410a6038ab3b40d8b578c892266/")
-MODEL_CHOICES = [
-    {"label": "Qwen3-VL-4B Q4_K_M (картинки можно показать через /image, русский хороший)",
-     "file": "Qwen3VL-4B-Instruct-Q4_K_M.gguf", "url": QWEN_VL_URL + "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
-     "size": "2497281664", "mmproj": "mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf",
-     "mmproj_url": QWEN_VL_URL + "mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf", "mmproj_size": "453974304",
-     "context": "8192"},
-    {"label": "DeepSeek-R1-0528-Qwen3-8B Q4_K_M (текст, рассуждает лучше, картинок нет)",
-     "file": "DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf",
-     "url": ("https://huggingface.co/lmstudio-community/DeepSeek-R1-0528-Qwen3-8B-GGUF/resolve/main/"
-             "DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf"),
-     "size": "5027782720", "mmproj": "", "mmproj_url": "", "mmproj_size": "0", "context": None},
-    {"label": "LFM2.5-8B-A1B Q4_K_M (быстрый MoE, картинок нет)",
-     "file": "LFM2.5-8B-A1B-Q4_K_M.gguf",
-     "url": ("https://huggingface.co/LiquidAI/LFM2.5-8B-A1B-GGUF/resolve/"
-             "49c14831707011e64d70b2ebd8462ba08d608434/LFM2.5-8B-A1B-Q4_K_M.gguf"),
-     "size": "5155564768", "mmproj": "", "mmproj_url": "", "mmproj_size": "0", "context": "4096"},
-    {"label": "DeepSeek-R1-Distill-Qwen-7B Q4_K_M (текст, старая)",
-     "file": "DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf", "url": "", "size": "0",
-     "mmproj": "", "mmproj_url": "", "mmproj_size": "0", "context": None},
-]
-
-
-def _phone_models() -> list:
-    """Файлы .gguf в ~/ai/models (кроме mmproj): [(имя, байты)]."""
-    d = os.path.join(PHONE_HOME, "models")
-    try:
-        names = sorted(n for n in os.listdir(d)
-                       if n.lower().endswith(".gguf") and not n.lower().startswith("mmproj"))
-    except OSError:
-        return []
-    return [(n, os.path.getsize(os.path.join(d, n))) for n in names]
-
-
-def _mmproj_for(model_name: str) -> str:
-    """Проектор картинок, если он есть для этой модели (по общему имени без квантования)."""
-    d = os.path.join(PHONE_HOME, "models")
-
-    def stem(n: str) -> str:
-        n = n[:-5] if n.lower().endswith(".gguf") else n
-        n = re.sub(r"^mmproj-", "", n, flags=re.I)
-        return re.sub(r"-(Q\d\w*|IQ\w+|F16|BF16|F32)$", "", n, flags=re.I)
-
-    want = stem(model_name)
-    try:
-        for n in sorted(os.listdir(d)):
-            if n.lower().startswith("mmproj") and n.lower().endswith(".gguf") and stem(n) == want:
-                return n
-    except OSError:
-        pass
-    return ""
-
-
-def _save_phone_config(updates: dict) -> None:
-    """Меняет только перечисленные ключи в config.env, остальное не трогает."""
-    path = os.path.join(PHONE_HOME, "config.env")
-    try:
-        lines = open(path, encoding="utf-8").read().splitlines()
-    except OSError:
-        lines = []
-    out, seen = [], set()
-    for line in lines:
-        key = line.split("=", 1)[0].strip() if ("=" in line and not line.lstrip().startswith("#")) else None
-        if key in updates:
-            out.append(f'{key}="{updates[key]}"')
-            seen.add(key)
-        else:
-            out.append(line)
-    for key, val in updates.items():
-        if key not in seen:
-            out.append(f'{key}="{val}"')
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write("\n".join(out) + "\n")
-    os.replace(tmp, path)
-
-
-def _cmd_pick() -> bool:
-    """/pick: как меню на ПК - сначала модель, потом контекст. True, если выбор сохранён."""
-    models = _phone_models()
-    if not models:
-        print("В ~/ai/models нет файлов .gguf. Сначала скачай модель.")
-        return False
-    cfg = _read_phone_config()
-    cur = cfg.get("MODEL_FILE", "")
-    print("\nДоступные модели:")
-    for i, (name, size) in enumerate(models, 1):
-        mark = "  <- сейчас" if name == cur else ""
-        print(f"  {i}. {name}  ({size / 1e9:.2f} ГБ){mark}")
-    ans = input("\nНомер модели [Enter - не менять]: ").strip()
-    if not ans:
-        return False
-    if not ans.isdigit() or not (1 <= int(ans) <= len(models)):
-        print("Отмена: неверный номер модели.")
-        return False
-    name = models[int(ans) - 1][0]
-
-    presets = [4096, 8192, 16384, 32768]
-    print("\nКонтекст (память под историю чата). Больше контекст - больше RAM:")
-    for i, tok in enumerate(presets, 1):
-        print(f"  {i}. {tok} токенов")
-    cur_ctx = cfg.get("CONTEXT", "8192")
-    cin = input(f"Номер или свое число токенов [{cur_ctx}]: ").strip()
-    if not cin:
-        ctx = int(cur_ctx) if cur_ctx.isdigit() else 8192
-    elif cin.isdigit() and 1 <= int(cin) <= len(presets):
-        ctx = presets[int(cin) - 1]
-    elif cin.isdigit() and int(cin) >= 512:
-        ctx = int(cin)
-    else:
-        print("Отмена: неверное значение контекста.")
-        return False
-
-    stem = name[:-5] if name.lower().endswith(".gguf") else name
-    _save_phone_config({"MODEL_LABEL": stem, "MODEL_FILE": name,
-                        "MMPROJ_FILE": _mmproj_for(name), "MMPROJ_URL": "",
-                        "CONTEXT": str(ctx)})
-    print(f"\nСохранено: {name}, контекст {ctx}. Перезапускаю сервер, чат продолжится.")
-    return True
-
-
-def _read_phone_config() -> dict:
-    vals = {}
-    path = os.path.join(PHONE_HOME, "config.env")
-    try:
-        for line in open(path, encoding="utf-8"):
-            line = line.strip()
-            if "=" in line and not line.startswith("#"):
-                k, v = line.split("=", 1)
-                vals[k.strip()] = v.strip().strip('"')
-    except OSError:
-        pass
-    return vals
-
-
-def _write_phone_config(values: dict) -> None:
-    path = os.path.join(PHONE_HOME, "config.env")
-    lines = open(path, encoding="utf-8").read().splitlines() if os.path.exists(path) else []
-    seen, out = set(), []
-    for line in lines:
-        key = line.split("=", 1)[0].strip()
-        if key in values:
-            out.append(f'{key}="{values[key]}"')
-            seen.add(key)
-        else:
-            out.append(line)
-    for k, v in values.items():
-        if k not in seen:
-            out.append(f'{k}="{v}"')
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write("\n".join(out) + "\n")
-    os.replace(tmp, path)
-
-
-def _model_file_ok(choice: dict) -> bool:
-    path = os.path.join(PHONE_HOME, "models", choice["file"])
-    if not os.path.isfile(path):
-        return False
-    if choice["size"] and choice["size"] != "0":
-        return os.path.getsize(path) == int(choice["size"])
-    return True
-
-
+# ---------------------------------------------------------------- строка статуса в шапке
 def _server_ok(base_url: str) -> bool:
     root = base_url.rstrip("/")
     if root.endswith("/v1"):
@@ -7584,90 +7377,6 @@ def _server_ok(base_url: str) -> bool:
             return True
     except Exception:  # noqa: BLE001
         return False
-
-
-def _cmd_model(arg: str, base_url: str, model: str) -> None:
-    cfg = _read_phone_config()
-    if not cfg:
-        print(_paint("Выбор модели доступен на телефоне (ai). Здесь сервер задан так:", "33"))
-        print(f"  сервер: {base_url}\n  модель: {model}\n  смена модели на ПК - батниками (START_AI.bat)")
-        return
-    current_file = cfg.get("MODEL_FILE", "")
-    has_vision = bool(cfg.get("MMPROJ_FILE"))
-    ok = _server_ok(base_url)
-    print(_paint("Сейчас:", "1"))
-    print(f"  модель:   {cfg.get('MODEL_LABEL') or current_file}")
-    print(f"  файл:     {current_file}")
-    print(f"  сервер:   {'работает' if ok else 'НЕ отвечает (ai-status)'}")
-    print(f"  картинки: {'да (/image)' if has_vision else 'нет'}   контекст: {cfg.get('CONTEXT', '?')} ток")
-    if not arg:
-        print(_paint("\nДоступные модели (выбор: /model НОМЕР):", "1"))
-        for i, ch in enumerate(MODEL_CHOICES, 1):
-            mark = " ← сейчас" if ch["file"] == current_file else ""
-            state = "" if _model_file_ok(ch) else " (файла нет - сначала скачай)"
-            print(f"  [{i}] {ch['label']}{state}{mark}")
-        return
-    if not arg.isdigit() or not (1 <= int(arg) <= len(MODEL_CHOICES)):
-        print(_paint(f"Нет такого номера: {arg}. Список: /model", "31"))
-        return
-    choice = MODEL_CHOICES[int(arg) - 1]
-    if choice["file"] == current_file:
-        print("Эта модель уже выбрана.")
-        return
-    if not _model_file_ok(choice):
-        print(_paint(f"Файла {choice['file']} нет в {PHONE_HOME}/models (или размер не совпадает). "
-                     "Сначала скачай его установщиком.", "31"))
-        return
-    try:
-        answer = input(f"Переключить на «{choice['label']}»? Сервер перезапустится (1–3 мин). [y/N] ")
-    except EOFError:
-        answer = ""
-    if answer.strip().lower() not in ("y", "yes", "д", "да"):
-        print("Оставил как было.")
-        return
-    values = {
-        "MODEL_LABEL": choice["label"], "MODEL_FILE": choice["file"],
-        "MODEL_URL": choice["url"], "MODEL_SIZE": choice["size"],
-        "MMPROJ_FILE": choice["mmproj"], "MMPROJ_URL": choice["mmproj_url"],
-        "MMPROJ_SIZE": choice["mmproj_size"],
-    }
-    if choice["context"]:
-        values["CONTEXT"] = choice["context"]
-    _write_phone_config(values)
-    print("Конфиг обновлён. Перезапускаю сервер, подожди…", flush=True)
-    script = (
-        'pid="$(cat "$HOME/ai/server.pid" 2>/dev/null || true)"\n'
-        'if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi\n'
-        'for i in $(seq 1 20); do curl -fs --max-time 2 "http://127.0.0.1:${AI_PORT:-8080}/health" '
-        '>/dev/null 2>&1 || break; sleep 1; done\n'
-        'if [ -n "$pid" ]; then kill -9 "$pid" 2>/dev/null || true; fi\n'
-        '. "$HOME/ai/ai-common.sh" && ai_start_server\n'
-    )
-    try:
-        rc = subprocess.run(["bash", "-c", script], timeout=900).returncode
-    except subprocess.TimeoutExpired:
-        rc = 1
-    if rc == 0 and _server_ok(base_url):
-        if choice["context"]:
-            global CONTEXT_HINT
-            CONTEXT_HINT = int(choice["context"])
-        print(_paint(f"Готово: теперь работает «{choice['label']}».", "32"))
-    else:
-        print(_paint("Сервер не поднялся. Смотри: ai-status или tail -40 ~/ai/server.log. "
-                     "Вернуть прежнюю модель: /model и выбери её номер.", "31"))
-
-
-
-# ---------------------------------------------------------------- строка статуса в шапке
-def _context_limit() -> int:
-    """Лимит контекста в токенах: CONTEXT из конфига телефона или AI_CONTEXT / по умолчанию."""
-    cfg = _read_phone_config()
-    try:
-        if cfg.get("CONTEXT"):
-            return int(cfg["CONTEXT"])
-    except ValueError:
-        pass
-    return CONTEXT_HINT
 
 
 def _note_ctx(messages) -> None:
@@ -7690,137 +7399,19 @@ def _ctx_line(messages) -> str:
 
 
 def _ctx_fmt(used: int) -> str:
-    limit = _context_limit()
+    limit = CONTEXT_HINT
     free_pct = max(0, min(100, int((limit - used) * 100 / limit))) if limit else 0
     return f"контекст {used} из {limit} ток, свободно {free_pct}%"
 
 
 def _status_line(base_url: str, model: str, messages=None) -> str:
     """Одна строка: модель · контекст (занято / лимит, свободно в процентах) · сервер."""
-    cfg = _read_phone_config()
-    name = cfg.get("MODEL_LABEL") or cfg.get("MODEL_FILE") or model
-    name = " ".join(str(name).split())
+    name = " ".join(str(model).split())
     if len(name) > 48:
         name = name[:47] + "…"
-    limit = _context_limit()
     ctx_txt = _ctx_line(messages)
     server = "работает" if _server_ok(base_url) else "не отвечает"
     return f"Модель: {name} · {ctx_txt} · сервер: {server}"
-
-
-# ---------------------------------------------------------------- пауза и продолжение (телефон)
-PAUSE_FILE = os.path.join(PHONE_HOME, "slots", "pause.json")
-PAUSE_SLOT_FILE = "pause.bin"
-
-
-def _server_root(base_url: str) -> str:
-    root = base_url.rstrip("/")
-    return root[:-3] if root.endswith("/v1") else root
-
-
-def _slot_action(base_url: str, action: str) -> tuple:
-    """Сохранить или восстановить KV-кэш слота 0 на диск (нужен --slot-save-path). Возвращает (ок, ответ)."""
-    body = json.dumps({"filename": PAUSE_SLOT_FILE}).encode("utf-8")
-    req = urllib.request.Request(_server_root(base_url) + "/slots/0?action=" + action, data=body,
-                                 headers={"Content-Type": "application/json"}, method="POST")
-    try:
-        with _open_model_url(req, timeout=120) as resp:
-            return True, resp.read().decode("utf-8", "replace")
-    except Exception as e:  # noqa: BLE001
-        return False, str(e)
-
-
-def _read_pause():
-    try:
-        with open(PAUSE_FILE, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return None
-
-
-def _stop_model_server(base_url: str) -> None:
-    """Выгрузить модель: остановить процесс сервера, который записан в server.pid."""
-    pid_file = os.path.join(PHONE_HOME, "server.pid")
-    try:
-        pid = int(open(pid_file, encoding="utf-8").read().strip())
-    except (OSError, ValueError):
-        pid = 0
-    if pid:
-        try:
-            os.kill(pid, 15)
-        except OSError:
-            pass
-        for _ in range(20):
-            if not _server_ok(base_url):
-                break
-            time.sleep(1)
-        if _server_ok(base_url):
-            try:
-                os.kill(pid, 9)
-            except OSError:
-                pass
-    try:
-        os.remove(pid_file)
-    except OSError:
-        pass
-
-
-def _cmd_pause(base_url: str, sess: dict) -> None:
-    if not os.path.exists(os.path.join(PHONE_HOME, "config.env")):
-        print("Пауза доступна на телефоне (ai).")
-        return
-    if len(sess.get("messages", [])) <= 1:
-        print("Чат пустой - нечего сохранять.")
-        return
-    save_session(sess)
-    kv_saved = False
-    if _server_ok(base_url):
-        ok, info = _slot_action(base_url, "save")
-        kv_saved = ok
-        if not ok:
-            print(_paint(f"KV-кэш не сохранён ({info}). Чат сохранён; при продолжении модель "
-                         "перечитает историю.", "33"))
-    os.makedirs(os.path.dirname(PAUSE_FILE), exist_ok=True)
-    with open(PAUSE_FILE, "w", encoding="utf-8") as f:
-        json.dump({"session": sess["id"], "kv": kv_saved, "time": _now_iso()}, f, ensure_ascii=False)
-    _stop_model_server(base_url)
-    print(_paint("Модель выгружена, память освобождена. Чат сохранён. Продолжить: /resume", "32"))
-
-
-def _cmd_resume(base_url: str, sess: dict) -> None:
-    if not os.path.exists(os.path.join(PHONE_HOME, "config.env")):
-        print("Продолжение доступно на телефоне (ai).")
-        return
-    pause = _read_pause()
-    if not pause:
-        print("Приостановленного чата нет.")
-        return
-    if pause.get("session") != sess.get("id"):
-        print("Приостановлен другой чат. Открой его в меню (ai -r или ai) и снова /resume.")
-        return
-    if not _server_ok(base_url):
-        print("Загружаю модель, подожди…", flush=True)
-        script = (
-            '. "$HOME/ai/ai-common.sh" && ai_start_server\n'
-        )
-        try:
-            subprocess.run(["bash", "-c", script], timeout=900)
-        except subprocess.TimeoutExpired:
-            pass
-        if not _server_ok(base_url):
-            print(_paint("Модель не загрузилась. Смотри ai-status или ~/ai/server.log.", "31"))
-            return
-    if pause.get("kv"):
-        ok, info = _slot_action(base_url, "restore")
-        if ok:
-            print(_paint("Состояние модели восстановлено.", "32"))
-        else:
-            print(_paint(f"Состояние не восстановлено ({info}). Модель перечитает историю.", "33"))
-    try:
-        os.remove(PAUSE_FILE)
-    except OSError:
-        pass
-    print("Продолжай.")
 
 
 def main():
@@ -7854,8 +7445,8 @@ def main():
         print("Проверка оценивает вероятные проблемы, но не гарантирует фактическую истинность.")
     else:
         print("Проверка второй моделью: выключена.")
-    print("Команды: /help · /model · /new (/n) новый чат · /b · /context · /compact · /undo · /perms · /exit · Esc стоп")
-    print("Сессии: ai -r — последний чат · ai — меню · чаты:", chat_dir())
+    print("Команды: /help · /new (/n) новый чат · /b · /context · /compact · /undo · /perms · /exit · Esc стоп")
+    print("Сессии: -r — последний чат · без ключей — меню · чаты:", chat_dir())
     if args.yolo:
         print("!!! YOLO: обычные подтверждения пропускаются; внешние/непрозрачные записи всё равно требуют разового подтверждения !!!")
     print("=" * 60)
@@ -7920,21 +7511,8 @@ def main():
         if user_text in ("/help", "/?", "/справка", "/"):
             _print_commands()
             continue
-        if user_text == "/model" or user_text.startswith("/model "):
-            _cmd_model(user_text[len("/model"):].strip(), args.base_url, args.model)
-            continue
-        if user_text == "/pause":
-            _cmd_pause(args.base_url, sess)
-            continue
-        if user_text == "/resume":
-            _cmd_resume(args.base_url, sess)
-            continue
         if user_text in ("/exit", "/quit"):
             return
-        if user_text == "/pick" or user_text.startswith("/pick "):
-            if _cmd_pick():
-                sys.exit(75)  # код 75: скрипт ai перезапускает сервер с новой моделью и возвращает чат
-            continue
         if user_text in ("/perms", "/permissions", "/права"):
             pol = _load_policy()
             print(_perm_summary())

@@ -1,0 +1,45 @@
+# Local models, binaries and generated environments
+/models/
+/python/
+/llama/
+/bc/
+/image/
+/out/
+/3d_output/
+/*.exe
+/*.gguf
+/*.safetensors
+/*.ckpt
+/*.part
+
+# Private sessions, settings and runtime state
+/chats/
+/agent_workspace/
+/server_logs/
+/snapshots/
+/permissions.json
+/agent_context.bat
+/.workspace_in_install_dir
+/voice_models.conf
+/*.pid
+/agent_activity.txt
+/agent_work_mode.txt
+/agent_reviewer.conf
+/primary_server.conf
+/vision_mode.txt
+/last_model.txt
+/last_reviewer_model.txt
+/chain_model.txt
+/gen_anime_last_*.txt
+/gen_anime_img2img_last_*.txt
+/*_restart.request
+/*_restart.ack
+/picker_setup.request
+/picker_setup.status
+
+# Python and common editor artefacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
