@@ -20,6 +20,7 @@
 /permissions.json
 /agent_context.bat
 /.workspace_in_install_dir
+/blender_path.txt
 /voice_models.conf
 /*.pid
 /agent_activity.txt

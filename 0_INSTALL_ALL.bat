@@ -129,7 +129,7 @@ if errorlevel 1 goto AGENTFAIL
 >>"%AI_INSTALL_TMP%\unpack.py" echo z = zipfile.ZipFile(os.path.join(tmp, 'Ai-lokai.zip'))
 >>"%AI_INSTALL_TMP%\unpack.py" echo z.extractall(tmp)
 >>"%AI_INSTALL_TMP%\unpack.py" echo root = [os.path.join(tmp, n) for n in os.listdir(tmp) if os.path.isdir(os.path.join(tmp, n))][0]
->>"%AI_INSTALL_TMP%\unpack.py" echo skip_root = {'0_INSTALL_ALL.bat', 'agent_context.bat', '.workspace_in_install_dir'}
+>>"%AI_INSTALL_TMP%\unpack.py" echo skip_root = {'0_INSTALL_ALL.bat', 'agent_context.bat', 'blender_path.txt', '.workspace_in_install_dir'}
 >>"%AI_INSTALL_TMP%\unpack.py" echo skip_names = {'MY_NOTES.md'}
 >>"%AI_INSTALL_TMP%\unpack.py" echo skip_dirs = {'src', 'models', 'python', '.git'}
 >>"%AI_INSTALL_TMP%\unpack.py" echo for cur, dirs, files in os.walk(root):
@@ -158,6 +158,9 @@ if not exist pick_model.py goto AGENTFAIL
 if not exist one_click.py goto AGENTFAIL
 if not exist workspace_ops.py goto AGENTFAIL
 if not exist workspace_metrics.py goto AGENTFAIL
+if not exist blender_tools.py goto AGENTFAIL
+if not exist blender_render.py goto AGENTFAIL
+if not exist blender_inspect.py goto AGENTFAIL
 if not exist 3_ONE_CLICK_ALL.bat goto AGENTFAIL
 if not exist START_AI.bat goto AGENTFAIL
 if not exist 2_START_AGENT.bat goto AGENTFAIL

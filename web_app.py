@@ -1585,7 +1585,7 @@ class WebManager:
             except OSError:
                 pass
         reviewer = agent_core._reviewer_config()
-        mode = "Animagine · только промты" if agent_core.PROMPT_MODE else "обычный чат"
+        mode = "Animagine · только промты" if agent_core.PROMPT_MODE else ("Blender" if agent_core.BLENDER_MODE else "обычный чат")
         workspace_dir = str(session.get("cwd", ""))
         workspace_size = self._workspace_size_cached(workspace_dir)
         return {
