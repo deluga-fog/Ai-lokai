@@ -27,11 +27,11 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await page.locator(`[data-history-action=rename][data-session-id="${id}"]`).click();
    await page.locator('.history-entry h2').getByText(title, {exact:true}).waitFor();
   };
-  const send = async text => {
+  const send = async (text, expected='stream synthetic response') => {
    await page.locator('#b1-prompt').fill(text);
    await page.locator('#b1-composer button[type=submit]').click();
    await page.waitForFunction(() => !document.querySelector('#b1-send').disabled);
-   await page.getByText('stream synthetic response', {exact:false}).last().waitFor();
+   await page.getByText(expected, {exact:false}).last().waitFor();
   };
   if (process.env.B21_PHASE === 'first') {
    // Independent widths and open state across sections, using actual keyboard resizers.
@@ -88,7 +88,14 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await page.locator(`[data-history-action=open][data-session-id="${b}"]`).click();
    await page.getByText('Уберите вложения из очереди', {exact:false}).waitFor();
    assert.equal((await api('snapshot')).state.session_id,a);
-   await nav('chat'); await send('vision browser request');
+   await api('set_generation_options', {options:{stream:false}});
+   await nav('chat'); await send('vision browser request', 'settings synthetic response');
+   await nav('cost');
+   await page.locator('#live-cost-prompt').getByText('4', {exact:true}).waitFor();
+   await page.locator('#live-cost-completion').getByText('3', {exact:true}).waitFor();
+   await page.locator('#live-cost-total').getByText('7', {exact:true}).waitFor();
+   await page.getByText('Денежная стоимость: не рассчитана.', {exact:false}).waitFor();
+   await api('set_generation_options', {options:{stream:true}});
    const aState = (await api('snapshot')).state;
    assert.ok(aState.uploaded_files.some(f=>f.name === 'browser-image.png'));
    await history(); await open(b);
