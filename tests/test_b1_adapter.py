@@ -1,0 +1,353 @@
+"""Sequential adapter tests. The real agent loop runs with synthetic model replies."""
+import os
+import json
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
+
+import agent
+import web_app
+from windows_app.backend.adapter import BackendAdapter, API_VERSION
+
+
+class AdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='b1-adapter-')
+        root = Path(self.tmp.name)
+        self.patches = [
+            mock.patch.dict(os.environ, {'AI_CHAT_DIR': str(root / 'chats')}),
+            mock.patch.object(agent, 'AGENT_WORKSPACE_DIR', root / 'workspaces'),
+            mock.patch.object(agent, 'WEB_MODE', False),
+            mock.patch.object(agent, 'WEB_EVENT_HOOK', None),
+            mock.patch.object(agent, 'WEB_PERMISSION_HANDLER', None),
+            mock.patch.object(agent, 'WEB_CANCEL_EVENT', threading.Event()),
+            mock.patch.object(agent, '_INTERRUPTED', {'flag': False, 'reason': ''}),
+            mock.patch.object(agent, 'INJECT', {'buf':bytearray(), 'queue':[], 'cut':False, 'was_cut':False, 'after_cr':False}),
+            mock.patch.object(agent, 'RUNTIME', {}),
+            mock.patch.object(agent, '_restart_requested', return_value=False),
+            mock.patch.object(agent, '_set_agent_activity'),
+            mock.patch.object(agent, '_compact_history', return_value=0),
+            mock.patch.object(agent, '_auto_compact', return_value=''),
+            mock.patch.object(agent, '_reviewer_config', return_value={'enabled':False}),
+        ]
+        for patch in self.patches:
+            patch.start()
+        self.manager = web_app.WebManager()
+        self.manager.model_readiness = lambda: {'ready': True, 'message': 'fake'}
+        self.adapter = BackendAdapter(self.manager)
+
+    def tearDown(self):
+        self.manager.close()
+        for patch in reversed(self.patches):
+            patch.stop()
+        self.tmp.cleanup()
+
+    def wait_turn(self):
+        thread = self.manager.turn_thread
+        if thread:
+            thread.join(5)
+            self.assertFalse(thread.is_alive(), 'turn did not finish')
+
+    def test_second_manager_cannot_replace_core_owner(self):
+        original = agent.WEB_EVENT_HOOK
+        runtime = dict(agent.RUNTIME)
+        with self.assertRaises(RuntimeError):
+            web_app.WebManager()
+        self.assertEqual(agent.WEB_EVENT_HOOK, original)
+        self.assertEqual(agent.RUNTIME, runtime)
+        self.manager.close()
+        replacement = web_app.WebManager()
+        replacement.close()
+
+    def test_two_sequential_sessions_and_events(self):
+        a = self.adapter.state()['state']['session_id']
+        def fake(*args, **kwargs):
+            agent._ui_event('assistant_delta', text='synthetic')
+            return 'Синтетический ответ'
+        with mock.patch.object(agent, 'call_model', side_effect=fake):
+            first = self.adapter.send(a, 'сообщение А')
+            self.assertTrue(first['ok'], first)
+            self.assertIsInstance(first['event_cursor'], int)
+            self.wait_turn()
+            events_a = self.adapter.events(a, first['request_id'])['events']
+            self.assertTrue(any(e['type'] == 'assistant_delta' for e in events_a))
+            terminals = [e for e in events_a if e['type'] == 'turn_done']
+            self.assertEqual(len(terminals), 1)
+            self.assertEqual(terminals[0]['status'], 'completed')
+            self.assertEqual(terminals[0]['finish_reason'], 'unknown')
+            b = self.adapter.create_session()['state']['session_id']
+            self.assertNotEqual(a, b)
+            self.assertFalse(self.adapter.history(a)['ok'])
+            second = self.adapter.send(b, 'сообщение Б')
+            self.assertTrue(second['ok'], second)
+            self.wait_turn()
+            history_b = str(self.adapter.history(b)['messages'])
+            self.assertIn('сообщение Б', history_b)
+            self.assertNotIn('сообщение А', history_b)
+            self.assertEqual(self.adapter.events(b, first['request_id'])['events'], [])
+            self.assertTrue(self.adapter.select_session(a)['ok'])
+            history_a = str(self.adapter.history(a)['messages'])
+            self.assertIn('сообщение А', history_a)
+            self.assertNotIn('сообщение Б', history_a)
+            self.assertFalse(self.adapter.send(b, 'не туда')['ok'])
+        self.assertEqual(self.adapter.capabilities()['api_version'], API_VERSION)
+
+    def test_workspace_policy_only_narrows_session_and_survives_reload(self):
+        session = self.adapter.state()['state']['session_id']
+        self.assertTrue(self.adapter.set_project_disabled_components(session, ['coding'])['ok'])
+        self.assertTrue(self.adapter.set_session_disabled_components(session, ['web'])['ok'])
+        report = self.adapter.capabilities()
+        self.assertNotIn('run_command', report['tools'])
+        self.assertNotIn('web_search', report['tools'])
+        data = agent.load_session(session)
+        self.assertEqual(data['project_disabled_components'], ['coding'])
+        self.assertEqual(data['disabled_components'], ['web'])
+        with agent.session_tool_scope(data):
+            self.assertNotIn('run_command', [s['function']['name'] for s in agent._tools_schema_for_mode()])
+            with mock.patch.object(agent, 'tool_run_command') as handler:
+                self.assertIn('отключён', agent.run_tool({'name':'run_command','args':{'command':'echo no'}}, False))
+                handler.assert_not_called()
+        self.assertTrue(self.adapter.set_session_disabled_components(session, [])['ok'])
+        self.assertNotIn('run_command', self.adapter.capabilities()['tools'])
+        self.assertIn('web_search', self.adapter.capabilities()['tools'])
+        self.assertFalse(self.adapter.set_project_disabled_components(session, ['invalid'])['ok'])
+        other = self.adapter.create_session()['state']['session_id']
+        self.assertNotEqual(other, session)
+        self.assertIn('run_command', self.adapter.capabilities()['tools'])
+        self.assertTrue(self.adapter.select_session(session)['ok'])
+        self.assertNotIn('run_command', self.adapter.capabilities()['tools'])
+
+    def test_session_blender_restriction_is_persistent_and_scoped_to_turn(self):
+        a = self.adapter.state()['state']['session_id']
+        observed = []
+        def model(_base, _model, messages, **kwargs):
+            prompt = messages[0]['content']
+            schemas = [s['function']['name'] for s in agent._tools_schema_for_mode()]
+            direct = None
+            if 'blender' not in schemas:
+                direct = agent.run_tool({'name':'blender', 'args':{'action':'versions'}}, False)
+            observed.append((prompt, schemas, direct))
+            return 'synthetic final answer'
+        with mock.patch.object(agent, 'BLENDER_MODE', True), \
+             mock.patch.object(agent, 'PROMPT_MODE', False), \
+             mock.patch.object(agent, '_blender_component_present', return_value=True), \
+             mock.patch.object(agent, 'call_model', side_effect=model), \
+             mock.patch.object(agent, '_load_blender_component') as loader:
+            self.assertIn('blender', self.adapter.capabilities()['tools'])
+            self.assertTrue(self.adapter.send(a, 'first')['ok'])
+            self.wait_turn()
+            b = self.adapter.create_session()['state']['session_id']
+            result = self.adapter.set_session_disabled_components(b, ['blender'])
+            self.assertTrue(result['ok'], result)
+            self.assertNotIn('blender', self.adapter.capabilities()['tools'])
+            self.assertTrue(self.adapter.send(b, 'second')['ok'])
+            self.wait_turn()
+            self.assertIn('blender', observed[0][1])
+            self.assertIn('Режим Blender: инструмент blender', observed[0][0])
+            self.assertNotIn('blender', observed[1][1])
+            self.assertNotIn('Режим Blender: инструмент blender', observed[1][0])
+            self.assertIn('отключён для этой сессии', observed[1][2])
+            loader.assert_not_called()
+            self.assertTrue(self.adapter.select_session(a)['ok'])
+            self.assertIn('blender', self.adapter.capabilities()['tools'])
+            self.assertTrue(self.adapter.select_session(b)['ok'])
+            self.assertNotIn('blender', self.adapter.capabilities()['tools'])
+
+    def test_invalid_session_restrictions_fail_closed_and_do_not_modify_globals(self):
+        with mock.patch.object(agent, 'BLENDER_MODE', True), \
+             mock.patch.object(agent, 'PROMPT_MODE', False), \
+             mock.patch.object(agent, '_blender_component_present', return_value=True):
+            self.assertTrue(agent._tool_available('blender'))
+            with agent.session_tool_scope({'disabled_components': 'invalid'}):
+                self.assertFalse(agent._tool_available('blender'))
+                self.assertIn('отключён', agent.tool_blender({'action':'versions'}))
+            self.assertTrue(agent._tool_available('blender'))
+
+    def test_session_tool_scope_is_thread_local_and_resets_after_exception(self):
+        barrier = threading.Barrier(2)
+        observed = {}
+        def worker(name, disabled):
+            try:
+                with agent.session_tool_scope({'disabled_components': disabled}):
+                    barrier.wait(3)
+                    observed[name] = agent._tool_available('blender')
+                    raise RuntimeError('synthetic')
+            except RuntimeError:
+                observed[name + '_after'] = agent._tool_available('blender')
+        with mock.patch.object(agent, 'BLENDER_MODE', True), \
+             mock.patch.object(agent, 'PROMPT_MODE', False), \
+             mock.patch.object(agent, '_blender_component_present', return_value=True):
+            threads = [threading.Thread(target=worker, args=('enabled', [])),
+                       threading.Thread(target=worker, args=('disabled', ['blender']))]
+            for t in threads: t.start()
+            for t in threads: t.join(5)
+            self.assertFalse(any(t.is_alive() for t in threads))
+            self.assertEqual(observed, {'enabled':True, 'disabled':False,
+                                        'enabled_after':True, 'disabled_after':True})
+
+    def test_stale_stop_does_not_cancel_new_request_and_busy_blocks_switch(self):
+        session = self.adapter.state()['state']['session_id']
+        with mock.patch.object(agent, 'call_model', return_value='первый ответ'):
+            first = self.adapter.send(session, 'первый запрос')
+            self.wait_turn()
+        entered, release = threading.Event(), threading.Event()
+        def waiting(*args, **kwargs):
+            entered.set()
+            release.wait(5)
+            return 'второй ответ'
+        with mock.patch.object(agent, 'call_model', side_effect=waiting):
+            second = self.adapter.send(session, 'второй запрос')
+            self.assertTrue(entered.wait(3))
+            self.assertFalse(self.adapter.stop(first['request_id'])['ok'])
+            self.assertFalse(agent.WEB_CANCEL_EVENT.is_set())
+            self.assertFalse(self.adapter.create_session()['ok'])
+            self.assertTrue(self.adapter.stop(second['request_id'])['ok'])
+            release.set()
+            self.wait_turn()
+        events = self.adapter.events(session, second['request_id'])['events']
+        terminals = [e for e in events if e['type'] == 'turn_done']
+        self.assertEqual(len(terminals), 1)
+        self.assertEqual(terminals[0]['status'], 'cancelled')
+        self.assertFalse(self.adapter.stop(second['request_id'])['ok'])
+
+    def test_exception_ends_request_once_and_does_not_expose_internal_error_in_contract(self):
+        session = self.adapter.state()['state']['session_id']
+        with mock.patch.object(agent, 'chat_turn', side_effect=RuntimeError('dummy-private-value')):
+            result = self.adapter.send(session, 'проверка')
+            self.wait_turn()
+        terminal = [e for e in self.adapter.events(session, result['request_id'])['events'] if e['type'] == 'turn_done']
+        self.assertEqual(len(terminal), 1)
+        self.assertEqual(terminal[0]['status'], 'failed')
+        self.assertNotIn('dummy-private-value', str(self.adapter.events(session, result['request_id'])))
+        self.assertNotIn('dummy-private-value', str(self.adapter.history(session)))
+        self.assertFalse(self.manager.busy)
+
+    def test_finalization_exception_releases_slot_and_produces_terminal(self):
+        session = self.adapter.state()['state']['session_id']
+        with mock.patch.object(agent, 'chat_turn', return_value=None), \
+             mock.patch.object(self.manager, '_commit_turn_details', side_effect=RuntimeError('synthetic')):
+            result = self.adapter.send(session, 'test')
+            self.wait_turn()
+        events = self.adapter.events(session, result['request_id'])['events']
+        terminals = [e for e in events if e['type'] == 'turn_done']
+        self.assertEqual(len(terminals), 1)
+        self.assertEqual(terminals[0]['status'], 'failed')
+        self.assertFalse(self.manager.busy)
+        self.assertIsNone(self.manager.active_request)
+
+    def test_events_cursor_overflow_and_invalid_cursor_are_explicit(self):
+        self.manager.hub = web_app.EventHub(max_events=2)
+        for i in range(3):
+            self.manager.hub.publish({'type':'synthetic', 'session_id':'s', 'request_id':'r', 'i':i})
+        self.assertEqual(self.adapter.events('s', 'r', 0)['error']['code'], 'events_expired')
+        self.assertEqual(self.adapter.events('s', 'r', -1)['error']['code'], 'invalid_request')
+        self.assertEqual(len(self.adapter.events('s', 'r', 1)['events']), 2)
+
+    def test_local_fake_provider_through_real_loop_and_event_adapter(self):
+        calls = []
+        class Provider(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b'{"data":[{"id":"fake"}]}'
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def do_POST(self):
+                calls.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+                chunks = [
+                    {'choices':[{'delta': {'reasoning_content':'synthetic thought'}, 'finish_reason':None}]},
+                    {'choices':[{'delta': {'content':'synthetic streamed answer'}, 'finish_reason':None}]},
+                    {'choices':[{'delta': {}, 'finish_reason':'stop'}]},
+                ]
+                body = ''.join('data: ' + json.dumps(c) + '\n\n' for c in chunks).encode() + b'data: [DONE]\n\n'
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *_args): pass
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            self.manager.base_url = f'http://127.0.0.1:{server.server_address[1]}/v1'
+            self.manager.model_readiness = web_app.WebManager.model_readiness.__get__(self.manager)
+            session = self.adapter.state()['state']['session_id']
+            result = self.adapter.send(session, 'synthetic hello')
+            self.assertTrue(result['ok'], result)
+            self.wait_turn()
+            events = self.adapter.events(session, result['request_id'])['events']
+            self.assertTrue(any(e['type'] == 'assistant_delta' and 'synthetic' in e['text'] for e in events))
+            self.assertTrue(any(e['type'] == 'reasoning_delta' and 'synthetic' in e['text'] for e in events))
+            self.assertEqual(sum(e['type'] == 'turn_done' for e in events), 1)
+            self.assertTrue(any(e['type'] == 'generation_finished' and e['finish_reason'] == 'stop' for e in events))
+            self.assertEqual(next(e for e in events if e['type'] == 'turn_done')['finish_reason'], 'stop')
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]['stream'], True)
+            self.assertIn('synthetic streamed answer', str(self.adapter.history(session)['messages']))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
+
+    def test_snapshot_recovers_overflow_and_pending_permission_without_reexecution(self):
+        self.manager.hub = web_app.EventHub(max_events=3)
+        session = self.adapter.state()['state']['session_id']
+        entered = threading.Event()
+        calls = []
+        def turn(*args, **kwargs):
+            calls.append('executed')
+            for i in range(8):
+                agent._ui_event('assistant_delta', text=str(i))
+            entered.set()
+            self.manager.ask_permission('synthetic command', {'klass':'exec','parts':[]}, 'test')
+        with mock.patch.object(agent, 'chat_turn', side_effect=turn):
+            result = self.adapter.send(session, 'overflow')
+            self.assertTrue(entered.wait(3))
+            for _ in range(100):
+                snap = self.adapter.snapshot()
+                if snap['active'] and snap['active']['permission']:
+                    break
+                time.sleep(.01)
+            self.assertEqual(self.adapter.events(session, result['request_id'], result['event_cursor'])['error']['code'], 'events_expired')
+            self.assertEqual(snap['active']['answer'], '01234567')
+            self.assertEqual(snap['active']['request_id'], result['request_id'])
+            self.assertEqual(sum(m.get('content') == 'overflow' for m in snap['state']['messages']), 1)
+            permit = snap['active']['permission']['id']
+            self.assertTrue(self.adapter.resolve_permission(result['request_id'], permit, 'n')['ok'])
+            self.wait_turn()
+            final = self.adapter.snapshot()
+            self.assertIsNone(final['active'])
+            self.assertEqual(final['terminal']['request_id'], result['request_id'])
+            self.assertEqual(calls, ['executed'])
+
+    def test_wrong_request_cannot_answer_permission(self):
+        session = self.adapter.state()['state']['session_id']
+        entered = threading.Event()
+        def fake_turn(*args, **kwargs):
+            entered.set()
+            result = self.manager.ask_permission('synthetic command', {'klass':'exec','parts':[]}, 'test')
+            self.assertEqual(result, 'n')
+        with mock.patch.object(agent, 'chat_turn', side_effect=fake_turn):
+            request = self.adapter.send(session, 'разрешение')
+            self.assertTrue(entered.wait(3))
+            for _ in range(100):
+                events = self.adapter.events(session, request['request_id'])['events']
+                permissions = [e for e in events if e['type'] == 'permission_request']
+                if permissions: break
+                time.sleep(.01)
+            self.assertTrue(permissions)
+            permission = permissions[0]['id']
+            self.assertFalse(self.adapter.resolve_permission('wrong', permission, 'y')['ok'])
+            self.assertTrue(self.adapter.resolve_permission(request['request_id'], permission, 'n')['ok'])
+            self.wait_turn()
+        self.assertFalse(self.adapter.resolve_permission(request['request_id'], permission, 'y')['ok'])
+
+
+if __name__ == '__main__':
+    unittest.main()

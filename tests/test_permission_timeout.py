@@ -301,6 +301,7 @@ class PermissionTimeoutTests(unittest.TestCase):
                 self.assertEqual((workspace / "result.txt").read_text(encoding="utf-8"), "alternative")
                 self.assertIn("Готово", manager.session["messages"][-1]["content"])
                 shell.assert_not_called()
+                manager.close()
 
     @unittest.skipUnless(shutil.which("node"), "optional Node runtime not installed")
     def test_actual_ui_functions_keep_new_permission_open_after_old_response(self):

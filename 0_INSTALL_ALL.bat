@@ -158,9 +158,8 @@ if not exist pick_model.py goto AGENTFAIL
 if not exist one_click.py goto AGENTFAIL
 if not exist workspace_ops.py goto AGENTFAIL
 if not exist workspace_metrics.py goto AGENTFAIL
-if not exist blender_tools.py goto AGENTFAIL
-if not exist blender_render.py goto AGENTFAIL
-if not exist blender_inspect.py goto AGENTFAIL
+if not exist runtime_paths.py goto AGENTFAIL
+if not exist arena_security.py goto AGENTFAIL
 if not exist 3_ONE_CLICK_ALL.bat goto AGENTFAIL
 if not exist START_AI.bat goto AGENTFAIL
 if not exist 2_START_AGENT.bat goto AGENTFAIL

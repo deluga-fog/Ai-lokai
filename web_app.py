@@ -483,6 +483,12 @@ class EventHub:
             return [(seq, event) for seq, event in self.events if seq > sequence]
 
 
+# The legacy core has process-global hooks, cancellation and runtime settings.
+# Reject a second owner rather than silently redirecting an active turn's events.
+_CORE_OWNER_LOCK = threading.Lock()
+_CORE_OWNER = None
+
+
 class WebManager:
     def __init__(self):
         self.lock = threading.RLock()
@@ -502,13 +508,21 @@ class WebManager:
         self.turn_user_ref = None
         self.turn_user_hash = ""
         self.turn_details: dict | None = None
+        # Immutable identity for the single active turn. No parallel turns are supported.
+        self.active_request: tuple[str, str] | None = None
         self.permission_condition = threading.Condition()
         self.pending_permissions: dict[str, dict] = {}
         self.base_url = os.environ.get("LLM_BASE_URL", "http://127.0.0.1:5001/v1")
         self.model = os.environ.get("LLM_MODEL", "local-model")
         self.yolo = False  # The browser UI always preserves the agent's command-confirmation flow.
-        agent_core.RUNTIME.update({"base_url": self.base_url, "model": self.model, "yolo": self.yolo})
-        agent_core.configure_web_ui(self.on_agent_event, self.ask_permission)
+        global _CORE_OWNER
+        with _CORE_OWNER_LOCK:
+            if _CORE_OWNER is not None:
+                raise RuntimeError("Ядро уже используется другим WebManager; параллельные владельцы не поддерживаются.")
+            self._previous_hooks = (agent_core.WEB_MODE, agent_core.WEB_EVENT_HOOK, agent_core.WEB_PERMISSION_HANDLER)
+            agent_core.RUNTIME.update({"base_url": self.base_url, "model": self.model, "yolo": self.yolo})
+            agent_core.configure_web_ui(self.on_agent_event, self.ask_permission)
+            _CORE_OWNER = self
 
     @staticmethod
     def _initial_session() -> dict:
@@ -524,7 +538,12 @@ class WebManager:
         return session
 
     def _publish(self, kind: str, **data):
-        self.hub.publish({"type": kind, **data})
+        event = {"type": kind, **data}
+        active = getattr(self, "active_request", None)
+        if active:
+            event.setdefault("session_id", active[0])
+            event.setdefault("request_id", active[1])
+        self.hub.publish(event)
 
     def start_restart_watcher(self, server):
         self.server = server
@@ -574,6 +593,11 @@ class WebManager:
         with self.lock:
             details = self.turn_details
             if details is not None:
+                if kind == "assistant_delta":
+                    current = details.get("live_answer", "") + str(event.get("text", ""))
+                    if len(current) > 1000000:
+                        details["live_answer_truncated"] = True
+                    details["live_answer"] = current[-1000000:]
                 now = time.monotonic()
                 if kind == "reasoning_delta":
                     chunk = str(event.get("text", ""))
@@ -647,6 +671,11 @@ class WebManager:
                 elif kind == "revision_start":
                     _close_activity_thought(details, now)
                     details["_phase_started"] = now
+                elif kind == "generation_finished":
+                    reason = str(event.get("finish_reason") or "unknown")
+                    details["finish_reason"] = reason if reason in {
+                        "stop", "length", "tool_calls", "cancelled", "connection_error", "provider_error", "unknown"
+                    } else "unknown"
                 elif kind == "model_error":
                     details["model_error"] = str(event.get("error", "Ошибка модели"))[:1000]
                 elif kind == "review_result":
@@ -671,7 +700,10 @@ class WebManager:
                     else:
                         label = state or "статус неизвестен"
                     details.setdefault("reviews", []).append(label[:1000])
-        self.hub.publish(event)
+            active = getattr(self, "active_request", None)
+            if active:
+                event = {**event, "session_id": active[0], "request_id": active[1]}
+            self.hub.publish(event)
 
     def ask_permission(self, command: str, analysis: dict, why: str) -> str:
         permission_id = secrets.token_urlsafe(18)
@@ -683,14 +715,14 @@ class WebManager:
             allowed_choices = ["y", "a", "n", "d"] if klass in {"delete", "danger"} else ["y", "a", "b", "n", "d"]
         seconds = agent_core.PERMISSION_TIMEOUT_SECONDS
         item = {"event": threading.Event(), "choice": None, "choices": allowed_choices,
+                "request": getattr(self, "active_request", None),
                 "deadline": time.monotonic() + seconds}
         with self.permission_condition:
             if self.shutdown_requested or agent_core.WEB_CANCEL_EVENT.is_set():
                 return "cancelled"
             self.pending_permissions[permission_id] = item
             # Publishing while holding the same lock preserves request/close ordering.
-            self._publish(
-                "permission_request",
+            permission_payload = dict(
                 id=permission_id,
                 command=str(command)[:8000],
                 why=str(why)[:1500],
@@ -706,6 +738,8 @@ class WebManager:
                 },
                 choices=allowed_choices,
             )
+            item["payload"] = permission_payload
+            self._publish("permission_request", **permission_payload)
         result = "cancelled"
         try:
             while True:
@@ -728,12 +762,14 @@ class WebManager:
                           "cancelled" if result == "cancelled" else "resolved")
                 self._publish("permission_closed", id=permission_id, reason=reason)
 
-    def resolve_permission(self, permission_id: str, choice: str) -> bool:
+    def resolve_permission(self, permission_id: str, choice: str, request_id: str | None = None) -> bool:
         if choice not in PERMISSION_CHOICES:
             return False
         with self.permission_condition:
             item = self.pending_permissions.get(permission_id)
             if not item or item.get("choice") is not None:
+                return False
+            if request_id is not None and (not item.get("request") or item["request"][1] != request_id):
                 return False
             if agent_core.WEB_CANCEL_EVENT.is_set() or self.shutdown_requested:
                 item["choice"] = "cancelled"
@@ -760,7 +796,7 @@ class WebManager:
         )
         try:
             host = (urlsplit(endpoint).hostname or "").lower()
-            opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}), agent_core._NoArenaRedirect())
                       if host in {"127.0.0.1", "localhost", "::1"}
                       else urllib.request.build_opener(agent_core._NoArenaRedirect()))
             with opener.open(request, timeout=10 if agent_core._is_arena_api(self.base_url) else 1.5) as response:
@@ -1053,6 +1089,11 @@ class WebManager:
             raise ModelNotReady("Для офлайн-перевода нужен локальный KoboldCpp API на localhost.") from exc
         if parsed_base.scheme not in {"http", "https"} or host not in {"127.0.0.1", "localhost", "::1"}:
             raise ModelNotReady("Офлайн-перевод работает только через KoboldCpp, запущенный на этом компьютере.")
+        if expected_session_id is not None:
+            # Check before any model-readiness request; repeat under the turn lock below.
+            with self.lock:
+                if str(self.session.get("id", "")) != expected_session_id:
+                    raise ValueError("Активная сессия изменилась; запрос не отправлен.")
         readiness = self.model_readiness()
         if not readiness["ready"]:
             raise ModelNotReady(readiness["message"])
@@ -1112,7 +1153,8 @@ class WebManager:
 
     def send(self, text: str, image: dict | None = None,
              images: list[dict] | None = None,
-             attachments: list[dict] | None = None) -> dict:
+             attachments: list[dict] | None = None,
+             expected_session_id: str | None = None) -> dict:
         text = str(text or "").strip()
         image_items = []
         if image is not None:
@@ -1201,6 +1243,8 @@ class WebManager:
                 raise RuntimeError("Веб-чат закрывается.")
             if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
                 raise RuntimeError("Дождись завершения текущего запроса к модели.")
+            if expected_session_id is not None and str(self.session.get("id", "")) != expected_session_id:
+                raise ValueError("Активная сессия изменилась; запрос не отправлен.")
 
             validated_attachments = []
             validated_paths: dict[str, Path] = {}
@@ -1276,6 +1320,15 @@ class WebManager:
                 self.turn_details = None
                 raise OSError("Не удалось сохранить сообщение; проверь доступ к папке chats.")
             self.busy = True
+            session_id = str(self.session.get("id", ""))
+            request_id = secrets.token_urlsafe(18)
+            hub = getattr(self, "hub", None)
+            if hub is not None:
+                with hub.condition:
+                    event_cursor = hub.sequence
+            else:
+                event_cursor = 0
+            self.active_request = (session_id, request_id)
             thread = threading.Thread(target=self._run_turn, name="local-agent-turn", daemon=False)
             self.turn_thread = thread
             session_id = str(self.session.get("id", ""))
@@ -1287,13 +1340,14 @@ class WebManager:
         except Exception:
             with self.lock:
                 self.busy = False
+                self.active_request = None
                 self.turn_thread = None
                 del self.session["messages"][old_len:]
                 self.turn_details = None
                 agent_core._set_agent_activity("idle")
                 agent_core.save_session(self.session)
             raise
-        return {"ok": True, "session_id": session_id}
+        return {"ok": True, "session_id": session_id, "request_id": request_id, "event_cursor": event_cursor}
 
     def upload_files(self, files: list[dict]) -> dict:
         """Save browser-selected files into the active chat workspace, never overwriting."""
@@ -1473,43 +1527,91 @@ class WebManager:
         try:
             workspace = agent_core._prepare_session_workspace(self.session)
             agent_core.chat_turn(self.base_url, self.model, self.session["messages"], self.yolo,
-                                 workspace_dir=workspace)
+                                 workspace_dir=workspace, session_context=self.session)
         except Exception as exc:
-            error = f"{type(exc).__name__}: {str(exc)[:700]}"
-            traceback.print_exc()
+            # Exception text can contain provider credentials or request data.
+            error = f"{type(exc).__name__}: внутренняя ошибка агента"
         finally:
             with self.lock:
-                if self.turn_details is not None:
-                    _close_activity_thought(self.turn_details, time.monotonic())
                 model_error = str((self.turn_details or {}).get("model_error") or "")
-                if (error or model_error) and not self._final_assistant(self.session.get("messages", [])):
-                    message = f"[ошибка агента: {error}]" if error else f"[ошибка модели: {model_error}]"
-                    self.session["messages"].append({"role": "assistant", "content": message})
-                self._commit_turn_details()
-                saved = agent_core.save_session(self.session)
-                self.busy = False
-                self.turn_thread = None
-                self.turn_details = None
+                finish_reason = str((self.turn_details or {}).get("finish_reason") or "unknown")
+                saved = False
+                try:
+                    if self.turn_details is not None:
+                        _close_activity_thought(self.turn_details, time.monotonic())
+                    if (error or model_error) and not self._final_assistant(self.session.get("messages", [])):
+                        message = f"[ошибка агента: {error}]" if error else f"[ошибка модели: {model_error}]"
+                        self.session["messages"].append({"role": "assistant", "content": message})
+                    self._commit_turn_details()
+                    saved = agent_core.save_session(self.session)
+                except Exception as exc:
+                    error = error or f"{type(exc).__name__}: ошибка завершения хода"
                 session_id = str(self.session.get("id", ""))
-            agent_core._set_agent_activity("idle")
-            if not saved:
-                self._publish("notice", text="Не удалось сохранить чат после ответа; проверь свободное место и права на папку chats.")
-            if error:
-                self._publish("turn_error", error=error)
-            self._publish("turn_done", session_id=session_id, message="Ответ остановлен." if agent_core.WEB_CANCEL_EVENT.is_set() else "Готово")
+                cancelled = agent_core.WEB_CANCEL_EVENT.is_set()
+                try:
+                    try:
+                        agent_core._set_agent_activity("idle")
+                    except Exception:
+                        error = error or "Не удалось обновить состояние агента"
+                    if not saved:
+                        self._publish("notice", text="Не удалось сохранить чат после ответа; проверь свободное место и права на папку chats.")
+                    if error:
+                        self._publish("turn_error", error=error)
+                    # Terminal event must retain the current identity and cancellation state.
+                    terminal = dict(session_id=session_id, request_id=self.active_request[1] if self.active_request else "",
+                                    status="cancelled" if cancelled else "failed" if error or model_error or not saved or finish_reason == "connection_error" else "completed",
+                                    finish_reason="cancelled" if cancelled else finish_reason,
+                                    message=("Ответ остановлен." if cancelled else
+                                             "Ход завершился с ошибкой." if error or model_error or not saved or finish_reason == "connection_error" else "Готово"))
+                    self.last_b1_terminal = terminal
+                    self._publish("turn_done", **terminal)
+                finally:
+                    self.busy = False
+                    self.turn_thread = None
+                    self.turn_details = None
+                    self.active_request = None
 
-    def request_stop(self, reason: str = "user"):
+    def set_session_disabled_components(self, session_id: str, disabled: list[str]):
+        return self._set_disabled_components(session_id, disabled, "disabled_components")
+
+    def set_project_disabled_components(self, session_id: str, disabled: list[str]):
+        return self._set_disabled_components(session_id, disabled, "project_disabled_components")
+
+    def _set_disabled_components(self, session_id: str, disabled: list[str], field: str):
+        """Trusted adapter only: restrictions never grant a capability."""
+        if not isinstance(disabled, list) or any(not isinstance(x, str) or x not in agent_core._SCOPED_COMPONENTS for x in disabled):
+            raise ValueError("Неизвестный компонент.")
         with self.lock:
-            if not self.busy:
+            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+                raise RuntimeError("Нельзя изменять компоненты во время операции.")
+            if str(self.session.get("id", "")) != session_id:
+                raise ValueError("Сначала выберите нужную сессию.")
+            previous = self.session.get(field)
+            was_present = field in self.session
+            self.session[field] = sorted(set(disabled))
+            if not agent_core.save_session(self.session):
+                if was_present:
+                    self.session[field] = previous
+                else:
+                    self.session.pop(field, None)
+                raise OSError("Не удалось сохранить конфигурацию сессии.")
+            return list(self.session[field])
+
+    def request_stop(self, reason: str = "user", request_id: str | None = None):
+        with self.lock:
+            active = getattr(self, "active_request", None)
+            if not self.busy or (request_id is not None and (not active or active[1] != request_id)):
                 return False
-        agent_core.request_web_stop(reason=reason)
-        self._publish("progress", text=("Прерываю ход для безопасного переключения моделей…" if reason == "restart"
-                                         else "Останавливаю генерацию и сохраняю частичный ответ…"))
-        with self.permission_condition:
-            for item in self.pending_permissions.values():
-                item["choice"] = "n"
-                item["event"].set()
-        return True
+            # Keep identity validation and signalling atomic with completion/start.
+            agent_core.request_web_stop(reason=reason)
+            self._publish("progress", text=("Прерываю ход для безопасного переключения моделей…" if reason == "restart"
+                                             else "Останавливаю генерацию и сохраняю частичный ответ…"))
+            with self.permission_condition:
+                for item in self.pending_permissions.values():
+                    if request_id is None or (item.get("request") and item["request"][1] == request_id):
+                        item["choice"] = "n"
+                        item["event"].set()
+            return True
 
     def new_session(self):
         with self.lock:
@@ -1551,6 +1653,37 @@ class WebManager:
             size = agent_core.workspace_size_bytes(workspace)
             self._workspace_size_cache = (workspace, time.monotonic(), size)
             return size
+
+    def b1_snapshot(self) -> dict:
+        """Read-only recovery checkpoint; never starts or repeats a turn.
+
+        Lock order is manager -> permission -> hub, matching stop and event updates.
+        The cursor and accumulated deltas describe the same checkpoint.
+        """
+        with self.lock:
+            state = self.state_payload()
+            active = self.active_request if self.busy else None
+            details = self.turn_details or {}
+            if active:
+                # The agent can append intermediate/final messages without this lock;
+                # expose the stable pre-turn history and render this turn separately.
+                stable = dict(self.session)
+                stable["messages"] = list(self.session.get("messages", [])[:self.turn_start_index])
+                stable["ui_details"] = copy.deepcopy(self.session.get("ui_details", []))
+                state["messages"] = _history_for_ui(stable)
+            with self.permission_condition:
+                pending = next((copy.deepcopy(item.get("payload")) for item in self.pending_permissions.values()
+                                if active and item.get("request") == active and item.get("choice") is None
+                                and time.monotonic() < item["deadline"]), None)
+                with self.hub.condition:
+                    cursor = self.hub.sequence
+            return {"state": state, "cursor": cursor,
+                    "active": ({"session_id": active[0], "request_id": active[1],
+                                "answer": str(details.get("live_answer", "")),
+                                "answer_truncated": bool(details.get("live_answer_truncated")),
+                                "reasoning": str(details.get("reasoning", "")),
+                                "permission": pending} if active else None),
+                    "terminal": copy.deepcopy(getattr(self, "last_b1_terminal", None))}
 
     def state_payload(self) -> dict:
         with self.lock:
@@ -1613,7 +1746,7 @@ class WebManager:
     def log_payload(self, port: int) -> dict:
         if port not in LOG_PORTS:
             raise ValueError("Разрешены только логи портов 5001 и 5002.")
-        path = ROOT / "server_logs" / f"koboldcpp_{port}.log"
+        path = agent_core.RUNTIME_PATHS.logs / f"koboldcpp_{port}.log"
         try:
             stat = path.stat()
             with path.open("rb") as stream:
@@ -1667,6 +1800,11 @@ class WebManager:
             agent_core.save_session(self.session)
         if not restart_exit:
             agent_core._set_agent_activity("idle")
+        global _CORE_OWNER
+        with _CORE_OWNER_LOCK:
+            if _CORE_OWNER is self:
+                agent_core.WEB_MODE, agent_core.WEB_EVENT_HOOK, agent_core.WEB_PERMISSION_HANDLER = self._previous_hooks
+                _CORE_OWNER = None
 
 
 class LocalHTTPServer(ThreadingHTTPServer):
@@ -1767,6 +1905,62 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(403, {"error": "Доступ разрешён только через localhost."})
             return
         parsed = urlsplit(self.path)
+        # The approved Desktop shell is served only from this explicit static list.
+        # No arbitrary path, Python bridge, uploaded content or dynamic plugins.
+        desktop_files = {
+            "": "index.html", "app.js": "app.js",
+            "components/layout.js": "components/layout.js", "components/ui.js": "components/ui.js",
+            "components/wizard.js": "components/wizard.js", "components/work-panel.js": "components/work-panel.js",
+            "pages/chat.js": "pages/chat.js", "pages/sections.js": "pages/sections.js",
+            "services/demo-data.js": "services/demo-data.js", "services/modules-demo.js": "services/modules-demo.js",
+            "services/desktop-live.js": "services/desktop-live.js", "state/store.js": "state/store.js",
+            "styles/base.css": "styles/base.css", "styles/desktop.css": "styles/desktop.css",
+            "styles/main-live.css": "styles/main-live.css", "vendor/markdown.js": "vendor/markdown.js",
+        }
+        if os.environ.get("AI_DESKTOP_B1") == "1" and parsed.path.startswith("/desktop/"):
+            if not self._origin_is_local():
+                self._send_json(403, {"error": "Недопустимый источник запроса."})
+                return
+            name = desktop_files.get(parsed.path[len("/desktop/"):])
+            if name is None:
+                self._send_json(404, {"error": "Файл интерфейса не найден."})
+                return
+            root = (ROOT / "windows_app/frontend").resolve()
+            path = root / name
+            try:
+                resolved = path.resolve(strict=True)
+                if not resolved.is_relative_to(root) or not resolved.is_file():
+                    raise OSError("invalid static path")
+                content = resolved.read_bytes()
+            except OSError:
+                self._send_json(404, {"error": "Файл интерфейса недоступен."})
+                return
+            if name == "index.html":
+                content = content.replace(b"<head>", b'<head><meta name="b1-csrf" content="' + self.csrf_token.encode("ascii") + b'">', 1)
+            content_type = ("text/html" if name.endswith(".html") else
+                            "text/css" if name.endswith(".css") else "application/javascript") + "; charset=utf-8"
+            self._send_bytes(200, content, content_type)
+            return
+        if os.environ.get("AI_DESKTOP_B1") == "1" and parsed.path in {
+                "/desktop-b1/", "/desktop-b1/live.js", "/desktop-b1/live.css"}:
+            if not self._origin_is_local():
+                self._send_json(403, {"error": "Недопустимый источник запроса."})
+                return
+            files = {
+                "/desktop-b1/": (ROOT / "windows_app/frontend/live.html", "text/html; charset=utf-8"),
+                "/desktop-b1/live.js": (ROOT / "windows_app/frontend/live.js", "application/javascript; charset=utf-8"),
+                "/desktop-b1/live.css": (ROOT / "windows_app/frontend/live.css", "text/css; charset=utf-8"),
+            }
+            path, content_type = files[parsed.path]
+            try:
+                content = path.read_bytes()
+            except OSError:
+                self._send_json(404, {"error": "Файл интерфейса недоступен."})
+                return
+            if parsed.path == "/desktop-b1/":
+                content = content.replace(b"__B1_CSRF__", self.csrf_token.encode("ascii"))
+            self._send_bytes(200, content, content_type)
+            return
         if parsed.path == "/":
             try:
                 page = HTML_FILE.read_text(encoding="utf-8")
@@ -1887,7 +2081,45 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": str(exc)}, close=True)
             return
         try:
-            if route == "/api/send":
+            if route == "/api/b1" and os.environ.get("AI_DESKTOP_B1") == "1":
+                # This experimental surface is deliberately local-provider-only.
+                try:
+                    provider = urlsplit(self.manager.base_url)
+                    provider_port = provider.port
+                    local_provider = (provider.scheme == "http" and provider.hostname in {"127.0.0.1", "localhost", "::1"}
+                                      and provider_port is not None and not provider.username and not provider.password
+                                      and not provider.query and not provider.fragment)
+                except ValueError:
+                    local_provider = False
+                if not local_provider:
+                    self._send_json(403, {"error": "B1 допускает только локальный тестовый или KoboldCpp HTTP API."})
+                    return
+                from windows_app.backend.adapter import BackendAdapter
+                adapter = BackendAdapter(self.manager)
+                action = data.get("action")
+                if action == "state":
+                    result = adapter.state()
+                elif action == "snapshot":
+                    result = adapter.snapshot()
+                elif action == "capabilities":
+                    result = adapter.capabilities()
+                elif action == "create":
+                    result = adapter.create_session()
+                elif action == "select":
+                    result = adapter.select_session(data.get("session_id", ""))
+                elif action == "send":
+                    result = adapter.send(data.get("session_id", ""), data.get("text", ""))
+                elif action == "events":
+                    result = adapter.events(data.get("session_id", ""), data.get("request_id", ""), data.get("after", 0))
+                elif action == "stop":
+                    result = adapter.stop(data.get("request_id", ""))
+                elif action == "permission":
+                    result = adapter.resolve_permission(data.get("request_id", ""), data.get("permission_id", ""), data.get("choice", ""))
+                else:
+                    self._send_json(400, {"error": "Неизвестное действие B1."})
+                    return
+                self._send_json(200, result)
+            elif route == "/api/send":
                 result = self.manager.send(data.get("text", ""), data.get("image"),
                                            images=data.get("images"), attachments=data.get("attachments"))
                 self._send_json(202, result)
@@ -1971,7 +2203,7 @@ def main() -> int:
         return 1
     manager.start_restart_watcher(server)
     port = server.server_address[1]
-    url = f"http://127.0.0.1:{port}/"
+    url = f"http://127.0.0.1:{port}/" + ("desktop/" if os.environ.get("AI_DESKTOP_B1") == "1" else "")
     print("Локальный браузерный чат запущен (доступ только с этого компьютера).", flush=True)
     print(f"Адрес: {url}", flush=True)
     print("Терминальный чат отдельно не запускается; при необходимости открой 2_START_AGENT.bat вручную. "

@@ -1,3 +1,4 @@
+import { desktopLive, liveChatPage, mountLiveChat, newLiveChat } from "./services/desktop-live.js";
 import {
   state,
   defaults,
@@ -35,6 +36,14 @@ const app = document.getElementById("app");
 
 function renderShell() {
   app.innerHTML = shell();
+  if (desktopLive) {
+    app.querySelector('.brand-version').textContent = 'B1 · локально';
+    app.querySelector('.preview-badge').textContent = 'B1 · ЛОКАЛЬНЫЙ ЧАТ';
+    app.querySelector('.side-status strong').textContent = 'Локальное ядро';
+    app.querySelector('.side-status small').textContent = 'Другие разделы — демо';
+    app.querySelector('.footer-right').textContent = 'Чат подключён · остальные разделы — демо';
+    app.querySelector('.footer > span').textContent = 'Состояние модели проверяется при отправке';
+  }
   renderContent();
   renderPanel();
   setupResizers();
@@ -42,7 +51,8 @@ function renderShell() {
 function renderContent() {
   document.getElementById("page-title").textContent = titleFor(state.page);
   document.getElementById("content").innerHTML =
-    state.page === "chat" ? chatPage() : sectionPage(state.page);
+    state.page === "chat" ? (desktopLive ? liveChatPage() : chatPage()) : sectionPage(state.page);
+  if (desktopLive && state.page === "chat") mountLiveChat();
   app
     .querySelectorAll("[data-page]")
     .forEach((el) =>
@@ -56,6 +66,7 @@ function renderPanel() {
   document.getElementById("work-panel").innerHTML = workPanel();
 }
 function navigate(page) {
+  if (desktopLive && page === "history") page = "chat";
   state.page = page;
   renderContent();
   document.querySelector(".desktop-shell")?.classList.remove("mobile-open");
@@ -298,6 +309,9 @@ document.addEventListener("click", async (event) => {
     state.chatId = "demo";
     state.search = "";
     navigate("chat");
+  } else if (action === "new-chat" && desktopLive) {
+    navigate("chat");
+    await newLiveChat();
   } else if (action === "new-chat") {
     finishStream("Остановлено · демо");
     state.chatId = "new-demo";

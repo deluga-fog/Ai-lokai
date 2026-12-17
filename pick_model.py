@@ -22,10 +22,12 @@ if _PROJECT_DIR not in sys.path:
     sys.path.insert(0, _PROJECT_DIR)
 
 import launcher_common
+from runtime_paths import RuntimePaths
 from launcher_common import process_alive as _process_alive, read_pid as _read_pid, legacy_agent_running as _legacy_agent_running
 
 ROOT = Path(__file__).resolve().parent
-MODELS = ROOT / "models"
+RUNTIME_PATHS = RuntimePaths.plan(ROOT)
+MODELS = RUNTIME_PATHS.models
 VOICE_MODELS_DIR = MODELS / "voice"
 VOICE_MODEL_CONFIG_FILE = ROOT / "voice_models.conf"
 LAST = ROOT / "last_model.txt"
@@ -35,7 +37,7 @@ BLENDER_PATH_FILE = ROOT / "blender_path.txt"
 VISION_FILE = ROOT / "vision_mode.txt"
 PRIMARY_STATE_FILE = ROOT / "primary_server.conf"
 REVIEWER_CONFIG_FILE = ROOT / "agent_reviewer.conf"
-SERVER_LOG_DIR = ROOT / "server_logs"
+SERVER_LOG_DIR = RUNTIME_PATHS.logs
 PRIMARY_PID_FILE = ROOT / "primary_server.pid"
 REVIEWER_PID_FILE = ROOT / "reviewer_server.pid"
 PICKER_REQUEST_FILE = ROOT / "picker_setup.request"

@@ -1,0 +1,13 @@
+/* B1 live chat uses the approved Desktop components; demo styling is untouched. */
+.b1-live-status { color: #b5c6ba; font-size: 11px; margin: 8px 0; }
+.b1-live-history { display: flex; gap: 6px; overflow-x: auto; padding: 8px 0; }
+.b1-live-history button { flex: none; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.b1-live-history button[aria-current="true"] { border-color: #86be96; color: #d4e8d9; }
+.b1-live-pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font: inherit; }
+.b1-live-warning { color: #e4c895; }
+.b1-live-dialog { max-width: min(720px, 92vw); max-height: 85vh; overflow: auto; background: #1b211d; border: 1px solid #6c8271; border-radius: 8px; color: #e0e8e2; padding: 24px; }
+.b1-live-dialog::backdrop { background: #000a; }
+.b1-live-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.b1-live-dialog button { margin-right: 8px; }
+.b1-live-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.b1-live-empty { color: #aabbb0; padding: 12px 0; }

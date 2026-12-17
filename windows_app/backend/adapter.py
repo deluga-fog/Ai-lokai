@@ -1,0 +1,140 @@
+"""Versioned, in-process facade over the *existing* sequential WebManager.
+
+This is not a server and must not be exposed to untrusted HTML. Only one
+WebManager may own the agent's global hooks in a process. Project-level modes,
+parallel generations and trusted module configuration are not implemented.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+API_VERSION = '1.0-experimental'
+
+
+@dataclass(frozen=True)
+class SessionContext:
+    session_id: str
+    workspace: str
+    model_id: str
+    # project and provider isolation are intentionally unavailable in this slice.
+
+
+@dataclass(frozen=True)
+class RequestContext:
+    request_id: str
+    session_id: str
+
+
+def _ok(**value: Any) -> dict:
+    return {'api_version': API_VERSION, 'ok': True, **value}
+
+
+def _error(code: str, message: str) -> dict:
+    return {'api_version': API_VERSION, 'ok': False, 'error': {'code': code, 'message': message}}
+
+
+def _call(operation):
+    try:
+        return operation()
+    except ValueError:
+        return _error('invalid_request', 'Неверный запрос или сессия недоступна.')
+    except OSError:
+        return _error('storage_error', 'Ошибка доступа к данным; операция не завершена.')
+    except RuntimeError:
+        return _error('unavailable', 'Операция недоступна или уже выполняется другой запрос.')
+    except Exception:
+        # Internal exception text may contain paths or credentials.
+        return _error('internal_error', 'Внутренняя ошибка адаптера.')
+
+
+class BackendAdapter:
+    """Wrap an existing manager. It does not construct one or configure hooks."""
+
+    def __init__(self, manager):
+        self._manager = manager
+
+    def state(self):
+        return _call(lambda: _ok(state=self._manager.state_payload()))
+
+    def snapshot(self):
+        return _call(lambda: _ok(**self._manager.b1_snapshot()))
+
+    def sessions(self):
+        return _call(lambda: _ok(sessions=self._manager.state_payload()['sessions']))
+
+    def capabilities(self):
+        def collect():
+            from agent import capability_report, session_tool_scope
+            with self._manager.lock:
+                with session_tool_scope(self._manager.session):
+                    capabilities = capability_report()
+                return _ok(tools=[item['id'] for item in capabilities if item['available']],
+                           capabilities=capabilities, scope='session_model_schemas', project_isolation=False)
+        return _call(collect)
+
+    def set_session_disabled_components(self, session_id: str, disabled: list[str]):
+        return _call(lambda: _ok(session_id=session_id,
+                                 disabled_components=self._manager.set_session_disabled_components(session_id, disabled)))
+
+    def set_project_disabled_components(self, session_id: str, disabled: list[str]):
+        return _call(lambda: _ok(session_id=session_id,
+                                 disabled_components=self._manager.set_project_disabled_components(session_id, disabled)))
+
+    def create_session(self):
+        return _call(lambda: _ok(state=self._manager.new_session()))
+
+    def select_session(self, session_id: str):
+        return _call(lambda: _ok(state=self._manager.load_session(session_id)))
+
+    def history(self, session_id: str):
+        def read():
+            with self._manager.lock:
+                payload = self._manager.state_payload()
+                if payload['session_id'] != session_id:
+                    return _error('session_mismatch', 'Сначала выберите нужный чат.')
+                return _ok(session_id=session_id, messages=payload['messages'])
+        return _call(read)
+
+    def send(self, session_id: str, text: str):
+        def start():
+            result = self._manager.send(text, expected_session_id=session_id)
+            return _ok(session_id=result['session_id'], request_id=result['request_id'], event_cursor=result['event_cursor'])
+        return _call(start)
+
+    def stop(self, request_id: str):
+        def stop():
+            if not self._manager.request_stop(request_id=request_id):
+                return _error('stale_request', 'Запрос уже завершён или не является активным.')
+            return _ok(request_id=request_id)
+        return _call(stop)
+
+    def resolve_permission(self, request_id: str, permission_id: str, choice: str):
+        def resolve():
+            if not self._manager.resolve_permission(permission_id, choice, request_id=request_id):
+                return _error('stale_permission', 'Разрешение уже закрыто или не относится к запросу.')
+            return _ok(request_id=request_id, permission_id=permission_id)
+        return _call(resolve)
+
+    def events(self, session_id: str, request_id: str, after: int = 0):
+        """Nonblocking replay; an overwritten cursor is an explicit error, not a silent gap."""
+        def read():
+            if not isinstance(after, int) or isinstance(after, bool) or after < 0:
+                raise ValueError('invalid cursor')
+            hub = self._manager.hub
+            with hub.condition:
+                if after > hub.sequence:
+                    raise ValueError('cursor ahead of stream')
+                if hub.events and after < hub.events[0][0] - 1:
+                    return _error('events_expired', 'Часть событий уже удалена; обновите историю.')
+                selected = []
+                for seq, event in hub.events:
+                    if seq <= after or event.get('session_id') != session_id or event.get('request_id') != request_id:
+                        continue
+                    clean = dict(event)
+                    if clean.get('type') in ('turn_error', 'model_error'):
+                        # Provider exception text is not a safe place for credentials.
+                        clean['error'] = 'Ошибка выполнения запроса; подробности доступны только в доверенной диагностике.'
+                    selected.append({'sequence': seq, **clean})
+                return _ok(events=selected, cursor=hub.sequence)
+        return _call(read)
