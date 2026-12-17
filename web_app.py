@@ -502,6 +502,8 @@ class WebManager:
         self.lock = threading.RLock()
         self.hub = EventHub()
         self.session = self._initial_session()
+        self._session_runtime = {}
+        self._attach_session_runtime()
         self.busy = False
         self.translation_busy = False
         self.voice_busy = False
@@ -545,6 +547,11 @@ class WebManager:
             session = agent_core._new_session()
         session.setdefault("ui_details", [])
         return session
+
+    def _attach_session_runtime(self):
+        """Keep in-process safety latches when revisiting an existing chat."""
+        session_id = str(self.session.get("id", ""))
+        self.session["_b1_runtime"] = self._session_runtime.setdefault(session_id, {})
 
     def _publish(self, kind: str, **data):
         event = {"type": kind, **data}
@@ -600,6 +607,10 @@ class WebManager:
     def on_agent_event(self, event: dict):
         kind = str(event.get("type", ""))
         with self.lock:
+            identity = event.get("_request_identity")
+            if not self.busy or not self.active_request or identity != self.active_request:
+                return  # late or unscoped helper event must never enter another turn
+            event = {key: value for key, value in event.items() if key != "_request_identity"}
             details = self.turn_details
             if details is not None:
                 if kind == "assistant_delta":
@@ -723,32 +734,36 @@ class WebManager:
         else:
             allowed_choices = ["y", "a", "n", "d"] if klass in {"delete", "danger"} else ["y", "a", "b", "n", "d"]
         seconds = agent_core.PERMISSION_TIMEOUT_SECONDS
-        item = {"event": threading.Event(), "choice": None, "choices": allowed_choices,
-                "request": getattr(self, "active_request", None),
-                "deadline": time.monotonic() + seconds}
-        with self.permission_condition:
-            if self.shutdown_requested or agent_core.WEB_CANCEL_EVENT.is_set():
+        identity = agent_core._WEB_REQUEST_IDENTITY.get()
+        with self.lock:
+            if not self.busy or not self.active_request or identity != self.active_request:
                 return "cancelled"
-            self.pending_permissions[permission_id] = item
-            # Publishing while holding the same lock preserves request/close ordering.
-            permission_payload = dict(
-                id=permission_id,
-                command=str(command)[:8000],
-                why=str(why)[:1500],
-                timeout_seconds=seconds,
-                expires_at_ms=int((time.time() + seconds) * 1000),
-                analysis={
-                    "klass": klass,
-                    "parts": ", ".join(str(x[1]) for x in (analysis or {}).get("parts", [])[:8]),
-                    "sensitive": [str(x) for x in (analysis or {}).get("sensitive", [])[:8]],
-                    "danger": [str(x) for x in (analysis or {}).get("danger_reasons", [])[:8]],
-                    "external_once": once_only,
-                    "external_targets": [str(x)[:500] for x in (analysis or {}).get("external_write_targets", [])[:12]],
-                },
-                choices=allowed_choices,
-            )
-            item["payload"] = permission_payload
-            self._publish("permission_request", **permission_payload)
+            item = {"event": threading.Event(), "choice": None, "choices": allowed_choices,
+                    "request": identity,
+                    "deadline": time.monotonic() + seconds}
+            with self.permission_condition:
+                if self.shutdown_requested or agent_core.WEB_CANCEL_EVENT.is_set():
+                    return "cancelled"
+                self.pending_permissions[permission_id] = item
+                # Publishing while holding the same lock preserves request/close ordering.
+                permission_payload = dict(
+                    id=permission_id, session_id=identity[0], request_id=identity[1],
+                    command=str(command)[:8000],
+                    why=str(why)[:1500],
+                    timeout_seconds=seconds,
+                    expires_at_ms=int((time.time() + seconds) * 1000),
+                    analysis={
+                        "klass": klass,
+                        "parts": ", ".join(str(x[1]) for x in (analysis or {}).get("parts", [])[:8]),
+                        "sensitive": [str(x) for x in (analysis or {}).get("sensitive", [])[:8]],
+                        "danger": [str(x) for x in (analysis or {}).get("danger_reasons", [])[:8]],
+                        "external_once": once_only,
+                        "external_targets": [str(x)[:500] for x in (analysis or {}).get("external_write_targets", [])[:12]],
+                    },
+                    choices=allowed_choices,
+                )
+                item["payload"] = permission_payload
+                self._publish("permission_request", **permission_payload)
         result = "cancelled"
         try:
             while True:
@@ -769,7 +784,8 @@ class WebManager:
                 self.pending_permissions.pop(permission_id, None)
                 reason = ("timed_out" if result == agent_core.PERMISSION_TIMEOUT_CHOICE else
                           "cancelled" if result == "cancelled" else "resolved")
-                self._publish("permission_closed", id=permission_id, reason=reason)
+                self._publish("permission_closed", id=permission_id, reason=reason,
+                              session_id=identity[0], request_id=identity[1])
 
     def resolve_permission(self, permission_id: str, choice: str, request_id: str | None = None) -> bool:
         if choice not in PERMISSION_CHOICES:
@@ -1098,11 +1114,6 @@ class WebManager:
             raise ModelNotReady("Для офлайн-перевода нужен локальный KoboldCpp API на localhost.") from exc
         if parsed_base.scheme not in {"http", "https"} or host not in {"127.0.0.1", "localhost", "::1"}:
             raise ModelNotReady("Офлайн-перевод работает только через KoboldCpp, запущенный на этом компьютере.")
-        if expected_session_id is not None:
-            # Check before any model-readiness request; repeat under the turn lock below.
-            with self.lock:
-                if str(self.session.get("id", "")) != expected_session_id:
-                    raise ValueError("Активная сессия изменилась; запрос не отправлен.")
         readiness = self.model_readiness()
         if not readiness["ready"]:
             raise ModelNotReady(readiness["message"])
@@ -1187,6 +1198,10 @@ class WebManager:
                 if len(full_path) > 4096:
                     raise ValueError(f"Полный путь файла {index} слишком длинный.")
                 attachment_items.append({"name": name or "", "full_path": full_path})
+        if image_items:
+            with self.lock, agent_core.session_tool_scope(self.session):
+                if agent_core._component_disabled("vision"):
+                    raise ValueError("Vision отключён политикой чата или проекта; изображение не отправлено.")
         if image_items and agent_core.PROMPT_MODE:
             raise ValueError("В режиме Animagine prompt-only доступны только текстовые промты; прикрепление изображений отключено.")
         if len(image_items) > MAX_CHAT_IMAGES:
@@ -1243,6 +1258,11 @@ class WebManager:
         if len(text) > 30000:
             raise ValueError("Сообщение слишком длинное (лимит 30 000 символов).")
 
+        if expected_session_id is not None:
+            # Check before any model-readiness request; repeat under the turn lock below.
+            with self.lock:
+                if str(self.session.get("id", "")) != expected_session_id:
+                    raise ValueError("Активная сессия изменилась; запрос не отправлен.")
         readiness = self.model_readiness()
         if not readiness["ready"]:
             raise ModelNotReady(readiness["message"])
@@ -1254,6 +1274,11 @@ class WebManager:
                 raise RuntimeError("Дождись завершения текущего запроса к модели.")
             if expected_session_id is not None and str(self.session.get("id", "")) != expected_session_id:
                 raise ValueError("Активная сессия изменилась; запрос не отправлен.")
+
+            if image_items:
+                with agent_core.session_tool_scope(self.session):
+                    if agent_core._component_disabled("vision"):
+                        raise ValueError("Vision отключён политикой чата или проекта; изображение не отправлено.")
 
             validated_attachments = []
             validated_paths: dict[str, Path] = {}
@@ -1339,7 +1364,7 @@ class WebManager:
             else:
                 event_cursor = 0
             self.active_request = (session_id, request_id)
-            thread = threading.Thread(target=self._run_turn, name="local-agent-turn", daemon=False)
+            thread = threading.Thread(target=self._run_turn, args=(self.active_request,), name="local-agent-turn", daemon=False)
             self.turn_thread = thread
             session_id = str(self.session.get("id", ""))
 
@@ -1532,7 +1557,11 @@ class WebManager:
         self.session.setdefault("ui_details", []).append(record)
         self.session["ui_details"] = self.session["ui_details"][-300:]
 
-    def _run_turn(self):
+    def _run_turn(self, identity):
+        with agent_core.web_request_scope(identity):
+            self._run_turn_owned()
+
+    def _run_turn_owned(self):
         error = ""
         try:
             workspace = agent_core._prepare_session_workspace(self.session)
@@ -1678,6 +1707,7 @@ class WebManager:
             if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
                 raise RuntimeError("Сначала дождись завершения текущей операции.")
             self.session = agent_core._start_new_chat(self.session)
+            self._attach_session_runtime()
             self.session.setdefault("ui_details", [])
         return self.state_payload()
 
@@ -1697,6 +1727,7 @@ class WebManager:
             if not agent_core.save_session(self.session):
                 raise OSError("Не удалось сохранить текущий чат.")
             self.session = agent_core.load_session(session_id)
+            self._attach_session_runtime()
             self.session.setdefault("ui_details", [])
         return self.state_payload()
 
@@ -1770,7 +1801,7 @@ class WebManager:
                 "preview": agent_core._session_preview(session.get("messages", [])),
             })
         session_list.sort(key=lambda x: str(x.get("updated", "")), reverse=True)
-        state_path = ROOT / "primary_server.conf"
+        state_path = agent_core.RUNTIME_PATHS.legacy_file("primary_server.conf")
         model_label = self.model
         try:
             for line in state_path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -1781,7 +1812,7 @@ class WebManager:
                     break
         except OSError:
             try:
-                model_label = (ROOT / "last_model.txt").read_text(encoding="utf-8", errors="replace").strip() or model_label
+                model_label = (agent_core.RUNTIME_PATHS.legacy_file("last_model.txt")).read_text(encoding="utf-8", errors="replace").strip() or model_label
             except OSError:
                 pass
         reviewer = agent_core._reviewer_config()
@@ -1795,7 +1826,7 @@ class WebManager:
             "workspace_limit_bytes": agent_core.WORKSPACE_LIMIT_BYTES,
             "workspace_warning_bytes": agent_core.WORKSPACE_WARNING_BYTES,
             "workspace_size_level": agent_core.workspace_size_level(workspace_size),
-            "vision_enabled": agent_core.is_vision_enabled(),
+            "vision_enabled": (agent_core.is_vision_enabled() and "vision" not in agent_core._session_disabled_components(session)),
             "messages": _history_for_ui(session),
             "uploaded_files": session.get("uploaded_files", []),
             "sessions": session_list[:100],

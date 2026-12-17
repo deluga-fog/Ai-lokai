@@ -9,8 +9,10 @@ import sys
 from pathlib import Path
 
 import arena_security
+from runtime_paths import RuntimePaths
 
 ROOT = Path(__file__).resolve().parent
+RUNTIME_PATHS = RuntimePaths.plan(ROOT)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -43,7 +45,7 @@ def main():
         return 1
     if mode == '2':
         try:
-            path = (ROOT / 'blender_path.txt').read_text(encoding='utf-8').strip()
+            path = (RUNTIME_PATHS.legacy_file('blender_path.txt')).read_text(encoding='utf-8').strip()
         except OSError:
             path = ''
         if not path or not Path(path).is_file() or Path(path).name.lower() != 'blender.exe':

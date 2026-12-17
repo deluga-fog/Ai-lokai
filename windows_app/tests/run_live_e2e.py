@@ -3,6 +3,7 @@ import http.client
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,21 @@ class FakeProvider(BaseHTTPRequestHandler):
         try: self.wfile.write(body); self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError): pass
     def do_POST(self):
+        if self.path in ('/__test/release_main', '/__test/release_cancel'):
+            token = getattr(self.server, 'control_token', None)
+            if not token or not secrets.compare_digest(self.headers.get('X-Test-Control', ''), token):
+                self.respond(403, b'forbidden', 'text/plain')
+                return
+            gate = self.server.main_release if self.path.endswith('release_main') else getattr(self.server, 'cancel_release', None)
+            sent = self.server.main_first_sent if self.path.endswith('release_main') else getattr(self.server, 'cancel_first_sent', None)
+            if gate is None or sent is None or not sent.is_set() or gate.is_set():
+                self.respond(409, b'no held first fragment', 'text/plain')
+                return
+            gate.set()
+            if self.path.endswith('release_cancel'):
+                self.server.cancel_releases += 1
+            self.respond(200, b'released', 'text/plain')
+            return
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         messages = payload['messages']
         user = next((m.get('content', '') for m in reversed(messages) if m.get('role') == 'user'), '')
@@ -37,7 +53,14 @@ class FakeProvider(BaseHTTPRequestHandler):
             self.send_response(200); self.send_header('Content-Type', 'text/event-stream'); self.end_headers()
             try:
                 self.wfile.write(b'data: {"choices":[{"delta":{"content":"first streamed fragment"},"finish_reason":null}]}\n\n'); self.wfile.flush()
-                time.sleep(1.5)
+                if getattr(self.server, 'control_token', None):
+                    self.server.main_first_sent.set()
+                    if not self.server.main_release.wait(30):
+                        self.server.main_release_timed_out = True
+                        return
+                else:
+                    # Manual fake_provider.py remains usable without a test controller.
+                    time.sleep(1.5)
                 self.wfile.write(b'data: {"choices":[{"delta":{"content":" synthetic streamed answer"},"finish_reason":"stop"}]}\n\n'); self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError): pass
             return
@@ -45,7 +68,17 @@ class FakeProvider(BaseHTTPRequestHandler):
             first = b'data: {"choices":[{"delta":{"content":"waiting for stop"},"finish_reason":null}]}\n\n'
             self.send_response(200); self.send_header('Content-Type','text/event-stream'); self.end_headers()
             try:
-                self.wfile.write(first); self.wfile.flush(); time.sleep(4)
+                if getattr(self.server, 'control_token', None):
+                    self.server.cancel_release = threading.Event()
+                    self.server.cancel_first_sent = threading.Event()
+                self.wfile.write(first); self.wfile.flush()
+                if getattr(self.server, 'control_token', None):
+                    self.server.cancel_first_sent.set()
+                    if not self.server.cancel_release.wait(30):
+                        self.server.cancel_timed_out = True
+                        return
+                else:
+                    time.sleep(4)
                 self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'); self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError): pass
             return
@@ -70,6 +103,12 @@ def main():
     provider = ThreadingHTTPServer(('127.0.0.1', 0), FakeProvider)
     provider.daemon_threads = True
     provider.inputs = []
+    provider.control_token = secrets.token_urlsafe(24)
+    provider.main_first_sent = threading.Event()
+    provider.main_release = threading.Event()
+    provider.main_release_timed_out = False
+    provider.cancel_timed_out = False
+    provider.cancel_releases = 0
     provider_thread = threading.Thread(target=provider.serve_forever, daemon=True)
     provider_thread.start()
     try:
@@ -120,11 +159,17 @@ def main():
                     response=connection.getresponse(); assert response.status == 403, response.status
                     response.read(); connection.close()
                 env['B1_TEST_URL']=f'http://127.0.0.1:{port}'
+                env['B1_FAKE_CONTROL_URL']=f'http://127.0.0.1:{provider.server_address[1]}/__test/release_main'
+                env['B1_FAKE_CANCEL_URL']=f'http://127.0.0.1:{provider.server_address[1]}/__test/release_cancel'
+                env['B1_FAKE_CONTROL_TOKEN']=provider.control_token
                 subprocess.run(['node',str(ROOT/'windows_app/tests/b1_live.cjs')],cwd=ROOT,env=env,check=True,timeout=90)
                 for prompt in ('simple', 'permission', 'cancel', 'provider_error', 'lost_response'):
                     assert provider.inputs.count(prompt) == 1, (prompt, provider.inputs)
                 provider.inputs.clear()
                 subprocess.run(['node',str(ROOT/'windows_app/tests/b1_desktop_live.cjs')],cwd=ROOT,env=env,check=True,timeout=90)
+                assert provider.main_first_sent.is_set() and provider.main_release.is_set()
+                assert not provider.main_release_timed_out and not provider.cancel_timed_out, 'browser did not release a held provider stream'
+                assert provider.cancel_releases == 2, provider.cancel_releases
                 if os.environ.get('B1_MEASURE_BASELINE') == '1':
                     subprocess.run(['node',str(ROOT/'windows_app/tests/b1_perf_browser.cjs'),'--baseline'],cwd=ROOT,env=env,check=True,timeout=90)
                 subprocess.run(['node',str(ROOT/'windows_app/tests/b1_perf_browser.cjs')],cwd=ROOT,env=env,check=True,timeout=90)
@@ -136,6 +181,8 @@ def main():
                 try: proc.communicate(timeout=5)
                 except subprocess.TimeoutExpired: proc.kill(); proc.communicate(timeout=5)
     finally:
+        provider.main_release.set()  # do not leave a waiting test thread on failure
+        if getattr(provider, 'cancel_release', None): provider.cancel_release.set()
         provider.shutdown(); provider.server_close(); provider_thread.join(5)
 
 

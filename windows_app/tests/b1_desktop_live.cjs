@@ -1,6 +1,22 @@
 /* End-to-end test of the approved Desktop shell, never uses a real model. */
 const assert = require('node:assert/strict');
 const {chromium} = require('playwright-core');
+const http = require('node:http');
+function releaseProvider(url = process.env.B1_FAKE_CONTROL_URL) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, {method:'POST', headers:{'X-Test-Control':process.env.B1_FAKE_CONTROL_TOKEN}}, res => {
+      res.resume(); res.on('end', () => res.statusCode === 200 ? resolve() : reject(new Error(`provider release failed: ${res.statusCode}`)));
+    });
+    req.on('error', reject); req.setTimeout(5000, () => req.destroy(new Error('provider release timeout'))); req.end();
+  });
+}
+async function activeRequest(page) {
+  return page.evaluate(async () => {
+    const csrf = document.querySelector('meta[name="b1-csrf"]').content;
+    const r = await fetch('/api/b1', {method:'POST', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify({action:'watch'})});
+    return r.json();
+  });
+}
 const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH || await bin.executablePath(), args:bin ? bin.args : [], headless:true});
@@ -18,6 +34,8 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.locator('#b1-send').click();
   await page.getByText('first streamed fragment', {exact:false}).waitFor({timeout:10000});
   assert.equal(await page.locator('#b1-stop').isEnabled(), true);
+  const duringStream = await activeRequest(page);
+  assert(duringStream.ok && duringStream.active?.request_id, 'first fragment must arrive during an active request');
   let eventDropped = false;
   await page.route('**/api/b1', async route => {
     if (route.request().postDataJSON().action === 'events' && !eventDropped) {
@@ -26,6 +44,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   });
   await page.getByText('Нет связи с ядром', {exact:false}).waitFor({timeout:10000});
   await page.unroute('**/api/b1');
+  await releaseProvider();
   await page.getByText('synthetic streamed answer', {exact:false}).waitFor({timeout:10000});
   assert(eventDropped);
   await page.getByText('Завершение: completed', {exact:false}).waitFor({timeout:10000});
@@ -57,10 +76,13 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.locator('#b1-prompt').fill('cancel');
   await page.locator('#b1-send').click();
   await page.getByText('waiting for stop',{exact:false}).waitFor({timeout:10000});
+  assert.equal(await page.locator('#b1-stop').isEnabled(), true);
+  assert((await activeRequest(page)).active?.request_id, 'stop must be available during an active request');
   await page.reload({waitUntil:'domcontentloaded'});
   await page.getByText('waiting for stop',{exact:false}).waitFor({timeout:10000});
   await page.locator('#b1-stop').click();
   await page.getByText('Завершение: cancelled',{exact:false}).waitFor({timeout:10000});
+  await releaseProvider(process.env.B1_FAKE_CANCEL_URL);
   await page.locator('#b1-new').click();
   await page.getByText('Новый чат. Напишите сообщение.', {exact:true}).waitFor({timeout:10000});
   let dropped = false;

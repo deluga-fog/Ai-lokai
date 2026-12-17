@@ -115,7 +115,8 @@ _ARENA_API_KEY = arena_security.take_key_from_environment()
 from runtime_paths import RuntimePaths
 
 
-WORK_MODE_FILE = Path(__file__).resolve().with_name("agent_work_mode.txt")
+_PROGRAM_PATHS = RuntimePaths.plan(Path(__file__).resolve().parent)
+WORK_MODE_FILE = _PROGRAM_PATHS.legacy_file("agent_work_mode.txt")
 
 
 def _load_work_mode() -> str:
@@ -142,17 +143,17 @@ def _default_workspace(agent_dir: Path, platform: str) -> Path:
     return agent_dir / "agent_workspace"
 
 
-RUNTIME_PATHS = RuntimePaths.plan(AGENT_DIR)
+RUNTIME_PATHS = _PROGRAM_PATHS
 _DEFAULT_WORKSPACE = _default_workspace(AGENT_DIR, os.name)
 AGENT_WORKSPACE_DIR = RUNTIME_PATHS.workspaces.expanduser().resolve()
 WORKSPACE_LIMIT_BYTES = 3 * 1024 ** 3
 WORKSPACE_WARNING_BYTES = WORKSPACE_LIMIT_BYTES * 5 // 4  # уровень +25%: заметнее, но без блокировок/удаления
 MAX_LOCAL_IMAGE_BYTES = 12 * 1024 * 1024
 ALLOWED_LOCAL_IMAGE_MIMES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
-VISION_MODE_FILE = AGENT_DIR / "vision_mode.txt"
-PRIMARY_SERVER_STATE_FILE = AGENT_DIR / "primary_server.conf"
+VISION_MODE_FILE = RUNTIME_PATHS.legacy_file("vision_mode.txt")
+PRIMARY_SERVER_STATE_FILE = RUNTIME_PATHS.legacy_file("primary_server.conf")
 MODELS_DIR = RUNTIME_PATHS.models
-AGENT_PID_FILE = AGENT_DIR / "agent.pid"
+AGENT_PID_FILE = RUNTIME_PATHS.legacy_file("agent.pid")
 
 
 def ensure_agent_workspace() -> Path:
@@ -193,10 +194,10 @@ def workspace_size_level(size_bytes: int) -> str:
     return ""
 
 
-AGENT_ACTIVITY_FILE = AGENT_DIR / "agent_activity.txt"
-AGENT_RESTART_FILE = AGENT_DIR / "agent_restart.request"
-AGENT_RESTART_ACK_FILE = AGENT_DIR / "agent_restart.ack"
-REVIEWER_CONFIG_FILE = AGENT_DIR / "agent_reviewer.conf"
+AGENT_ACTIVITY_FILE = RUNTIME_PATHS.legacy_file("agent_activity.txt")
+AGENT_RESTART_FILE = RUNTIME_PATHS.legacy_file("agent_restart.request")
+AGENT_RESTART_ACK_FILE = RUNTIME_PATHS.legacy_file("agent_restart.ack")
+REVIEWER_CONFIG_FILE = RUNTIME_PATHS.legacy_file("agent_reviewer.conf")
 _AGENT_OWNED_PID = None
 
 # Optional browser UI hooks. The normal terminal client leaves these disabled.
@@ -207,6 +208,16 @@ WEB_CANCEL_EVENT = threading.Event()
 _WEB_IO_LOCK = threading.RLock()
 _WEB_CURRENT_CANCEL = None
 _WEB_CURRENT_COMMAND = None
+_WEB_REQUEST_IDENTITY = contextvars.ContextVar("web_request_identity", default=None)
+
+
+@contextmanager
+def web_request_scope(identity):
+    token = _WEB_REQUEST_IDENTITY.set(identity)
+    try:
+        yield
+    finally:
+        _WEB_REQUEST_IDENTITY.reset(token)
 
 
 def configure_web_ui(event_hook=None, permission_handler=None):
@@ -222,7 +233,11 @@ def _ui_event(event_type: str, **payload) -> None:
     if not WEB_MODE or hook is None:
         return
     try:
-        hook({"type": event_type, **payload})
+        event = {"type": event_type, **payload}
+        identity = _WEB_REQUEST_IDENTITY.get()
+        if identity is not None:
+            event["_request_identity"] = identity
+        hook(event)
     except Exception:
         pass  # UI observers must never break the agent's normal turn.
 
@@ -797,6 +812,9 @@ def _env_info(workspace_dir: Path | None = None) -> str:
                 "\"/home/user/Download/файл (10).zip\"")
         py_cmd = "python3"
     cpu = os.environ.get("PROCESSOR_IDENTIFIER") or platform.processor() or platform.machine()
+    skills = sorted({skill for tool in TOOL_REGISTRY.values() if _tool_available(tool.id) for skill in tool.skills}) if _tool_available("run_command") else []
+    skill_line = ("- Навыки встроенных инструментов (читай нужный SKILL.md командой type или cat): "
+                  + ", ".join(skills) + "\n") if skills else ""
     return (
         "\nИзвестные факты о машине (НЕ проверяй их командами, они уже известны):\n"
         f"- Операционная система: {platform.platform()}\n"
@@ -805,8 +823,7 @@ def _env_info(workspace_dir: Path | None = None) -> str:
         f"- Папка программы: {AGENT_DIR}\n"
         f"- Корень рабочих папок всех чатов: {AGENT_WORKSPACE_DIR}\n"
         f"- Рабочая папка этого чата: {workspace_dir}\n"
-        "- Навыки встроенных инструментов (читай нужный SKILL.md командой type или cat): "
-        "web_search/SKILL.md, run_command/SKILL.md, read_image/SKILL.md, run_tests/SKILL.md, subagent/SKILL.md\n"
+        f"{skill_line}"
         f"- Python УЖЕ установлен и работает (на нем запущен сам агент): {sys.executable}\n"
         f"  В терминале он вызывается командой: {py_cmd}\n"
         f"- {hint}\n"
@@ -937,6 +954,17 @@ def _restricted_system_prompt(workspace: Path, prompt_only: bool = False) -> str
             "Не раскрывай секреты. Обычный ответ оформляй Markdown без сырого HTML.\n")
 
 
+def _filter_legacy_vision_prompt(text: str) -> str:
+    if _tool_available("read_image"):
+        return text
+    text = "\n".join(line for line in text.split("\n") if not line.startswith('- read_image {'))
+    text = text.replace(" Просмотр изображений через read_image — отдельная функция.", "")
+    text = text.replace("read_image/SKILL.md, ", "")
+    text = text.replace("Если пользователь просит посмотреть локальную картинку по пути, вызывай read_image; не пытайся читать бинарные данные через run_command. При выключенном vision не обходи это base64/командами, сообщи, что изображение не передано.",
+                        "При недоступном vision не обходи это base64/командами; сообщи, что изображение не передано.")
+    return text
+
+
 def system_prompt_for_workspace(workspace_dir: Path | None = None) -> str:
     workspace = Path(workspace_dir or AGENT_WORKSPACE_DIR).expanduser().resolve()
     restricted = _SESSION_DISABLED.get() - {"blender"}
@@ -945,7 +973,7 @@ def system_prompt_for_workspace(workspace_dir: Path | None = None) -> str:
         env = "\nРежим: только текстовые промты Animagine XL 4.0 Opt; реальная генерация изображений выключена.\n"
     else:
         base = (_restricted_system_prompt(workspace) if restricted else
-                SYSTEM_PROMPT_BASE.replace("{WORKSPACE_DIR}", str(workspace)))
+                _filter_legacy_vision_prompt(SYSTEM_PROMPT_BASE.replace("{WORKSPACE_DIR}", str(workspace))))
         env = "" if restricted else _env_info(workspace)
         if _tool_available("blender"):
             env += """
@@ -956,6 +984,9 @@ def system_prompt_for_workspace(workspace_dir: Path | None = None) -> str:
 Для визуальной проверки вызови action=render, blend=путь и level=solid (быстро, без теней), eevee или cycles. Одним вызовом рендерятся выбранные views (front, back, left, right, top, bottom, front_left, front_right, back_left, back_right) и все камеры сцены; результат — один подписанный atlas.png. Ракурсы выбери сам по задаче. Если не указаны, используются front,back,left,right,top. Метки V01 и C001 сопоставляй с названиями ракурсов и камер в выводе инструмента. Передавай атлас через read_image при доступном vision. Blender работает в фоне, автоматическое выполнение скриптов из .blend выключено. Это рендер сцены Blender, не подключение отключённого генератора изображений.
 Пример: <tool>{"name":"blender","args":{"action":"render","blend":"scene.blend","level":"solid","views":"front,back,left,right,top"}}</tool>
 """
+    if not _tool_available("read_image"):
+        env = env.replace("Передавай атлас через read_image при доступном vision.",
+                          "Просмотр атласа моделью недоступен без настроенного vision.")
     return base + env + SYSTEM_PROMPT_TAIL
 
 
@@ -1499,6 +1530,30 @@ def session_tool_scope(session: dict | None):
         _SESSION_DISABLED.reset(token)
 
 
+def _component_disabled(component: str) -> bool:
+    if component in _SESSION_DISABLED.get():
+        return True
+    project_id = _SESSION_PROJECT.get()
+    return project_id is not None and component in project_policy.read_policy(project_data_root(), project_id)
+
+
+def _model_messages_for_policy(messages: list) -> list:
+    """Do not retransmit images already in history when vision is forbidden."""
+    if not _component_disabled("vision"):
+        return messages
+    clean = []
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list):
+            filtered = [({"type": "text", "text": "[изображение не передано: vision отключён политикой]"}
+                         if isinstance(part, dict) and part.get("type") == "image_url" else part)
+                        for part in content]
+            clean.append({**message, "content": filtered})
+        else:
+            clean.append(message)
+    return clean
+
+
 def _tool_unavailable_reason(name: str) -> str | None:
     """The shared execution/schema gate; restrictions never grant permissions."""
     tool = TOOL_REGISTRY.get(name)
@@ -1511,6 +1566,8 @@ def _tool_unavailable_reason(name: str) -> str | None:
         return "disabled_for_project"
     if PROMPT_MODE and name not in {"web_search", "web_fetch"}:
         return "disabled_in_mode"
+    if name == "read_image" and not is_vision_enabled():
+        return "vision_not_configured"
     if name == "blender":
         if not BLENDER_MODE:
             return "disabled_in_mode"
@@ -1696,8 +1753,8 @@ def _run_live(command: str, env: dict, workspace_dir: Path | str | None = None):
             _ui_event("command_line", text=line)
         stream.close()
 
-    threads = [threading.Thread(target=pump, args=(proc.stdout, out_lines), daemon=True),
-               threading.Thread(target=pump, args=(proc.stderr, err_lines), daemon=True)]
+    threads = [threading.Thread(target=contextvars.copy_context().run, args=(pump, stream, sink), daemon=True)
+               for stream, sink in ((proc.stdout, out_lines), (proc.stderr, err_lines))]
     for t in threads:
         t.start()
     started = time.perf_counter()
@@ -1760,7 +1817,7 @@ class _StreamProgress:
         self._thread = None
 
     def start(self):
-        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread = threading.Thread(target=contextvars.copy_context().run, args=(self._loop,), daemon=True)
         self._thread.start()
         return self
 
@@ -2170,7 +2227,7 @@ def _stream_chat(base_url: str, model: str, messages: list, timeout: int,
         return "", ""
     payload = {
         "model": model,
-        "messages": messages,
+        "messages": _model_messages_for_policy(messages),
         "temperature": MODEL_TEMP,      # низкая = модель стабильнее держит формат инструментов
         "top_p": 0.9,
         "max_tokens": MAX_ANSWER_TOKENS,
@@ -2522,7 +2579,7 @@ def _call_model_plain(base_url: str, model: str, messages: list, timeout: int = 
         return ""
     payload = {
         "model": model,
-        "messages": messages,
+        "messages": _model_messages_for_policy(messages),
         "temperature": MODEL_TEMP,
         "top_p": 0.9,
         "max_tokens": max_tokens or MAX_ANSWER_TOKENS,
@@ -2802,21 +2859,28 @@ SKILL_VERSION_MARK = "<!-- версия навыка: "
 
 
 def ensure_skill_files():
-    """Навык SKILL.md пишется, если его нет или его версия устарела (агент обновился).
-    Заметки пользователя MY_NOTES.md создаются пустыми один раз и никогда не перезаписываются."""
+    """Create missing built-ins without replacing any existing skill or note.
+
+    Existing files may contain user changes, including old/unversioned files;
+    never infer permission to overwrite them from a version marker. Parent and
+    leaf links are rejected by the shared workspace-safe writer.
+    """
+    try:
+        SKILLS_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
     for rel, text in SKILL_FILES.items():
-        path = SKILLS_DIR / rel
-        try:
-            current = path.read_text(encoding="utf-8") if path.exists() else ""
-            want = text.split(SKILL_VERSION_MARK, 1)[1].split(" ", 1)[0]
-            if current.count(SKILL_VERSION_MARK + want) == 0:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text, encoding="utf-8")
-            notes = path.parent / "MY_NOTES.md"
-            if not notes.exists():
-                notes.write_text("# Мои заметки (агент этот файл не трогает)\n\n", encoding="utf-8")
-        except OSError:
-            pass
+        for name, content in ((rel, text),
+                              (str(Path(rel).parent / "MY_NOTES.md"),
+                               "# Мои заметки (агент этот файл не трогает)\n\n")):
+            try:
+                with workspace_ops.WorkspaceParent(SKILLS_DIR, name, create_parents=True) as parent:
+                    if parent._stat_leaf() is not None:
+                        continue
+                    data = content.encode("utf-8")
+                    parent.atomic_write(lambda out: out.write(data), overwrite=False)
+            except (OSError, workspace_ops.WorkspaceError):
+                pass
 
 
 def call_model(base_url: str, model: str, messages: list, timeout: int = 600,
@@ -3712,10 +3776,39 @@ def search_web(q, n=8):
 
 
 # Защита от зацикливания: модель любит по кругу открывать одну и ту же
-# тяжёлую страницу и забивать ею контекст. Одна страница = одна загрузка
-# за сессию; одинаковый поиск не повторяется чаще раза в 10 минут.
+# тяжёлую страницу и забивать ею контекст. В ходе чата эти кэши изолированы
+# от других ходов и сессий; standalone-вызовы используют старые глобальные кэши.
 _FETCHED_URLS = {}     # нормализованный URL -> (заголовок, символов)
 _SEARCHED_QUERIES = {}  # нормализованный запрос -> (время, движок, кол-во)
+_TURN_RUNTIME = contextvars.ContextVar("turn_runtime", default=None)
+
+
+@contextmanager
+def turn_runtime_scope(session: dict | None):
+    # Persist only the uncertainty latch for the lifetime of this in-memory
+    # session; never serialize it or treat it as exactly-once after restart.
+    if isinstance(session, dict):
+        state = session.setdefault("_b1_runtime", {})
+        if not isinstance(state, dict):
+            state = session["_b1_runtime"] = {}
+    else:
+        state = {}
+    token = _TURN_RUNTIME.set({"session": state, "fetched": {}, "searched": {}})
+    try:
+        yield
+    finally:
+        _TURN_RUNTIME.reset(token)
+
+
+def _turn_cache(name: str, fallback: dict) -> dict:
+    state = _TURN_RUNTIME.get()
+    return state[name] if state is not None else fallback
+
+
+def _compact_runtime() -> dict:
+    state = _TURN_RUNTIME.get()
+    return state["session"] if state is not None else COMPACT_FAILS
+
 
 
 def _normalize_url(url: str) -> str:
@@ -3736,7 +3829,8 @@ def tool_web_search(query: str, read: str = "0") -> str:
         read_k = 0
     qkey = re.sub(r"\s+", " ", query.strip().lower())
     now = time.time()
-    hit = _SEARCHED_QUERIES.get(qkey)
+    searched = _turn_cache("searched", _SEARCHED_QUERIES)
+    hit = searched.get(qkey)
     if hit and now - hit[0] < 600 and read_k == 0:
         return (f"Такой поиск УЖЕ выполнялся недавно (движок: {hit[1]}, результатов: {hit[2]}). "
                 "Результаты уже есть в истории выше - используй их, не ищи то же самое повторно. "
@@ -3754,7 +3848,7 @@ def tool_web_search(query: str, read: str = "0") -> str:
         return ("Поиск не дал результатов. Причины по движкам: " + trace + ". " + hint +
                 "Честно скажи пользователю именно это. НЕ используй отфильтрованные нерелевантные результаты, НЕ утверждай, что доступ к ресурсам "
                 "ограничен или запрещён, и НЕ выдумывай ссылки и факты.")
-    _SEARCHED_QUERIES[qkey] = (now, eng, len(res))
+    searched[qkey] = (now, eng, len(res))
     lines = [f"Результаты поиска (движок: {eng}):"]
     for i, r in enumerate(res, 1):
         line = f"[{i}] {r['title']}\n    {r['url']}"
@@ -3770,8 +3864,9 @@ def tool_web_search(query: str, read: str = "0") -> str:
 def tool_web_fetch(url: str, links: str = "") -> str:
     want_links = str(links).strip().lower() in ("1", "true", "yes", "да")
     key = _normalize_url(url) + ("|links" if want_links else "")
-    if key in _FETCHED_URLS:
-        title, chars = _FETCHED_URLS[key]
+    fetched = _turn_cache("fetched", _FETCHED_URLS)
+    if key in fetched:
+        title, chars = fetched[key]
         return (f"Страница УЖЕ загружалась в этой сессии: {url} "
                 f"(заголовок: {title!r}, {chars} символов текста). "
                 "Повторная загрузка запрещена - текст уже есть в истории выше, используй его. "
@@ -3779,7 +3874,7 @@ def tool_web_fetch(url: str, links: str = "") -> str:
     text = read_url(url, limit=5500, links=want_links)
     if not text.startswith("ОШИБКА загрузки"):
         first = text.splitlines()[0].lstrip("# ").strip() if text else ""
-        _FETCHED_URLS[key] = (first[:80], len(text))
+        fetched[key] = (first[:80], len(text))
     return text
 
 
@@ -3806,8 +3901,7 @@ WORKSPACE_TEXT_MAX_BYTES = 8 * 1024 * 1024
 # вообще делает. Поэтому "разрешить чтение один раз" = разрешить cat/head/grep/
 # ls/find целиком на все файлы, а не по одному запросу на файл.
 
-PERMISSIONS_FILE = Path(os.environ.get("AI_PERMISSIONS", "").strip()
-                        or Path(__file__).resolve().with_name("permissions.json"))
+PERMISSIONS_FILE = RUNTIME_PATHS.permissions_file()
 
 # Эти запреты действуют всегда, даже в режиме --yolo, и их нельзя "переразрешить".
 DEFAULT_DENY = [
@@ -5367,7 +5461,11 @@ def tool_run_agent(task: str, workspace_dir: Path | str | None = None) -> str:
         system = (_restricted_system_prompt(Path(workspace_dir or AGENT_WORKSPACE_DIR).expanduser().resolve())
                   + "\nТы субагент; вложенных субагентов не запускай.")
     else:
-        system = SUBAGENT_PROMPT + "\n" + _env_info(workspace_dir)
+        available = [name for name in TOOL_REGISTRY if name != "run_agent" and _tool_available(name)]
+        static_line = next(line for line in SUBAGENT_PROMPT.splitlines() if line.startswith("Инструменты вызываются"))
+        dynamic_line = ("Инструменты вызываются так же: ровно одна строка <tool>{\"name\": \"...\", \"args\": {...}}</tool>. "
+                        "Доступны: " + (", ".join(available) or "нет") + ".")
+        system = SUBAGENT_PROMPT.replace(static_line, dynamic_line) + "\n" + _env_info(workspace_dir)
     msgs = [{"role": "system", "content": system},
             {"role": "user", "content": task}]
     print(_paint(f"  ↳ субагент: {task[:80]}", "35"), flush=True)
@@ -5404,7 +5502,7 @@ def tool_blender(args: dict, workspace_dir: Path | str | None = None) -> str:
     workspace.mkdir(parents=True, exist_ok=True)
     try:
         try:
-            blender_path = (AGENT_DIR / "blender_path.txt").read_text(encoding="utf-8").strip()
+            blender_path = (RuntimePaths.plan(AGENT_DIR).legacy_file("blender_path.txt")).read_text(encoding="utf-8").strip()
         except OSError:
             blender_path = ""
         executable = Path(blender_path)
@@ -5539,7 +5637,8 @@ def run_tool(call: dict, yolo: bool, workspace_dir: Path | str | None = None) ->
     try:
         capability = TOOL_REGISTRY.get(name)
         if capability is None:
-            result = f"Неизвестный инструмент '{name}'. Доступны: web_search, web_fetch, run_command, write_file, download_file, run_tests, read_image."
+            available = [item for item in TOOL_REGISTRY if _tool_available(item)]
+            result = f"Неизвестный инструмент '{name}'. Доступны: " + (", ".join(available) if available else "нет") + "."
         else:
             # Only names from our static registry can select a dispatcher; no plugin paths.
             dispatcher = globals().get(capability.dispatcher)
@@ -6081,7 +6180,7 @@ def is_vision_enabled() -> bool:
         pass
     if not model_name:
         try:
-            model_name = (AGENT_DIR / "last_model.txt").read_text(encoding="utf-8", errors="replace").strip()
+            model_name = (RuntimePaths.plan(AGENT_DIR).legacy_file("last_model.txt")).read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
             return False
     normalized = model_name.replace("\\", "/").rsplit("/", 1)[-1]
@@ -6800,14 +6899,19 @@ def _summarize_with_model(base_url, model, messages, end: int, instructions: str
                               max_tokens=1200, quiet=True) or "").strip()
 
 
-def _auto_compact(messages, base_url, model, instructions: str = "", force: bool = False) -> str:
+def _auto_compact(messages, base_url, model, instructions: str = "", force: bool = False, *, manual: bool = False) -> str:
     """Сжимает историю конспектом модели. Возвращает строку статуса или пустую строку."""
     limit = CONTEXT_HINT
     before = _ctx_used(messages)
-    if force:
-        COMPACT_FAILS["n"] = 0  # ручной /compact всегда пробует модель заново
+    runtime = _compact_runtime()
+    runtime.setdefault("n", 0)
+    if manual:
+        runtime.pop("compact_blocked", None)
+        runtime["n"] = 0
     if not force and before < limit * COMPACT_TRIGGER:
         return ""
+    if runtime.get("compact_blocked"):
+        raise ModelError("Предыдущее сжатие завершилось неопределённо; автоматический повтор отключён. Проверь историю и стоимость; для явной попытки используй /compact.")
     # граница хвоста: самое раннее настоящее сообщение пользователя, которое
     # укладывается в бюджет дословного хвоста (пары вызов-результат не режем)
     keep_budget = int(limit * COMPACT_TAIL_SHARE)
@@ -6827,7 +6931,7 @@ def _auto_compact(messages, base_url, model, instructions: str = "", force: bool
         return ""  # нечего сжимать
     if tail_start == 2 and str(messages[1].get("content", "")).startswith("[КОНСПЕКТ"):
         return ""  # в истории только прежний конспект: пересказывать его заново незачем
-    if COMPACT_FAILS["n"] >= COMPACT_MAX_FAILS:
+    if runtime["n"] >= COMPACT_MAX_FAILS:
         if _carry_over(messages):
             return "[конспект модели не удаётся трижды подряд - свернул историю механически]"
         return ""
@@ -6836,10 +6940,12 @@ def _auto_compact(messages, base_url, model, instructions: str = "", force: bool
         if len(summary) < 40:
             raise ValueError("конспект слишком короткий")
     except Exception as e:  # noqa: BLE001
-        COMPACT_FAILS["n"] += 1
-        return (f"[конспект не получился: {e}. Попытка {COMPACT_FAILS['n']} из "
-                f"{COMPACT_MAX_FAILS}]")
-    COMPACT_FAILS["n"] = 0
+        # Even loopback may proxy a paid API. Do not repeat an uncertain request
+        # automatically, including on the next turn of this in-memory session.
+        runtime["compact_blocked"] = True
+        runtime["n"] += 1
+        raise ModelError("Сжатие не завершено; автоматический повтор отключён. Стоимость может быть неизвестна; проверь историю и состояние провайдера.") from e
+    runtime["n"] = 0
     new = []
     if messages and messages[0].get("role") == "system":
         new.append(messages[0])
@@ -6856,7 +6962,7 @@ IDLE_COMPACT_SEC = int(os.environ.get("AI_IDLE_COMPACT", "600"))  # 0 = выкл
 IDLE = {"thread": None, "stop": False, "status": ""}
 
 
-def _idle_compact_start(messages, base_url, model):
+def _idle_compact_start(messages, base_url, model, session_context=None):
     """Пока пользователь молчит, сжимаем историю на том же сервере (как фоновое сжатие)."""
     if IDLE_COMPACT_SEC <= 0:
         return
@@ -6873,7 +6979,8 @@ def _idle_compact_start(messages, base_url, model):
             return
         _set_agent_activity("busy")
         try:
-            IDLE["status"] = _auto_compact(messages, base_url, model, force=True)
+            with turn_runtime_scope(session_context):
+                IDLE["status"] = _auto_compact(messages, base_url, model, force=True)
         except Exception as e:  # noqa: BLE001
             IDLE["status"] = f"[в простое сжать не вышло: {e}]"
         finally:
@@ -6996,6 +7103,12 @@ def _is_local_task(text):
 
 
 def _local_nudge(bad_tool, image_task: bool = False):
+    if image_task and not _tool_available("read_image"):
+        return ("Запрос касается локального изображения, но просмотр изображения сейчас недоступен. "
+                "Не обходи ограничения, не выдумывай содержание и честно сообщи об этом пользователю.")
+    if not image_task and not _tool_available("run_command"):
+        return ("Запрос касается локальных файлов, но выполнение команд сейчас недоступно. "
+                "Не обходи ограничения и не утверждай, что файлы проверены.")
     if image_task:
         return ("Ты вызвал " + str(bad_tool) + ", но запрос касается локального изображения. "
                 "Вызови read_image с точным путём и вопросом из запроса пользователя, чтобы передать "
@@ -7235,21 +7348,30 @@ def _revision_instruction(review: dict) -> str:
     )
 
 
+_CHAT_TURN_LOCK = threading.Lock()
+
+
 def chat_turn(base_url, model, messages, yolo, workspace_dir: Path | str | None = None,
               session_context: dict | None = None):
-    """Scope capability restrictions to this request without changing globals."""
-    with session_tool_scope(session_context):
-        # Existing system message is restored after the turn; user history is not
-        # rewritten just to apply a session-specific tool restriction.
-        original = messages[0] if messages and messages[0].get("role") == "system" else None
-        if original is not None and session_context is not None:
-            messages[0] = {"role": "system", "content": system_prompt_for_workspace(
-                Path(workspace_dir) if workspace_dir else None)}
-        try:
-            return _chat_turn_impl(base_url, model, messages, yolo, workspace_dir=workspace_dir)
-        finally:
-            if original is not None and messages and messages[0].get("role") == "system":
-                messages[0] = original
+    """Reject simultaneous use of the legacy process-wide state; scope restrictions."""
+    if not _CHAT_TURN_LOCK.acquire(blocking=False):
+        raise RuntimeError("Ядро уже выполняет другой ход; параллельные ходы не поддерживаются.")
+    try:
+        with session_tool_scope(session_context), turn_runtime_scope(session_context):
+            # Existing system message is restored after the turn; user history is not
+            # rewritten just to apply a session-specific tool restriction.
+            original = messages[0] if messages and messages[0].get("role") == "system" else None
+            if original is not None and session_context is not None:
+                messages[0] = {"role": "system", "content": system_prompt_for_workspace(
+                    Path(workspace_dir) if workspace_dir else None)}
+            try:
+                return _chat_turn_impl(base_url, model, messages, yolo, workspace_dir=workspace_dir)
+            finally:
+                if original is not None and messages and messages[0].get("role") == "system":
+                    messages[0] = original
+
+    finally:
+        _CHAT_TURN_LOCK.release()
 
 
 def _chat_turn_impl(base_url, model, messages, yolo, workspace_dir: Path | str | None = None):
@@ -7286,7 +7408,12 @@ def _chat_turn_impl(base_url, model, messages, yolo, workspace_dir: Path | str |
             print(_paint(f"[сжал историю: -{saved} ток, чтобы ход не длился вечность]", "90"),
                   flush=True)
         CTX_CAL["real"] = LAST_STATS.get("prompt_tokens", 0)  # калибровка по ответу сервера
-        status = _auto_compact(messages, base_url, model)
+        try:
+            status = _auto_compact(messages, base_url, model)
+        except ModelError as exc:
+            _ui_event("model_error", error=str(exc))
+            print(_paint(f"[ОШИБКА] {exc}", "31"), flush=True)
+            return
         if status:
             turn_compacts += 1
             print(_paint(status, "33"), flush=True)
@@ -7394,8 +7521,7 @@ def _chat_turn_impl(base_url, model, messages, yolo, workspace_dir: Path | str |
                     f"Твой вызов инструмента не принят. Ошибка: {e}. "
                     "Предыдущий вызов удалён из контекста, чтобы не продолжать его из середины. "
                     "Начни новый вызов целиком и закрой все теги; для текстового формата обязательно "
-                    "поставь </tool> после полного JSON. Пример: "
-                    "<tool>{\"name\": \"web_search\", \"args\": {\"query\": \"текст\"}}</tool>"
+                    "поставь </tool> после полного JSON и используй только доступные инструменты."
                 ),
             })
             continue
@@ -7985,8 +8111,12 @@ def main():
         if user_text.startswith(("/compact", "/сжать")):
             instructions = user_text.split(maxsplit=1)[1] if " " in user_text else ""
             CTX_CAL["real"] = LAST_STATS.get("prompt_tokens", 0)
-            status = _auto_compact(messages, args.base_url, args.model, instructions=instructions, force=True)
-            print(status or "[сжимать нечего: истории мало]")
+            try:
+                with turn_runtime_scope(sess):
+                    status = _auto_compact(messages, args.base_url, args.model, instructions=instructions, force=True, manual=True)
+                print(status or "[сжимать нечего: истории мало]")
+            except ModelError as exc:
+                print(_paint(f"[ОШИБКА] {exc}", "31"), flush=True)
             continue
         if user_text == "/undo" or user_text.startswith("/undo "):
             arg = user_text[len("/undo"):].strip().lower()
@@ -8000,6 +8130,10 @@ def main():
             print(f"Рабочая папка нового чата: {workspace_dir}")
             continue
         if user_text.startswith("/image "):
+            with session_tool_scope(sess):
+                if _component_disabled("vision"):
+                    print("[ОШИБКА] Vision отключён политикой чата или проекта; изображение не отправлено.")
+                    continue
             rest = user_text[len("/image "):].strip()
             parts = rest.split(maxsplit=1)
             try:
@@ -8031,7 +8165,7 @@ def main():
                 save_session(sess)
             _set_agent_activity("idle")
             if not _restart_requested():
-                _idle_compact_start(messages, args.base_url, args.model)
+                _idle_compact_start(messages, args.base_url, args.model, session_context=sess)
 
 
 if __name__ == "__main__":

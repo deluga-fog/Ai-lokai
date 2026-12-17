@@ -50,6 +50,38 @@ class PathsTests(unittest.TestCase):
             self.assertEqual(paths, [str(data / 'chats'), str(data / 'agent_workspace'), str(data / 'models'), str(data / 'skills'), str(data / 'models'), str(data / 'server_logs')])
             self.assertFalse(data.exists())
 
+    def test_legacy_ipc_and_permissions_remain_shared_and_not_migrated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / 'separate data'
+            env = dict(os.environ, AI_DATA_DIR=str(data), PYTHONDONTWRITEBYTECODE='1', AI_WORK_MODE='chat')
+            env.pop('AI_PERMISSIONS', None)
+            code = """import json,agent,pick_model,one_click,web_app
+print(json.dumps({
+ 'pid':[str(agent.AGENT_PID_FILE),str(pick_model.AGENT_PID_FILE),str(one_click.AGENT_PID)],
+ 'review':[str(agent.REVIEWER_CONFIG_FILE),str(pick_model.REVIEWER_CONFIG_FILE),str(one_click.REVIEWER_CONFIG)],
+ 'primary':[str(agent.PRIMARY_SERVER_STATE_FILE),str(pick_model.PRIMARY_STATE_FILE),str(agent.RUNTIME_PATHS.legacy_file('primary_server.conf'))],
+ 'vision':[str(agent.VISION_MODE_FILE),str(pick_model.VISION_FILE)],
+ 'permission':str(agent.PERMISSIONS_FILE), 'program':str(agent.AGENT_DIR),
+ 'snapshot':str(agent.SNAP_DIR)
+}))"""
+            result = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, check=True)
+            values = json.loads(result.stdout)
+            for name in ('pid', 'review', 'primary', 'vision'):
+                self.assertEqual(len(set(values[name])), 1, (name, values[name]))
+            self.assertEqual(Path(values['permission']), Path(values['program']) / 'permissions.json')
+            self.assertEqual(Path(values['snapshot']), data / 'snapshots')
+            self.assertFalse(data.exists())
+            env['AI_PERMISSIONS'] = str(data / 'explicit-rules.json')
+            result = subprocess.run([sys.executable, '-c', 'import agent; print(agent.PERMISSIONS_FILE)'],
+                                    env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout.strip(), str(data / 'explicit-rules.json'))
+            self.assertFalse(data.exists())
+
+    def test_legacy_file_rejects_unexpected_path(self):
+        paths = RuntimePaths.plan(Path('/tmp'), environ={})
+        with self.assertRaises(ValueError):
+            paths.legacy_file('../escape')
+
     def test_preview_reports_file_conflict_without_modification(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

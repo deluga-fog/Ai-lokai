@@ -18,13 +18,15 @@ if _PROJECT_DIR not in sys.path:
     sys.path.insert(0, _PROJECT_DIR)
 
 from launcher_common import process_alive, read_pid, legacy_agent_running, http_ready
+from runtime_paths import RuntimePaths
 
 ROOT = Path(__file__).resolve().parent
-PICKER_REQUEST = ROOT / "picker_setup.request"
-PICKER_STATUS = ROOT / "picker_setup.status"
-REVIEWER_CONFIG = ROOT / "agent_reviewer.conf"
-AGENT_PID = ROOT / "agent.pid"
-PRIMARY_PID = ROOT / "primary_server.pid"
+RUNTIME_PATHS = RuntimePaths.plan(ROOT)
+PICKER_REQUEST = RUNTIME_PATHS.legacy_file("picker_setup.request")
+PICKER_STATUS = RUNTIME_PATHS.legacy_file("picker_setup.status")
+REVIEWER_CONFIG = RUNTIME_PATHS.legacy_file("agent_reviewer.conf")
+AGENT_PID = RUNTIME_PATHS.legacy_file("agent.pid")
+PRIMARY_PID = RUNTIME_PATHS.legacy_file("primary_server.pid")
 
 
 

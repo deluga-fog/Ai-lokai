@@ -376,7 +376,10 @@ class LocalImageToolTests(unittest.TestCase):
         request = "Describe what is shown in /tmp/sample.png"
         self.assertTrue(agent._is_local_image_request(request))
         self.assertTrue(agent._is_local_task(request))
-        self.assertIn("read_image", agent._local_nudge("web_search", image_task=True))
+        with mock.patch.object(agent, 'is_vision_enabled', return_value=True):
+            self.assertIn("read_image", agent._local_nudge("web_search", image_task=True))
+        with mock.patch.object(agent, 'is_vision_enabled', return_value=False):
+            self.assertNotIn("read_image", agent._local_nudge("web_search", image_task=True))
 
 
 if __name__ == "__main__":

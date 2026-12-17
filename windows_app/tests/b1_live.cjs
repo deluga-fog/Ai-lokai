@@ -1,6 +1,15 @@
 /* Run through run_live_e2e.py; all data and provider responses are synthetic. */
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright-core");
+const http = require("node:http");
+function releaseCancelledProvider() {
+  return new Promise((resolve, reject) => {
+    const req = http.request(process.env.B1_FAKE_CANCEL_URL, {method:"POST", headers:{"X-Test-Control":process.env.B1_FAKE_CONTROL_TOKEN}}, res => {
+      res.resume(); res.on("end", () => res.statusCode === 200 ? resolve() : reject(new Error(`cancel release failed: ${res.statusCode}`)));
+    });
+    req.on("error", reject); req.setTimeout(5000, () => req.destroy(new Error("cancel release timeout"))); req.end();
+  });
+}
 const bin = process.env.CHROMIUM_PATH ? null : require("@sparticuz/chromium");
 (async () => {
   const browser = await chromium.launch({
@@ -69,6 +78,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require("@sparticuz/chromium");
   await page
     .getByText("Завершение: cancelled", { exact: false })
     .waitFor({ timeout: 10000 });
+  await releaseCancelledProvider();
   await page.locator("#new").click();
   await page.getByText("Локальный режим", { exact: false }).waitFor({ timeout: 10000 });
   await page.locator("#prompt").fill("provider_error");

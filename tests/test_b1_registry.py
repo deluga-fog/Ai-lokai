@@ -104,6 +104,41 @@ class RegistryTests(unittest.TestCase):
             self.assertIn('отключён', str(seen[1]))
             handler.assert_not_called()
 
+    def test_unavailable_vision_filtered_in_prompt_schema_skills_and_dispatch(self):
+        with mock.patch.object(agent, 'PROMPT_MODE', False), \
+             mock.patch.object(agent, 'BLENDER_MODE', True), \
+             mock.patch.object(agent, '_blender_component_present', return_value=True), \
+             mock.patch.object(agent, 'is_vision_enabled', return_value=False), \
+             mock.patch.object(agent, 'tool_read_image') as handler:
+            self.assertNotIn('read_image', [x['function']['name'] for x in agent._tools_schema_for_mode()])
+            self.assertEqual(agent._tool_unavailable_reason('read_image'), 'vision_not_configured')
+            prompt = agent.system_prompt_for_workspace(Path('/tmp'))
+            self.assertNotIn('read_image', prompt)
+            self.assertIn('Режим Blender: инструмент blender', prompt)
+            self.assertIn('отключён', agent.run_tool({'name':'read_image','args':{'path':'x'}}, False))
+            handler.assert_not_called()
+
+    def test_available_vision_appears_in_prompt_schema_and_skills(self):
+        with mock.patch.object(agent, 'PROMPT_MODE', False), \
+             mock.patch.object(agent, 'is_vision_enabled', return_value=True):
+            self.assertIn('read_image', [x['function']['name'] for x in agent._tools_schema_for_mode()])
+            self.assertIn('read_image/SKILL.md', agent.system_prompt_for_workspace(Path('/tmp')))
+
+    def test_subagent_does_not_advertise_unavailable_vision(self):
+        seen = []
+        def model(_base, _model, messages, **kwargs):
+            seen.append(messages[0]['content'])
+            return 'готово'
+        with tempfile.TemporaryDirectory() as path, \
+             mock.patch.object(agent, 'PROMPT_MODE', False), \
+             mock.patch.object(agent, 'is_vision_enabled', return_value=False), \
+             mock.patch.object(agent, '_INTERRUPTED', {'flag':False}), \
+             mock.patch.object(agent, 'RUNTIME', {'base_url':'', 'model':'fake', 'yolo':False}), \
+             mock.patch.object(agent, 'call_model', side_effect=model):
+            self.assertEqual(agent.tool_run_agent('тест', path), 'готово')
+        self.assertNotIn('read_image', seen[0])
+        self.assertIn('run_command', seen[0])
+
     def test_prompt_mode_is_restricted_in_both_schema_and_dispatch(self):
         with mock.patch.object(agent, 'PROMPT_MODE', True), \
              mock.patch.object(agent, 'tool_run_command') as handler:

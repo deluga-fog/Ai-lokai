@@ -312,6 +312,9 @@ class AgentWorkspacePermissionTests(unittest.TestCase):
         manager.permission_condition = threading.Condition()
         manager.pending_permissions = {}
         manager.shutdown_requested = False
+        manager.lock = threading.RLock()
+        manager.busy = True
+        manager.active_request = ('test-session', 'test-request')
         events = []
         manager._publish = lambda kind, **data: events.append({"type": kind, **data})
         analysis = {
@@ -322,7 +325,8 @@ class AgentWorkspacePermissionTests(unittest.TestCase):
             "external_write_targets": [str(self.external)],
         }
         with mock.patch.object(web_app.agent_core, "WEB_CANCEL_EVENT", threading.Event()), \
-             mock.patch.object(web_app.agent_core, "PERMISSION_TIMEOUT_SECONDS", 0):
+             mock.patch.object(web_app.agent_core, "PERMISSION_TIMEOUT_SECONDS", 0), \
+             agent.web_request_scope(manager.active_request):
             result = manager.ask_permission("touch outside.txt", analysis, "outside")
         self.assertEqual(result, "timeout")
         self.assertEqual(events[-1]["type"], "permission_closed")
@@ -334,6 +338,9 @@ class AgentWorkspacePermissionTests(unittest.TestCase):
         manager.permission_condition = threading.Condition()
         manager.pending_permissions = {}
         manager.shutdown_requested = False
+        manager.lock = threading.RLock()
+        manager.busy = True
+        manager.active_request = ('test-session', 'test-request')
         published = {}
         manager._publish = lambda kind, **data: published.update(type=kind, **data)
         result = {}
@@ -347,7 +354,8 @@ class AgentWorkspacePermissionTests(unittest.TestCase):
         }
 
         def request():
-            result["choice"] = manager.ask_permission("touch ../outside.txt", analysis, "outside")
+            with agent.web_request_scope(manager.active_request):
+                result["choice"] = manager.ask_permission("touch ../outside.txt", analysis, "outside")
 
         with mock.patch.object(web_app.agent_core, "WEB_CANCEL_EVENT", threading.Event()):
             worker = threading.Thread(target=request)

@@ -218,6 +218,123 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(observed, {'enabled':True, 'disabled':False,
                                         'enabled_after':True, 'disabled_after':True})
 
+    def test_legacy_translation_works_and_stale_send_skips_readiness(self):
+        import io
+        response = io.BytesIO(json.dumps({'choices':[{'message':{'content':'привет'}}]}).encode())
+        response.__enter__ = lambda: response
+        response.__exit__ = lambda *_args: None
+        self.manager.base_url = 'http://127.0.0.1:5001/v1'
+        with mock.patch.object(web_app.urllib.request, 'build_opener') as opener:
+            opener.return_value.open.return_value = response
+            self.assertEqual(self.manager.translate('hello')['translation'], 'привет')
+        self.assertFalse(self.manager.translation_busy)
+        with mock.patch.object(self.manager, 'model_readiness') as readiness:
+            self.assertFalse(self.adapter.send('wrong-session', 'text')['ok'])
+            readiness.assert_not_called()
+
+    def test_vision_restriction_blocks_attached_image_before_provider_contact(self):
+        import base64
+        session = self.adapter.state()['state']['session_id']
+        self.assertTrue(self.adapter.set_session_disabled_components(session, ['vision'])['ok'])
+        before = list(self.manager.session['messages'])
+        png = base64.b64encode(b'\x89PNG\r\n\x1a\nsynthetic').decode('ascii')
+        with mock.patch.object(self.manager, 'model_readiness') as readiness:
+            with self.assertRaisesRegex(ValueError, 'Vision отключён'):
+                self.manager.send('test', image={'type':'image/png','data':png}, expected_session_id=session)
+            readiness.assert_not_called()
+        self.assertEqual(before, self.manager.session['messages'])
+        self.assertFalse(self.manager.busy)
+
+    def test_compaction_latch_survives_switching_between_chats_in_process(self):
+        first = self.adapter.state()['state']['session_id']
+        self.manager.session['messages'].append({'role':'user','content':'synthetic'})
+        self.assertTrue(agent.save_session(self.manager.session))
+        with agent.turn_runtime_scope(self.manager.session):
+            agent._compact_runtime()['compact_blocked'] = True
+        second = self.adapter.create_session()['state']['session_id']
+        self.assertNotEqual(first, second)
+        with agent.turn_runtime_scope(self.manager.session):
+            self.assertFalse(agent._compact_runtime().get('compact_blocked'))
+        self.assertTrue(self.adapter.select_session(first)['ok'])
+        with agent.turn_runtime_scope(self.manager.session):
+            self.assertTrue(agent._compact_runtime().get('compact_blocked'))
+        self.assertNotIn('_b1_runtime', agent.load_session(first))
+
+    def test_core_rejects_parallel_turn_and_releases_guard_after_exception(self):
+        entered, release = threading.Event(), threading.Event()
+        def first(*_args, **_kwargs):
+            entered.set()
+            release.wait(5)
+            raise ValueError('synthetic')
+        errors = []
+        def worker():
+            try:
+                agent.chat_turn('fake', 'fake', [], False)
+            except ValueError:
+                errors.append('first failed')
+        with mock.patch.object(agent, '_chat_turn_impl', side_effect=first):
+            thread = threading.Thread(target=worker)
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                with self.assertRaises(RuntimeError):
+                    agent.chat_turn('fake', 'fake', [], False)
+            finally:
+                release.set()
+                thread.join(5)
+        self.assertEqual(errors, ['first failed'])
+        with mock.patch.object(agent, '_chat_turn_impl', return_value='ok'):
+            self.assertEqual(agent.chat_turn('fake', 'fake', [], False), 'ok')
+
+    def test_late_helper_event_cannot_enter_new_request(self):
+        import contextvars
+        session = self.adapter.state()['state']['session_id']
+        release_old = threading.Event()
+        old_sent = threading.Event()
+        second_entered = threading.Event()
+        second_release = threading.Event()
+        threads = []
+        old_permission = []
+        def first_model(*_args, **_kwargs):
+            ctx = contextvars.copy_context()
+            def late():
+                release_old.wait(5)
+                agent._ui_event('assistant_delta', text='OLD_REQUEST_SECRET')
+                old_permission.append(self.manager.ask_permission('stale', {'klass':'exec','parts':[]}, 'stale'))
+                old_sent.set()
+            thread = threading.Thread(target=ctx.run, args=(late,))
+            threads.append(thread)
+            thread.start()
+            return 'first'
+        def second_model(*_args, **_kwargs):
+            second_entered.set()
+            second_release.wait(5)
+            return 'second'
+        try:
+            with mock.patch.object(agent, 'call_model', side_effect=first_model):
+                first = self.adapter.send(session, 'first')
+                self.assertTrue(first['ok'])
+                self.wait_turn()
+            with mock.patch.object(agent, 'call_model', side_effect=second_model):
+                second = self.adapter.send(session, 'second')
+                self.assertTrue(second['ok'])
+                self.assertTrue(second_entered.wait(3))
+                agent._ui_event('assistant_delta', text='UNSCOPED_SECRET')
+                release_old.set()
+                self.assertTrue(old_sent.wait(3))
+                self.assertEqual(old_permission, ['cancelled'])
+                self.assertEqual(self.manager.ask_permission('unscoped', {'klass':'exec','parts':[]}, 'unscoped'), 'cancelled')
+                self.assertFalse(self.manager.pending_permissions)
+                self.assertNotIn('SECRET', str(self.manager.b1_snapshot()))
+                self.assertNotIn('SECRET', str(self.adapter.events(session, second['request_id'])))
+                second_release.set()
+                self.wait_turn()
+        finally:
+            release_old.set()
+            second_release.set()
+            for thread in threads:
+                thread.join(5)
+
     def test_stale_stop_does_not_cancel_new_request_and_busy_blocks_switch(self):
         session = self.adapter.state()['state']['session_id']
         with mock.patch.object(agent, 'call_model', return_value='первый ответ'):

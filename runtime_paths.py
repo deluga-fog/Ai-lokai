@@ -54,6 +54,28 @@ class RuntimePaths:
                    skills=data_dir / 'skills', temp=data_dir / 'tmp', snapshots=data_dir / 'snapshots',
                    modules=program / 'modules')
 
+    def legacy_file(self, name: str) -> Path:
+        """Existing inter-process/config files remain beside the program.
+
+        Do not silently relocate permissions or IPC when AI_DATA_DIR changes:
+        old deny rules and cooperating legacy launchers must not be bypassed.
+        """
+        allowed = {
+            'agent_work_mode.txt', 'vision_mode.txt', 'primary_server.conf',
+            'agent.pid', 'agent_activity.txt', 'agent_restart.request', 'agent_restart.ack',
+            'agent_reviewer.conf', 'permissions.json', 'voice_models.conf', 'last_model.txt',
+            'last_reviewer_model.txt', 'blender_path.txt', 'primary_server.pid',
+            'reviewer_server.pid', 'picker_setup.request', 'picker_setup.status',
+        }
+        if name not in allowed:
+            raise ValueError('unknown legacy runtime file')
+        return self.program / name
+
+    def permissions_file(self, environ: Mapping[str, str] | None = None) -> Path:
+        env = os.environ if environ is None else environ
+        override = str(env.get('AI_PERMISSIONS', '')).strip()
+        return Path(override) if override else self.legacy_file('permissions.json')
+
     def preview(self):
         """Report existing destinations and basic conflicts; do not inspect contents."""
         result = []

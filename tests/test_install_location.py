@@ -32,6 +32,44 @@ class InstallLocationTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_installer_checks_required_runtime_and_keeps_blender_optional(self):
+        import ast
+        text = (ROOT / '0_INSTALL_ALL.bat').read_text(encoding='utf-8')
+        mandatory = {'agent.py', 'web_app.py', 'one_click.py', 'pick_model.py',
+                     'runtime_paths.py', 'project_policy.py', 'arena_security.py',
+                     'workspace_ops.py', 'workspace_metrics.py', 'launcher_common.py',
+                     'web_ui.html', r'web\static\app.js', r'web\static\app.css'}
+        for name in mandatory:
+            with self.subTest(file=name):
+                self.assertIn(f'if not exist {name} goto AGENTFAIL', text)
+        desktop = [
+            'backend/__init__.py', 'backend/adapter.py', 'frontend/index.html', 'frontend/app.js',
+            'frontend/components/layout.js', 'frontend/components/ui.js', 'frontend/components/wizard.js',
+            'frontend/components/work-panel.js', 'frontend/pages/chat.js', 'frontend/pages/sections.js',
+            'frontend/services/demo-data.js', 'frontend/services/modules-demo.js',
+            'frontend/services/desktop-live.js', 'frontend/state/store.js',
+            'frontend/styles/base.css', 'frontend/styles/desktop.css',
+            'frontend/styles/main-live.css', 'frontend/vendor/markdown.js',
+        ]
+        for file in desktop:
+            name = ('windows_app/' + file).replace('/', chr(92))
+            self.assertIn(f'if not exist {name} goto AGENTFAIL', text)
+            self.assertTrue((ROOT / 'windows_app' / file).is_file())
+        for name in ('blender_tools.py', 'blender_render.py', 'blender_inspect.py'):
+            self.assertNotIn(f'if not exist {name} goto AGENTFAIL', text)
+        # Detect newly introduced project-local top-level imports without freezing
+        # the standard-library list; Blender is imported lazily, not at module top.
+        for entry in ('agent.py', 'web_app.py', 'one_click.py', 'pick_model.py',
+                      'runtime_paths.py', 'project_policy.py', 'workspace_ops.py',
+                      'workspace_metrics.py', 'arena_security.py', 'launcher_common.py'):
+            tree = ast.parse((ROOT / entry).read_text(encoding='utf-8'))
+            for node in tree.body:
+                modules = ([a.name.split('.')[0] for a in node.names] if isinstance(node, ast.Import)
+                           else [node.module.split('.')[0]] if isinstance(node, ast.ImportFrom) and node.module else [])
+                for module in modules:
+                    if (ROOT / (module + '.py')).is_file():
+                        self.assertIn(module + '.py', mandatory, f'{entry} imports {module}')
+
     def test_installer_crlf_and_unpack_preserves_user_files(self):
         data = (ROOT / '0_INSTALL_ALL.bat').read_bytes()
         self.assertNotIn(b'\r\r\n', data)
