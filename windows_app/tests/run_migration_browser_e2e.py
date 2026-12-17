@@ -1,0 +1,89 @@
+"""Isolated Desktop integration test: fake provider, disposable data, no real models.
+
+Requires playwright-core and CHROMIUM_PATH. Fake GGUF/mmproj files activate the
+existing vision gate only; no model is loaded. All state is in a TemporaryDirectory.
+"""
+import base64
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+
+from run_b21_settings_e2e import Provider, Server
+
+ROOT = Path(__file__).resolve().parents[2]
+PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/mV0AAAAASUVORK5CYII=')
+
+
+def main():
+    provider = Server(('127.0.0.1', 5001), Provider)
+    provider.inputs = []
+    threading.Thread(target=provider.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory(prefix='desktop-migration-e2e-') as tmp:
+            root = Path(tmp) / 'app'
+            root.mkdir()
+            for name in ('b2_launch.py', 'agent.py', 'web_app.py', 'web_ui.html', 'workspace_ops.py',
+                         'workspace_metrics.py', 'arena_security.py', 'project_policy.py', 'runtime_paths.py'):
+                shutil.copy2(ROOT / name, root / name)
+            shutil.copytree(ROOT / 'windows_app/frontend', root / 'windows_app/frontend')
+            shutil.copytree(ROOT / 'windows_app/backend', root / 'windows_app/backend', ignore=shutil.ignore_patterns('__pycache__'))
+            shutil.copytree(ROOT / 'web', root / 'web')
+            models = root / 'B2_DATA/models'
+            models.mkdir(parents=True)
+            (models / 'demo-Q4.gguf').write_bytes(b'fixture-not-a-model')
+            (models / 'mmproj-demo-F16.gguf').write_bytes(b'fixture-not-a-projector')
+            (root / 'primary_server.conf').write_text('model=demo-Q4.gguf\n', encoding='utf-8')
+            env = dict(os.environ, BROWSER='true', B21_PROFILE=str(Path(tmp) / 'browser'))
+            for phase in ('first', 'second'):
+                proc = subprocess.Popen([sys.executable, '-I', '-u', str(root / 'b2_launch.py')], cwd=root,
+                                        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                lines = []
+                ready = threading.Event()
+                def read():
+                    for line in proc.stdout:
+                        lines.append(line)
+                        if 'Локальный браузерный чат запущен' in line:
+                            ready.set()
+                threading.Thread(target=read, daemon=True).start()
+                try:
+                    if not ready.wait(15):
+                        raise RuntimeError('launcher failed: ' + ''.join(lines))
+                    subprocess.run(['node', str(ROOT / 'windows_app/tests/migration_browser.cjs')],
+                                   env=dict(env, B21_PHASE=phase), check=True, timeout=120)
+                finally:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5)
+            vision_payloads = []
+            policy_payloads = []
+            for payload in provider.inputs:
+                user = next((m.get('content') for m in reversed(payload.get('messages', [])) if m.get('role') == 'user'), None)
+                if isinstance(user, list) and any('vision browser request' in p.get('text', '') for p in user if isinstance(p, dict)):
+                    vision_payloads.append((payload, user))
+                if isinstance(user, str) and 'project policy check' in user:
+                    policy_payloads.append(payload)
+            assert len(vision_payloads) == 1, 'vision request missing or repeated'
+            image_urls = [p['image_url']['url'] for p in vision_payloads[0][1] if p.get('type') == 'image_url']
+            assert len(image_urls) == 1 and image_urls[0].startswith('data:image/png;base64,')
+            assert base64.b64decode(image_urls[0].split(',', 1)[1]) == PNG
+            assert any('browser-image.png' in p.get('text', '') for p in vision_payloads[0][1])
+            assert len(policy_payloads) == 1, 'policy request missing or repeated'
+            names = {t.get('function', {}).get('name') for t in policy_payloads[0].get('tools', [])}
+            assert not names.intersection({'run_command', 'write_file', 'web_search', 'web_fetch'}), names
+            assert len(list((root / 'B2_DATA/workspaces').rglob('browser-image.png'))) == 1
+            print('Migration browser tests: vision bytes, policy payload, persistence and workspace retention OK')
+    finally:
+        provider.shutdown()
+        provider.server_close()
+
+
+if __name__ == '__main__':
+    main()

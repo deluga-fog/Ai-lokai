@@ -1,5 +1,6 @@
 """Sequential adapter tests. The real agent loop runs with synthetic model replies."""
 import os
+import base64
 import json
 import tempfile
 import threading
@@ -75,6 +76,33 @@ class AdapterTests(unittest.TestCase):
         self.assertFalse(self.adapter.delete_session('../outside')['ok'])
         self.assertTrue(self.adapter.select_session(other)['ok'])
         self.assertEqual(agent.load_session(other)['title'], 'Второй')
+
+    def test_desktop_vision_attachment_and_project_gate_in_model_call(self):
+        sid = self.adapter.state()['state']['session_id']
+        png = b'\x89PNG\r\n\x1a\nsynthetic-image'
+        uploaded = self.manager.upload_files([{'name':'image.png', 'data':png}], expected_session_id=sid)
+        record = uploaded['files'][0]
+        captured = []
+        def fake(_base, _model, messages, **_kwargs):
+            captured.append((list(agent._tools_schema_for_mode()), messages[-1]['content']))
+            return 'synthetic answer'
+        with mock.patch.object(agent, 'project_data_root', return_value=Path(self.tmp.name)), \
+             mock.patch.object(agent, 'call_model', side_effect=fake), \
+             mock.patch.object(agent, 'is_vision_enabled', return_value=True):
+            project = self.adapter.create_project(['web', 'coding'])['project_id']
+            self.assertTrue(self.adapter.assign_project(sid, project)['ok'])
+            image = {'name':record['actual_name'], 'full_path':record['full_path'],
+                     'type':'image/png', 'data':base64.b64encode(png).decode('ascii')}
+            result = self.adapter.send(sid, 'vision request', images=[image],
+                                       attachments=[{'name':record['actual_name'], 'full_path':record['full_path']}])
+            self.assertTrue(result['ok'], result)
+            self.wait_turn()
+        schemas, content = captured[0]
+        names = {item['function']['name'] for item in schemas}
+        self.assertNotIn('web_search', names)
+        self.assertNotIn('run_command', names)
+        self.assertIn('image.png', content[0]['text'])
+        self.assertEqual(base64.b64decode(content[1]['image_url']['url'].split(',',1)[1]), png)
 
     def test_second_manager_cannot_replace_core_owner(self):
         original = agent.WEB_EVENT_HOOK

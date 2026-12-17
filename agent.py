@@ -1586,11 +1586,11 @@ def _tool_unavailable_reason(name: str) -> str | None:
     tool = TOOL_REGISTRY.get(name)
     if tool is None:
         return "unknown_tool"
-    if tool.component in _SESSION_DISABLED.get():
-        return "disabled_for_session"
     project_id = _SESSION_PROJECT.get()
     if project_id is not None and tool.component in project_policy.read_policy(project_data_root(), project_id):
         return "disabled_for_project"
+    if tool.component in _SESSION_DISABLED.get():
+        return "disabled_for_session"
     if PROMPT_MODE and name not in {"web_search", "web_fetch"}:
         return "disabled_in_mode"
     if name == "read_image" and not is_vision_enabled():

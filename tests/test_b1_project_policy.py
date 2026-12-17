@@ -22,6 +22,7 @@ class ProjectPolicyTests(unittest.TestCase):
         for session in ({'project_id':pid}, {'project_id':pid, 'disabled_components':['coding']}):
             with agent.session_tool_scope(session):
                 self.assertNotIn('web_search', [s['function']['name'] for s in agent._tools_schema_for_mode()])
+                self.assertEqual(agent._tool_unavailable_reason('web_search'), 'disabled_for_project')
                 self.assertNotIn('web_search', agent.system_prompt_for_workspace(self.root))
                 if session.get('disabled_components'):
                     self.assertFalse(agent._tool_available('run_command'))
