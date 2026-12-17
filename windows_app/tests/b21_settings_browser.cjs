@@ -7,11 +7,12 @@ const { chromium } = require('playwright-core');
   await page.goto('http://127.0.0.1:18765/desktop/', {waitUntil:'domcontentloaded'});
   await page.locator('#b1-provider').getByText('synthetic-b2-model', {exact:false}).waitFor();
   await page.locator('[data-page=settings]').click();
-  await page.locator('#live-generation').waitFor();
+  await page.locator('#live-generation').waitFor({state:'attached'});
   if (process.env.B21_PHASE === 'first') {
    await page.locator('[data-setting=scale]').fill('115');
    await page.locator('[data-setting=textSize]').fill('19');
    await page.locator('[data-setting=enterSends]').uncheck();
+   await page.locator('[data-settings-tab=telemetry]').click();
    await page.locator('[data-setting=footerVisible]').uncheck();
    await page.locator('[data-setting=resourceInterval]').selectOption('5');
    await page.locator('[data-metric=gpu]').uncheck();
