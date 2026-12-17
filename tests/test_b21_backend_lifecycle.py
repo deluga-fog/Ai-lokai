@@ -14,7 +14,7 @@ class BackendLifecycleTest(unittest.TestCase):
     def test_active_generation_is_cancelled_and_backend_stops(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name in ('desktop_exe.py','desktop_telemetry.py','b2_launch.py','agent.py','web_app.py','web_ui.html',
+            for name in ('desktop_exe.py','desktop_data.py','desktop_telemetry.py','b2_launch.py','agent.py','web_app.py','web_ui.html',
                          'workspace_ops.py','workspace_metrics.py','arena_security.py','project_policy.py','runtime_paths.py'):
                 shutil.copy2(ROOT / name, root / name)
             shutil.copytree(ROOT / 'windows_app/frontend',root/'windows_app/frontend')

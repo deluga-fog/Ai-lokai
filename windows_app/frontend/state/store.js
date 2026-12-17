@@ -3,7 +3,7 @@ import {
   initialProjectModules,
 } from "../services/modules-demo.js";
 
-const KEY = "ai-lokai-desktop-demo-v02";
+const KEY = document.querySelector('meta[name="b1-csrf"]') ? "ai-lokai-desktop-live-v1" : "ai-lokai-desktop-demo-v02";
 
 export const defaults = {
   sidebarOpen: true,
@@ -15,6 +15,9 @@ export const defaults = {
   reducedMotion: false,
   wrapCode: false,
   enterSends: true,
+  footerVisible: true,
+  resourceInterval: 1,
+  resourceMetrics: {cpu:true, ram:true, gpu:true, vram:true, shared:true, temp:true, compute:true, power:true, app:true, speed:true},
   mode: "simple",
   drafts: {},
 };
@@ -30,6 +33,8 @@ function load() {
           .map((k) => [k, raw[k]]),
       ),
       drafts: raw.drafts && typeof raw.drafts === "object" ? raw.drafts : {},
+      resourceMetrics: {...defaults.resourceMetrics, ...(raw.resourceMetrics && typeof raw.resourceMetrics === "object" ? raw.resourceMetrics : {})},
+      resourceInterval: [1,2,5,10].includes(Number(raw.resourceInterval)) ? Number(raw.resourceInterval) : 1,
     };
   } catch {
     return { ...defaults, drafts: {} };

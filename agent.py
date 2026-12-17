@@ -65,6 +65,7 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 
+DESKTOP_VERSION = "B2.1"
 AGENT_VERSION = "0.38"  # two SmartCache slots and closed tool-call handling
 from datetime import datetime
 from html.parser import HTMLParser
@@ -162,12 +163,17 @@ def ensure_agent_workspace() -> Path:
     return AGENT_WORKSPACE_DIR
 
 
-def ensure_chat_workspace(chat_id: str) -> Path:
+def ensure_chat_workspace(chat_id: str, workspace_root: Path | None = None) -> Path:
     """Create a chat-specific workspace under the shared workspace root."""
     chat_id = str(chat_id or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", chat_id):
         raise ValueError("Недопустимый идентификатор чата для рабочей папки.")
-    root = ensure_agent_workspace().resolve()
+    if workspace_root is None:
+        root = ensure_agent_workspace().resolve()
+    else:
+        root = Path(workspace_root).expanduser().resolve(strict=True)
+        if not root.is_dir():
+            raise ValueError("Выбранный корень рабочих папок недоступен.")
     workspace = root / chat_id
     workspace.mkdir(parents=True, exist_ok=True)
     resolved = workspace.resolve()
@@ -1370,6 +1376,27 @@ def _split_reasoning(message: dict):
 # Ответ читается потоком (stream: true): внизу чата видны пришедшие фрагменты,
 # а токены и скорость — только если сервер отдал точное число токенов и поток был постепенным.
 STREAM = os.environ.get("AI_NO_STREAM", "") not in ("1", "true", "yes")
+# Set only by the local Desktop manager, never inherited from untrusted input.
+DESKTOP_GENERATION_OPTIONS = None
+
+
+def _apply_desktop_generation(payload, *, explicit_limit=False):
+    if not WEB_MODE or DESKTOP_GENERATION_OPTIONS is None:
+        return
+    options = DESKTOP_GENERATION_OPTIONS
+    for key in ("temperature", "top_p", "top_k", "repetition_penalty"):
+        value = options.get(key)
+        if value is None:
+            payload.pop(key, None)
+        else:
+            payload[key] = value
+    if not explicit_limit:
+        limit = options.get("max_tokens")
+        if limit is None:
+            payload.pop("max_tokens", None)
+        else:
+            payload["max_tokens"] = limit
+
 
 # Родные вызовы инструментов: llama.cpp/KoboldCpp с шаблоном Qwen3 умеют сами
 # возвращать tool_calls, если передать "tools". Это точнее, чем уговаривать
@@ -2268,6 +2295,7 @@ def _stream_chat(base_url: str, model: str, messages: list, timeout: int,
         payload.pop("cache_prompt", None)
         if payload["max_tokens"] <= 0:
             payload.pop("max_tokens")
+    _apply_desktop_generation(payload)
     if with_tools and NATIVE_TOOLS and NATIVE_TOOLS_OK:
         payload["tools"] = _tools_schema_for_mode()
         payload["tool_choice"] = "auto"
@@ -2639,6 +2667,7 @@ def _call_model_plain(base_url: str, model: str, messages: list, timeout: int = 
         payload.pop("cache_prompt", None)
         if payload["max_tokens"] <= 0:
             payload.pop("max_tokens")
+    _apply_desktop_generation(payload, explicit_limit=max_tokens is not None)
     if with_tools and NATIVE_TOOLS and NATIVE_TOOLS_OK:
         payload["tools"] = _tools_schema_for_mode()
         payload["tool_choice"] = "auto"
@@ -6391,8 +6420,18 @@ def _fmt_date(iso: str) -> str:
         return (iso or "")[:16].replace("T", " ")
 
 
+class SessionWorkspaceUnavailable(OSError):
+    """A saved custom chat workspace cannot be accessed; never replace it silently."""
+
+
 def _prepare_session_workspace(sess: dict) -> Path:
-    workspace = ensure_chat_workspace(str(sess.get("id", "")))
+    configured_root = sess.get("workspace_root")
+    try:
+        workspace = ensure_chat_workspace(str(sess.get("id", "")), Path(configured_root) if configured_root else None)
+    except (OSError, ValueError) as exc:
+        if configured_root:
+            raise SessionWorkspaceUnavailable(f"Папка чата недоступна: {configured_root}") from exc
+        raise
     sess["cwd"] = str(workspace)
     messages = sess.setdefault("messages", [])
     with session_tool_scope(sess):
@@ -6404,11 +6443,12 @@ def _prepare_session_workspace(sess: dict) -> Path:
     return workspace
 
 
-def _new_session() -> dict:
+def _new_session(workspace_root: Path | None = None) -> dict:
     now = _now_iso()
     session_id = datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex
-    workspace = ensure_chat_workspace(session_id)
+    workspace = ensure_chat_workspace(session_id, workspace_root)
     return {
+        **({"workspace_root": str(workspace_root)} if workspace_root is not None else {}),
         "id": session_id,
         "created": now,
         "updated": now,
@@ -6458,6 +6498,8 @@ def save_session(sess: dict) -> bool:
             "ui_details": (sess.get("ui_details", [])[-300:] if isinstance(sess.get("ui_details", []), list) else []),
             "uploaded_files": (sess.get("uploaded_files", []) if isinstance(sess.get("uploaded_files", []), list) else []),
         }
+        if "workspace_root" in sess:
+            data["workspace_root"] = sess["workspace_root"]
         if "disabled_components" in sess:
             data["disabled_components"] = sorted(_disabled_component_field(sess, "disabled_components"))
         if "project_disabled_components" in sess:
@@ -6473,12 +6515,12 @@ def save_session(sess: dict) -> bool:
         return False
 
 
-def _start_new_chat(current: dict) -> dict:
+def _start_new_chat(current: dict, workspace_root: Path | None = None) -> dict:
     """Сохраняет текущую беседу и создаёт новую с чистой историей сообщений."""
     save_session(current)
     COMPACT_FAILS["n"] = 0
     CTX_NOW.update({"n": 0, "real": 0})
-    return _new_session()
+    return _new_session(workspace_root)
 
 
 _SYNTHETIC_PREFIXES = ("Результат инструмента ", "Твой вызов инструмента сломан.", LOCAL_IMAGE_CONTEXT_PREFIX)

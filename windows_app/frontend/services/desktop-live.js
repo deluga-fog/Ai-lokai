@@ -1,4 +1,5 @@
 import { renderMessageText } from '../components/ui.js';
+import { state } from '../state/store.js';
 /* Approved Desktop shell -> local B1 adapter. Recovery is read-only; send is never retried. */
 const csrf = document.querySelector('meta[name="b1-csrf"]')?.content;
 export const desktopLive = Boolean(csrf);
@@ -6,7 +7,7 @@ const byId = (id) => document.getElementById(id);
 const uncertaintyKey = 'b1-main-uncertain-send';
 let snapshot = null, online = false, actionBusy = false, timer = null, polling = false;
 let lastError = '', permissionInFlight = false, mutation = 0;
-let readinessTimer = null, resourceTimer = null;
+let readinessTimer = null, resourceTimer = null, resourceEpoch = 0, resourcesStarted = false;
 let providerInfo = null, resourceInfo = null, contextSize = null;
 const generationHistory = [];
 export function liveTelemetry() {
@@ -14,6 +15,44 @@ export function liveTelemetry() {
   if (active && Number.isFinite(active.elapsed_seconds) && !Number.isFinite(active._observed)) active._observed = performance.now();
   const elapsed = active && Number.isFinite(active._observed) ? active.elapsed_seconds + (performance.now()-active._observed)/1000 : null;
   return {provider:providerInfo, resources:resourceInfo, snapshot, elapsed, contextSize, generationHistory};
+}
+export async function saveGenerationOptions(options) {
+  const result = await api('set_generation_options', {options});
+  if (snapshot?.state) {
+    snapshot.state.generation_options = result.generation_options;
+    snapshot.state.generation_limit = result.generation_options.max_tokens;
+  }
+  notifyTelemetry();
+}
+export async function saveLocalConnection(base_url, model) {
+  const result = await api('set_connection', {base_url, model});
+  if (snapshot?.state) snapshot.state.connection = result.connection;
+  await checkProvider(); notifyTelemetry();
+}
+export async function refreshLocalProvider() { await checkProvider(); return providerInfo; }
+export async function saveWorkspaceRoot(root) {
+  const result = await api('set_workspace_root', {root});
+  if (snapshot?.state) snapshot.state.default_workspace_root = result.root;
+  notifyTelemetry();
+}
+export async function saveSessionComponents(disabled) {
+  const result = await api('set_session_components', {session_id:snapshot?.state?.session_id, disabled});
+  snapshot.state.disabled_components = result.disabled_components;
+  await refreshSnapshot();
+}
+async function refreshSnapshot() { snapshot = await api('snapshot'); notifyTelemetry(); }
+export function resetResourceTimer() {
+  resourceEpoch++;
+  if (resourceTimer) clearTimeout(resourceTimer);
+  resourceTimer = null;
+  if (resourcesStarted) scheduleResources(resourceEpoch);
+}
+function scheduleResources(epoch) {
+  resourceTimer = setTimeout(async () => {
+    resourceTimer = null;
+    await checkResources();
+    if (epoch === resourceEpoch) scheduleResources(epoch);
+  }, (Number(state.settings.resourceInterval) || 1) * 1000);
 }
 export async function setGenerationLimit(value) {
   const result = await api('set_generation_limit', {max_tokens:value});
@@ -332,7 +371,7 @@ export function mountLiveChat() {
   render();
   checkProvider();
   if (!readinessTimer) readinessTimer = setInterval(checkProvider, 10000);
-  if (!resourceTimer) { checkResources(); resourceTimer = setInterval(checkResources, 1000); }
+  if (!resourcesStarted) { resourcesStarted = true; checkResources(); scheduleResources(resourceEpoch); }
   if (!polling && !timer) poll();
 }
 async function operation(action, fields = {}) {

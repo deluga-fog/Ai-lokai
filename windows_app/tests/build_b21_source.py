@@ -3,7 +3,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
-FILES = ('B21_BUILD_RU.md', 'B2_1_STATUS_RU.md', 'desktop_exe.py', 'desktop_telemetry.py',
+FILES = ('B21_BUILD_RU.md', 'B2_1_STATUS_RU.md', 'desktop_exe.py', 'desktop_data.py', 'desktop_telemetry.py',
          'windows_gpu_counters.py', 'b2_launch.py', 'agent.py', 'web_app.py', 'web_ui.html',
          'workspace_ops.py', 'workspace_metrics.py', 'arena_security.py', 'project_policy.py',
          'runtime_paths.py', 'LICENSE')

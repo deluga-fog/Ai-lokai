@@ -11,6 +11,7 @@ import time
 import urllib.request
 
 from b2_launch import b2_environment
+from desktop_data import desktop_data_directory
 
 
 def _message(text):
@@ -113,8 +114,10 @@ def main():
         if root == old or old in root.parents:
             raise RuntimeError('Запустите B2.1 из отдельного каталога, не из D:\\AI.')
         env = b2_environment(root, dict(os.environ))
-        env.update({'AI_RESOURCE_MONITOR':'1', 'AI_WEB_NO_BROWSER':'1', 'AI_DESKTOP_WINDOWED':'1'})
-        (root / 'B2_DATA').mkdir(exist_ok=True)
+        data = desktop_data_directory(root, dict(os.environ))
+        env.update({'AI_RESOURCE_MONITOR':'1', 'AI_WEB_NO_BROWSER':'1', 'AI_DESKTOP_WINDOWED':'1',
+                    'AI_DATA_DIR': str(data), 'AI_CHAT_DIR': str(data / 'chats'),
+                    'AGENT_WORKSPACE_DIR': str(data / 'workspaces'), 'AI_PERMISSIONS': str(data / 'permissions.json')})
         os.environ.clear(); os.environ.update(env)
         os.chdir(root)
         # PyInstaller windowed builds have no standard streams; the agent uses
@@ -127,7 +130,7 @@ def main():
         backend = DesktopBackend(web_app)
         url = backend.start()
         webview.settings['OPEN_EXTERNAL_LINKS_IN_BROWSER'] = False
-        geometry = root / 'B2_DATA' / 'window.json'
+        geometry = data / 'window.json'
         window = webview.create_window('Ai-lokai', url, min_size=(800, 600), **_geometry(geometry))
         def save_window():
             try:
@@ -135,7 +138,7 @@ def main():
             except (OSError, TypeError, ValueError):
                 pass
         window.events.closing += save_window
-        webview.start(gui='edgechromium', private_mode=True)
+        webview.start(gui='edgechromium', private_mode=False, storage_path=str(data / 'webview'))
         return 0
     except Exception as exc:
         _message(f'Не удалось запустить Desktop: {exc}\nПроверьте WebView2, доступ к папке и порт 18765.')

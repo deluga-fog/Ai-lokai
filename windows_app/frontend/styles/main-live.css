@@ -22,3 +22,5 @@
 
 .is-live .help-button { display: none; }
 .is-live .footer { font-size: 12px; }
+.is-live .footer[hidden] { display: none; }
+.is-live .settings-card pre { white-space: pre-wrap; overflow-wrap: anywhere; }

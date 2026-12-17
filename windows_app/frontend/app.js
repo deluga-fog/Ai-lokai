@@ -1,4 +1,4 @@
-import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, setGenerationLimit } from "./services/desktop-live.js";
+import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, resetResourceTimer, saveWorkspaceRoot } from "./services/desktop-live.js";
 import {
   state,
   defaults,
@@ -29,8 +29,10 @@ import {
   renderMessageText,
 } from "./components/ui.js";
 
-loadDemoModules();
-state.messages = structuredClone(demoMessages);
+if (!desktopLive) {
+  loadDemoModules();
+  state.messages = structuredClone(demoMessages);
+}
 applySettings();
 const app = document.getElementById("app");
 
@@ -38,22 +40,36 @@ function renderShell() {
   app.innerHTML = shell();
   if (desktopLive) {
     app.querySelector('.desktop-shell').classList.add('is-live');
-    app.querySelector('.brand-version').textContent = 'B1 · локально';
-    app.querySelector('.preview-badge').textContent = 'B1 · ЛОКАЛЬНЫЙ ЧАТ';
+    const version = document.querySelector('meta[name="app-version"]')?.content || 'Desktop';
+    app.querySelector('.brand-version').textContent = `${version} · локально`;
+    app.querySelector('.preview-badge').textContent = `${version} · ЛОКАЛЬНЫЙ ЧАТ`;
+    document.title = `Ai-lokai Desktop · ${version}`;
     app.querySelector('.side-status strong').textContent = 'Локальное ядро';
-    app.querySelector('.side-status small').textContent = 'Другие разделы — демо';
-    app.querySelector('.footer-right').textContent = 'Чат подключён · остальные разделы — демо';
+    app.querySelector('.side-status small').textContent = 'Другие разделы — в разработке';
+    app.querySelector('.footer-right').textContent = 'Локальное подключение';
     app.querySelector('.footer > span').textContent = 'Состояние модели проверяется при отправке';
   }
   renderContent();
   renderPanel();
   setupResizers();
 }
+function liveSettings() {
+  const {snapshot, provider} = liveTelemetry();
+  const c = snapshot?.state?.connection || {}, g = snapshot?.state?.generation_options || {};
+  const number = (key, title, min, max, step) => `<label>${title}<input name="${key}" type="number" min="${min}" max="${max}" step="${step}" value="${escapeHtml(String(g[key] ?? ''))}" placeholder="Параметр сервера"></label>`;
+  const models = [...new Set([c.model, ...(provider?.models || [])].filter(Boolean))];
+  return `<section class="section-screen"><h1>Настройки</h1><div class="settings-grid">
+  <section class="settings-card"><h2>Интерфейс</h2><p>Язык: русский. Другие языки и темы — в разработке.</p><label>Масштаб <output id="scale-value">${state.settings.scale}%</output><input type="range" data-setting="scale" min="80" max="150" step="5" value="${state.settings.scale}"></label><label>Размер текста <output id="textSize-value">${state.settings.textSize} px</output><input type="range" data-setting="textSize" min="11" max="24" value="${state.settings.textSize}"></label><label><input type="checkbox" data-setting="enterSends" ${state.settings.enterSends ? 'checked' : ''}> Enter отправляет, Shift+Enter — новая строка</label><p>Если выключено: Ctrl+Enter отправляет.</p></section>
+  <section class="settings-card"><h2>Подключение</h2><p>Провайдер: локальный KoboldCpp. Проверяется сохранённый адрес.</p><form id="live-connection"><label>Адрес API <input name="base_url" required value="${escapeHtml(c.base_url || '')}"></label><label>Идентификатор модели для запроса <select name="model" required>${models.map(x=>`<option value="${escapeHtml(x)}" ${x === c.model ? 'selected' : ''}>${escapeHtml(x)}</option>`).join('')}</select></label><button type="submit">Сохранить</button> <button type="button" id="live-refresh">Проверить и обновить модели</button></form><p id="live-provider-status">${provider?.ready ? `Сервер отвечает. Первое сообщённое имя: ${escapeHtml(provider.model_id || 'не сообщено')}. KoboldCpp использует загруженную на сервере модель.` : 'Сервер недоступен или проверяется'}</p></section>
+  <section class="settings-card"><h2>Генерация</h2><p>Пустое поле — параметр сервера. Поддержка значений зависит от KoboldCpp.</p><form id="live-generation">${number('max_tokens','Максимум токенов',1,131072,1)}${number('temperature','Temperature',0,2,0.01)}${number('top_p','Top-p',0.001,1,0.001)}${number('top_k','Top-k',0,1000,1)}${number('repetition_penalty','Repeat penalty',0.5,2,0.01)}<label><input name="stream" type="checkbox" ${g.stream !== false ? 'checked' : ''}> Потоковая генерация</label><button type="submit">Сохранить</button></form></section>
+  <section class="settings-card"><h2>Телеметрия</h2><label><input type="checkbox" data-setting="footerVisible" ${state.settings.footerVisible ? 'checked' : ''}> Показывать нижнюю строку</label><label>Обновление экрана <select data-setting="resourceInterval">${[1,2,5,10].map(v=>`<option value="${v}" ${Number(state.settings.resourceInterval) === v ? 'selected' : ''}>${v} с</option>`).join('')}</select></label><p>Сбор выполняется раз в секунду, настройка меняет частоту отображения.</p>${Object.entries({cpu:'CPU',ram:'RAM',gpu:'GPU',vram:'VRAM',shared:'Shared GPU',temp:'Температура',compute:'Compute',power:'Мощность GPU',app:'Процесс Ai-lokai',speed:'Скорость генерации'}).map(([k,label])=>`<label><input type="checkbox" data-metric="${k}" ${state.settings.resourceMetrics[k] ? 'checked' : ''}> ${label}</label>`).join('')}</section>
+  <section class="settings-card"><h2>Рабочая папка и инструменты</h2><p>Текущая папка: ${escapeHtml(snapshot?.state?.workspace_dir || 'неизвестна')}</p><p>Для новых чатов создаётся отдельная подпапка с ID. Существующие чаты и файлы не перемещаются. В указанной папке агент может автоматически выполнять некоторые операции; это не песочница ОС.</p><form id="live-workspace"><label>Корень рабочих папок для новых чатов <input name="root" value="${escapeHtml(snapshot?.state?.default_workspace_root || '')}" placeholder="Абсолютный путь к существующей папке"></label><button type="submit">Сохранить папку</button><button type="button" id="live-workspace-default">Использовать папку данных</button></form><p>Для текущего чата можно ограничить компоненты; включение не отменяет общих правил и подтверждений.</p><form id="live-components">${Object.entries({coding:'Код и файловые инструменты',web:'Интернет',vision:'Изображения',blender:'Blender'}).map(([key,label])=>`<label><input name="${key}" type="checkbox" ${!(snapshot?.state?.disabled_components || []).includes(key) ? 'checked' : ''}> ${label}</label>`).join('')}<button type="submit">Сохранить для чата</button></form><p>Дополнительно отключено политикой: ${escapeHtml((snapshot?.state?.effective_disabled_components || []).join(', ') || 'нет')}</p><pre>${escapeHtml(snapshot?.state?.permission_summary || '')}</pre><p>Постоянные пользовательские правила (deny → ask → allow):</p>${['deny','ask','allow'].map(k=>`<p>${k}: ${escapeHtml((snapshot?.state?.permission_policy?.[k] || []).join(', ') || 'нет')}</p>`).join('')}<p>Редактор постоянных правил разрешений — в разработке; системные запреты и запросы подтверждения продолжают действовать.</p></section></div></section>`;
+}
 function renderContent() {
   document.getElementById("page-title").textContent = titleFor(state.page);
   document.getElementById("content").innerHTML =
     state.page === "chat" ? (desktopLive ? liveChatPage() : chatPage()) :
-      (desktopLive ? '<section class="section-screen"><h1>Недоступно</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>' : sectionPage(state.page));
+      (desktopLive ? (state.page === "settings" ? liveSettings() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
   if (desktopLive && state.page === "chat") mountLiveChat();
   app
     .querySelectorAll("[data-page]")
@@ -75,8 +91,10 @@ window.addEventListener('b2-telemetry', () => {
   const mem = (a,b) => typeof a === 'number' && typeof b === 'number' ? `${(a/1073741824).toFixed(1)}/${(b/1073741824).toFixed(1)} ГБ` : '—';
   const footer = app.querySelector('.footer');
   if (footer) {
-    footer.children[0].textContent = provider?.ready ? (provider.model_id || 'Модель подключена') : 'Модель недоступна';
-    footer.children[1].textContent = `CPU ${pct(last.cpu_percent)} | RAM ${mem(last.ram_used,last.ram_total)} | GPU ${pct(last.gpu_percent)} | VRAM ${mem(last.vram_used,last.vram_total)} | Shared ${typeof last.shared_gpu_bytes === 'number' ? (last.shared_gpu_bytes/1073741824).toFixed(1)+' ГБ' : '—'} | ${pct(last.gpu_temp_c).replace('%','°C')}`;
+    footer.hidden = !state.settings.footerVisible;
+    footer.children[0].textContent = provider?.ready ? (provider.model_id || 'Модель подключена; имя не сообщено') : 'Модель недоступна';
+    const m = state.settings.resourceMetrics;
+    footer.children[1].textContent = [m.cpu && `CPU ${pct(last.cpu_percent)}`, m.ram && `RAM ${mem(last.ram_used,last.ram_total)}`, m.gpu && `GPU ${pct(last.gpu_percent)}`, m.vram && `VRAM ${mem(last.vram_used,last.vram_total)}`, m.shared && `Shared ${typeof last.shared_gpu_bytes === 'number' ? (last.shared_gpu_bytes/1073741824).toFixed(1)+' ГБ' : '—'}`, m.temp && pct(last.gpu_temp_c).replace('%','°C')].filter(Boolean).join(' | ');
     footer.children[1].setAttribute('role','button'); footer.children[1].setAttribute('tabindex','0');
     footer.children[1].setAttribute('aria-label','Открыть ресурсы');
   }
@@ -251,7 +269,9 @@ function updateSetting(field) {
       : field.type === "range"
         ? Number(field.value)
         : field.value;
+  if (key === "resourceInterval") { state.settings[key] = Number(field.value); resetResourceTimer(); }
   applySettings();
+  if (key === "footerVisible") { const footer = app.querySelector('.footer'); if (footer) footer.hidden = !field.checked; }
   if (!saveSettings()) notice("Браузер не разрешил сохранить настройки");
   if (key === "mode") renderPanel();
   const output = document.getElementById(`${key}-value`);
@@ -424,6 +444,10 @@ document.addEventListener("submit", (event) => {
 document.addEventListener("input", (event) => {
   const el = event.target;
   if (el.dataset.setting) updateSetting(el);
+  if (el.dataset.metric && Object.hasOwn(state.settings.resourceMetrics, el.dataset.metric)) {
+    state.settings.resourceMetrics[el.dataset.metric] = el.checked; saveSettings();
+    window.dispatchEvent(new Event('b2-telemetry'));
+  }
   if (el.id === "prompt") {
     state.settings.drafts[state.chatId] = el.value;
     saveSettings();
@@ -522,10 +546,15 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") closeModal();
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "n") {
     event.preventDefault();
-    finishStream("Остановлено · демо");
-    state.messages = [];
-    state.chatId = "new-demo";
-    navigate("chat");
+    if (desktopLive) {
+      navigate("chat");
+      void newLiveChat();
+    } else {
+      finishStream("Остановлено · демо");
+      state.messages = [];
+      state.chatId = "new-demo";
+      navigate("chat");
+    }
   }
   if (
     event.target.id === "prompt" &&
@@ -544,7 +573,8 @@ document.addEventListener("dragover", (event) => {
 document.addEventListener("drop", (event) => {
   if (event.target.closest(".composer-wrap")) {
     event.preventDefault();
-    addAttachments(event.dataTransfer.files);
+    if (desktopLive) notice("Перетаскивание файлов в Desktop пока в разработке.");
+    else addAttachments(event.dataTransfer.files);
   }
 });
 document.addEventListener("paste", (event) => {
@@ -572,4 +602,39 @@ document.addEventListener('keydown', event => {
   if (desktopLive && event.target.matches('.footer > span:nth-child(2)') && ['Enter',' '].includes(event.key)) {
     event.preventDefault(); event.target.click();
   }
+});
+
+document.addEventListener('keydown', event => {
+  if (!desktopLive || event.target.id !== 'b1-prompt' || event.key !== 'Enter' || event.isComposing) return;
+  if ((state.settings.enterSends && !event.shiftKey && !event.ctrlKey) || (!state.settings.enterSends && event.ctrlKey)) {
+    event.preventDefault(); document.getElementById('b1-composer')?.requestSubmit();
+  }
+});
+document.addEventListener('click', async event => {
+  if (event.target.id !== 'live-refresh') return;
+  const button = event.target; button.disabled = true;
+  try { await refreshLocalProvider(); if (state.page === 'settings') renderContent(); } finally { button.disabled = false; }
+});
+document.addEventListener('submit', async event => {
+  if (!desktopLive || !['live-generation','live-connection','live-components','live-workspace'].includes(event.target.id)) return;
+  event.preventDefault(); const form = event.target, submit = form.querySelector('[type=submit]'); submit.disabled = true;
+  try {
+    if (form.id === 'live-connection') await saveLocalConnection(form.elements.base_url.value, form.elements.model.value);
+    else if (form.id === 'live-workspace') await saveWorkspaceRoot(form.elements.root.value);
+    else if (form.id === 'live-components') await saveSessionComponents(['coding','web','vision','blender'].filter(k => !form.elements[k].checked));
+    else {
+      const options = {};
+      for (const key of ['max_tokens','temperature','top_p','top_k','repetition_penalty']) options[key] = form.elements[key].value === '' ? null : Number(form.elements[key].value);
+      options.stream = form.elements.stream.checked; await saveGenerationOptions(options);
+    }
+    notice('Настройки сохранены'); if (state.page === 'settings') renderContent();
+  } catch (error) { notice(`Не сохранено: ${error.message}`); }
+  finally { submit.disabled = false; }
+});
+
+document.addEventListener('click', async event => {
+  if (event.target.id !== 'live-workspace-default') return;
+  event.target.disabled = true;
+  try { await saveWorkspaceRoot(''); notice('Папка для новых чатов сохранена'); if (state.page === 'settings') renderContent(); }
+  catch (error) { notice(`Не сохранено: ${error.message}`); event.target.disabled = false; }
 });

@@ -6,6 +6,7 @@ import base64
 import copy
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -514,7 +515,16 @@ class WebManager:
     def __init__(self):
         self.lock = threading.RLock()
         self.hub = EventHub()
-        self.session = self._initial_session()
+        self.workspace_settings_file = agent_core.RUNTIME_PATHS.data / "desktop_workspace.json"
+        self.default_workspace_root = None
+        if os.environ.get("AI_DESKTOP_B1") == "1" and self.workspace_settings_file.exists():
+            try:
+                saved_workspace = json.loads(self.workspace_settings_file.read_text(encoding="utf-8"))
+                self.default_workspace_root = (self._validate_workspace_root(saved_workspace["root"])
+                                               if saved_workspace["root"] else None)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise RuntimeError("Сохранённая папка рабочих пространств недоступна; данные не изменены.") from exc
+        self.session = self._initial_session(self.default_workspace_root)
         self._session_runtime = {}
         self._attach_session_runtime()
         self.busy = False
@@ -538,9 +548,20 @@ class WebManager:
         self.pending_permissions: dict[str, dict] = {}
         self.base_url = os.environ.get("LLM_BASE_URL", "http://127.0.0.1:5001/v1")
         self.model = os.environ.get("LLM_MODEL", "local-model")
+        self.connection_file = agent_core.RUNTIME_PATHS.data / "desktop_connection.json"
+        if os.environ.get("AI_DESKTOP_B1") == "1":
+            try:
+                config = json.loads(self.connection_file.read_text(encoding="utf-8"))
+                self.base_url, self.model = self._validate_local_connection(config["base_url"], config["model"])
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
         self.generation_limit_file = agent_core.RUNTIME_PATHS.data / "desktop_generation.json"
+        self.generation_options = {"max_tokens": None, "temperature": 0.3, "top_p": 0.9,
+                                   "top_k": None, "repetition_penalty": None, "stream": True}
         try:
-            saved_limit = json.loads(self.generation_limit_file.read_text(encoding="utf-8"))["max_tokens"]
+            raw_options = json.loads(self.generation_limit_file.read_text(encoding="utf-8"))
+            self.generation_options.update(self._validate_generation_options(raw_options, partial=True))
+            saved_limit = raw_options["max_tokens"]
             if isinstance(saved_limit, int) and not isinstance(saved_limit, bool) and 1 <= saved_limit <= 131072:
                 agent_core.MAX_ANSWER_TOKENS = saved_limit
         except (OSError, ValueError, KeyError, TypeError):
@@ -552,6 +573,10 @@ class WebManager:
             if _CORE_OWNER is not None:
                 raise RuntimeError("Ядро уже используется другим WebManager; параллельные владельцы не поддерживаются.")
             self._previous_hooks = (agent_core.WEB_MODE, agent_core.WEB_EVENT_HOOK, agent_core.WEB_PERMISSION_HANDLER)
+            self._previous_generation = (agent_core.DESKTOP_GENERATION_OPTIONS, agent_core.STREAM, agent_core.MAX_ANSWER_TOKENS)
+            if os.environ.get("AI_DESKTOP_B1") == "1":
+                agent_core.DESKTOP_GENERATION_OPTIONS = dict(self.generation_options)
+                agent_core.STREAM = self.generation_options["stream"]
             agent_core.RUNTIME.update({"base_url": self.base_url, "model": self.model, "yolo": self.yolo})
             agent_core.configure_web_ui(self.on_agent_event, self.ask_permission)
             _CORE_OWNER = self
@@ -563,15 +588,17 @@ class WebManager:
                 self.resource_sampler = None
 
     @staticmethod
-    def _initial_session() -> dict:
+    def _initial_session(workspace_root=None) -> dict:
         metas = agent_core.list_sessions()
         if metas:
             try:
                 session = agent_core.load_session(metas[0]["id"])
+            except agent_core.SessionWorkspaceUnavailable:
+                raise
             except Exception:
-                session = agent_core._new_session()
+                session = agent_core._new_session(workspace_root)
         else:
-            session = agent_core._new_session()
+            session = agent_core._new_session(workspace_root)
         session.setdefault("ui_details", [])
         return session
 
@@ -851,10 +878,131 @@ class WebManager:
             item["event"].set()
             return True
 
+    @staticmethod
+    def _validate_workspace_root(value):
+        if not isinstance(value, str) or not value.strip() or len(value) > 2000:
+            raise ValueError("Укажите существующую абсолютную папку.")
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            raise ValueError("Укажите абсолютный путь.")
+        path = path.resolve(strict=True)
+        if not path.is_dir() or path == path.parent:
+            raise ValueError("Выберите существующую папку, не корень диска.")
+        program = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
+                   else agent_core.AGENT_DIR.resolve())
+        if path == program or program in path.parents:
+            raise ValueError("Папка программы не может быть рабочей папкой.")
+        if os.name == "nt":
+            old = Path(r"D:\AI").resolve()
+            if path == old or old in path.parents:
+                raise ValueError("Существующая установка D:\AI не используется.")
+        return path
+
+    def set_default_workspace_root(self, value):
+        root = None if value is None or value == "" else self._validate_workspace_root(value)
+        with self.lock:
+            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+                raise RuntimeError("Дождитесь завершения запроса.")
+            path = self.workspace_settings_file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(path.name + "." + secrets.token_hex(8) + ".tmp")
+            try:
+                with temporary.open("x", encoding="utf-8") as stream:
+                    json.dump({"root": str(root) if root else ""}, stream)
+                os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+            self.default_workspace_root = root
+        return str(root or agent_core.AGENT_WORKSPACE_DIR)
+
+    @staticmethod
+    def _validate_local_connection(base_url, model):
+        if not isinstance(base_url, str) or len(base_url) > 200 or not isinstance(model, str) or len(model) > 300:
+            raise ValueError("Неверные параметры подключения.")
+        model = model.strip()
+        if not model or any(ord(ch) < 32 for ch in model):
+            raise ValueError("Неверное имя модели.")
+        try:
+            parsed = urlsplit(base_url.strip())
+            valid = (parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+                     and parsed.port is not None and 1 <= parsed.port <= 65535 and parsed.path.rstrip("/") == "/v1"
+                     and not parsed.username and not parsed.password and not parsed.query and not parsed.fragment)
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError("Допускается только локальный HTTP API с портом и путём /v1.")
+        return base_url.strip().rstrip("/"), model
+
+    def set_local_connection(self, base_url, model):
+        base_url, model = self._validate_local_connection(base_url, model)
+        with self.lock:
+            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+                raise RuntimeError("Дождитесь завершения запроса.")
+            path = self.connection_file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(path.name + "." + secrets.token_hex(8) + ".tmp")
+            try:
+                with temporary.open("x", encoding="utf-8") as stream:
+                    json.dump({"base_url": base_url, "model": model}, stream)
+                os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+            self.base_url, self.model = base_url, model
+            agent_core.RUNTIME.update({"base_url": base_url, "model": model})
+        return {"base_url": base_url, "model": model}
+
+    @staticmethod
+    def _validate_generation_options(value, *, partial=False):
+        if not isinstance(value, dict):
+            raise ValueError("Ожидались параметры генерации.")
+        allowed = {"max_tokens", "temperature", "top_p", "top_k", "repetition_penalty", "stream"}
+        if set(value) - allowed:
+            raise ValueError("Неизвестный параметр генерации.")
+        result = {}
+        for key, item in value.items():
+            if key == "stream":
+                if not isinstance(item, bool): raise ValueError("Неверный режим потока.")
+            elif item is not None:
+                if isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item):
+                    raise ValueError("Неверное число.")
+                if key in {"max_tokens", "top_k"} and not isinstance(item, int):
+                    raise ValueError("Требуется целое число.")
+                bounds = {"max_tokens": (1, 131072), "temperature": (0, 2), "top_p": (0.001, 1),
+                          "top_k": (0, 1000), "repetition_penalty": (0.5, 2)}
+                low, high = bounds[key]
+                if not low <= item <= high: raise ValueError("Параметр вне диапазона.")
+            result[key] = item
+        return result
+
+    def set_generation_options(self, options):
+        checked = self._validate_generation_options(options)
+        with self.lock:
+            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+                raise RuntimeError("Дождитесь завершения запроса.")
+            new = dict(self.generation_options)
+            new.update(checked)
+            path = self.generation_limit_file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(path.name + "." + secrets.token_hex(8) + ".tmp")
+            try:
+                with temporary.open("x", encoding="utf-8") as stream:
+                    json.dump(new, stream)
+                os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+            self.generation_options = new
+            agent_core.DESKTOP_GENERATION_OPTIONS = dict(new)
+            agent_core.STREAM = new["stream"]
+            agent_core.MAX_ANSWER_TOKENS = new["max_tokens"] if new["max_tokens"] is not None else -1
+        return dict(new)
+
     def set_generation_limit(self, value):
         """Change only the application's next request; never reconfigure KoboldCpp."""
         if value is not None and (not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 131072):
             raise ValueError("Лимит должен быть целым числом от 1 до 131072 или отсутствовать.")
+        if hasattr(self, "generation_options"):
+            self.set_generation_options({"max_tokens": value})
+            return value
         with self.lock:
             if self.busy:
                 raise RuntimeError("Дождитесь завершения генерации.")
@@ -885,14 +1033,18 @@ class WebManager:
             with opener.open(request, timeout=10 if agent_core._is_arena_api(self.base_url) else 1.5) as response:
                 if 200 <= response.status < 300:
                     model_id = ""
+                    models = []
                     try:
                         body = json.loads(response.read(262145))
                         data = body.get("data", []) if isinstance(body, dict) else []
-                        if isinstance(data, list) and data and isinstance(data[0], dict):
-                            model_id = str(data[0].get("id") or "")[:300]
+                        if isinstance(data, list):
+                            models = [item["id"][:300] for item in data[:100]
+                                      if isinstance(item, dict) and isinstance(item.get("id"), str)
+                                      and item["id"] and not any(ord(ch) < 32 for ch in item["id"])]
+                            model_id = models[0] if models else ""
                     except (ValueError, TypeError, AttributeError, OSError):
                         pass
-                    return {"ready": True, "message": "Модель готова к работе.", "model_id": model_id}
+                    return {"ready": True, "message": "Модель готова к работе.", "model_id": model_id, "models": models}
         except (urllib.error.URLError, OSError, ValueError):
             pass
         return {
@@ -1791,7 +1943,7 @@ class WebManager:
         with self.lock:
             if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
                 raise RuntimeError("Сначала дождись завершения текущей операции.")
-            self.session = agent_core._start_new_chat(self.session)
+            self.session = agent_core._start_new_chat(self.session, getattr(self, "default_workspace_root", None))
             self._attach_session_runtime()
             self.session.setdefault("ui_details", [])
         return self.state_payload()
@@ -1912,6 +2064,7 @@ class WebManager:
         return {
             "session_id": session_id,
             "workspace_dir": workspace_dir,
+            "default_workspace_root": str(getattr(self, "default_workspace_root", None) or agent_core.AGENT_WORKSPACE_DIR),
             "workspace_size_bytes": workspace_size,
             "workspace_limit_bytes": agent_core.WORKSPACE_LIMIT_BYTES,
             "workspace_warning_bytes": agent_core.WORKSPACE_WARNING_BYTES,
@@ -1923,7 +2076,13 @@ class WebManager:
             "busy": busy,
             "voice_busy": bool(getattr(self, "voice_busy", False)),
             "primary_model": model_label,
+            "connection": {"provider": "koboldcpp", "base_url": getattr(self, "base_url", ""), "model": getattr(self, "model", "")},
+            "disabled_components": sorted(agent_core._disabled_component_field(session, "disabled_components")),
+            "effective_disabled_components": sorted(agent_core._session_disabled_components(session)),
+            "permission_summary": agent_core._perm_summary(),
+            "permission_policy": agent_core._load_policy(),
             "generation_limit": agent_core.MAX_ANSWER_TOKENS if agent_core.MAX_ANSWER_TOKENS > 0 else None,
+            "generation_options": dict(getattr(self, "generation_options", {})),
             "primary_port": 5001,
             "reviewer_enabled": bool(reviewer.get("enabled")),
             "reviewer_model": str(reviewer.get("model", "")),
@@ -1995,6 +2154,8 @@ class WebManager:
         with _CORE_OWNER_LOCK:
             if _CORE_OWNER is self:
                 agent_core.WEB_MODE, agent_core.WEB_EVENT_HOOK, agent_core.WEB_PERMISSION_HANDLER = self._previous_hooks
+                if hasattr(self, "_previous_generation"):
+                    agent_core.DESKTOP_GENERATION_OPTIONS, agent_core.STREAM, agent_core.MAX_ANSWER_TOKENS = self._previous_generation
                 _CORE_OWNER = None
 
 
@@ -2127,7 +2288,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "Файл интерфейса недоступен."})
                 return
             if name == "index.html":
-                content = content.replace(b"<head>", b'<head><meta name="b1-csrf" content="' + self.csrf_token.encode("ascii") + b'">', 1)
+                content = content.replace(b"<head>", b'<head><meta name="app-version" content="' + agent_core.DESKTOP_VERSION.encode("ascii") + b'"><meta name="b1-csrf" content="' + self.csrf_token.encode("ascii") + b'">', 1)
             content_type = ("text/html" if name.endswith(".html") else
                             "text/css" if name.endswith(".css") else "application/javascript") + "; charset=utf-8"
             self._send_bytes(200, content, content_type)
@@ -2150,6 +2311,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/desktop-b1/":
                 content = content.replace(b"__B1_CSRF__", self.csrf_token.encode("ascii"))
+                content = content.replace(b"__APP_VERSION__", agent_core.DESKTOP_VERSION.encode("ascii"))
             self._send_bytes(200, content, content_type)
             return
         if parsed.path == "/":
@@ -2303,6 +2465,17 @@ class RequestHandler(BaseHTTPRequestHandler):
                     result = adapter.watch()
                 elif action == "capabilities":
                     result = adapter.capabilities()
+                elif action == "set_workspace_root":
+                    result = {"api_version": "1.0-experimental", "ok": True,
+                              "root": self.manager.set_default_workspace_root(data.get("root"))}
+                elif action == "set_session_components":
+                    result = adapter.set_session_disabled_components(data.get("session_id", ""), data.get("disabled"))
+                elif action == "set_connection":
+                    result = {"api_version": "1.0-experimental", "ok": True,
+                              "connection": self.manager.set_local_connection(data.get("base_url"), data.get("model"))}
+                elif action == "set_generation_options":
+                    result = {"api_version": "1.0-experimental", "ok": True,
+                              "generation_options": self.manager.set_generation_options(data.get("options"))}
                 elif action == "set_generation_limit":
                     value = self.manager.set_generation_limit(data.get("max_tokens"))
                     result = {"api_version": "1.0-experimental", "ok": True, "max_tokens": value}

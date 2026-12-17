@@ -1,0 +1,87 @@
+const assert = require('node:assert/strict');
+const { chromium } = require('playwright-core');
+(async () => {
+ const browser = await chromium.launchPersistentContext(process.env.B21_PROFILE, {executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox'],headless:true});
+ try {
+  const page = browser.pages()[0] || await browser.newPage();
+  await page.goto('http://127.0.0.1:18765/desktop/', {waitUntil:'domcontentloaded'});
+  await page.locator('#b1-provider').getByText('synthetic-b2-model', {exact:false}).waitFor();
+  await page.locator('[data-page=settings]').click();
+  await page.locator('#live-generation').waitFor();
+  if (process.env.B21_PHASE === 'first') {
+   await page.locator('[data-setting=scale]').fill('115');
+   await page.locator('[data-setting=textSize]').fill('19');
+   await page.locator('[data-setting=enterSends]').uncheck();
+   await page.locator('[data-setting=footerVisible]').uncheck();
+   await page.locator('[data-setting=resourceInterval]').selectOption('5');
+   await page.locator('[data-metric=gpu]').uncheck();
+   assert.equal(await page.locator('.footer').isVisible(),false);
+   await page.locator('#live-workspace [name=root]').fill(process.env.B21_WORKSPACE);
+   let workForm = await page.locator('#live-workspace').elementHandle();
+   await page.locator('#live-workspace [type=submit]').click();
+   await page.waitForFunction(el => !el.isConnected, workForm);
+   await page.locator('#live-connection [name=model]').selectOption('synthetic-other-model');
+   let oldForm = await page.locator('#live-connection').elementHandle();
+   await page.locator('#live-connection [type=submit]').click();
+   await page.waitForFunction(el => !el.isConnected, oldForm);
+   await page.locator('#live-generation [name=max_tokens]').fill('77');
+   await page.locator('#live-generation [name=temperature]').fill('0.6');
+   await page.locator('#live-generation [name=top_p]').fill('0.75');
+   await page.locator('#live-generation [name=top_k]').fill('45');
+   await page.locator('#live-generation [name=repetition_penalty]').fill('1.15');
+   await page.locator('#live-generation [name=stream]').uncheck();
+   oldForm = await page.locator('#live-generation').elementHandle();
+   await page.locator('#live-generation button').click();
+   await page.waitForFunction(el => !el.isConnected, oldForm);
+   await page.locator('#live-components [name=web]').uncheck();
+   oldForm = await page.locator('#live-components').elementHandle();
+   await page.locator('#live-components button').click();
+   await page.waitForFunction(el => !el.isConnected, oldForm);
+   assert.equal(await page.locator('#live-components [name=web]').isChecked(),false);
+  } else {
+   assert.equal(await page.locator('[data-setting=scale]').inputValue(),'115');
+   assert.equal(await page.locator('[data-setting=textSize]').inputValue(),'19');
+   assert.equal(await page.locator('[data-setting=enterSends]').isChecked(),false);
+   assert.equal(await page.locator('[data-setting=footerVisible]').isChecked(),false);
+   assert.equal(await page.locator('[data-setting=resourceInterval]').inputValue(),'5');
+   assert.equal(await page.locator('[data-metric=gpu]').isChecked(),false);
+   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--ui-scale').trim()), '1.15');
+   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--message-size').trim()), '19px');
+   assert.equal(await page.locator('#live-workspace [name=root]').inputValue(),process.env.B21_WORKSPACE);
+   assert.equal(await page.locator('#live-connection [name=model]').inputValue(),'synthetic-other-model');
+   assert.equal(await page.locator('#live-generation [name=max_tokens]').inputValue(),'77');
+   assert.equal(await page.locator('#live-generation [name=top_k]').inputValue(),'45');
+   assert.equal(await page.locator('#live-generation [name=stream]').isChecked(),false);
+   assert.equal(await page.locator('#live-components [name=web]').isChecked(),false);
+  }
+  await page.locator('[data-page=chat]').click();
+  if (process.env.B21_PHASE !== 'first') await page.getByText('settings synthetic response', {exact:false}).last().waitFor();
+  await page.locator('#b1-prompt').fill('settings '+process.env.B21_PHASE);
+  await page.locator('#b1-prompt').press('Enter');
+  assert.match(await page.locator('#b1-prompt').inputValue(), /settings/);
+  await page.locator('#b1-prompt').press('Control+Enter');
+  await page.getByText('settings synthetic response', {exact:false}).last().waitFor();
+  await page.waitForFunction(() => !document.querySelector('#b1-send').disabled);
+  if (process.env.B21_PHASE !== 'first') {
+   await page.locator('[data-page=settings]').click();
+   await page.locator('#live-generation [name=temperature]').fill('');
+   await page.locator('#live-generation [name=top_k]').fill('');
+   await page.locator('#live-generation [name=stream]').check();
+   const oldForm = await page.locator('#live-generation').elementHandle();
+   await page.locator('#live-generation button').click();
+   await page.waitForFunction(el => !el.isConnected, oldForm);
+   await page.locator('[data-page=chat]').click();
+   await page.locator('#b1-prompt').fill('settings stream');
+   await page.locator('#b1-prompt').press('Control+Enter');
+   await page.getByText('stream synthetic response', {exact:false}).last().waitFor();
+   await page.waitForFunction(() => !document.querySelector('#b1-new').disabled);
+   await page.locator('#b1-new').click();
+   await page.waitForFunction(async root => {
+     const csrf = document.querySelector('meta[name=b1-csrf]').content;
+     const response = await fetch('/api/b1',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({action:'state'})});
+     const data = await response.json(); return data?.state?.workspace_dir?.startsWith(root + '/');
+   }, process.env.B21_WORKSPACE);
+  }
+  console.log(`B2.1 settings browser ${process.env.B21_PHASE}: OK`);
+ } finally { await browser.close(); }
+})().catch(e=>{console.error(e);process.exitCode=1});
