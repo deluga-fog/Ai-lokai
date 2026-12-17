@@ -66,6 +66,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    let logRequests = 0;
    await page.route(/\/api\/logs\?/, async route => { logRequests++; await route.continue(); });
    await nav('diagnostics');
+   await page.locator('#live-reviewer-status').getByText('Включён в конфигурации', {exact:false}).waitFor();
+   await page.locator('#live-reviewer-status').getByText('synthetic-reviewer', {exact:true}).waitFor();
    assert.equal(logRequests, 0, 'logs must not be loaded automatically');
    await page.locator('#live-log-load').click();
    await page.locator('#live-log-text').getByText('<img src=x onerror=alert(1)> synthetic log', {exact:true}).waitFor();
@@ -98,6 +100,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal((await api('snapshot')).state.session_id,a);
    await api('set_generation_options', {options:{stream:false}});
    await nav('chat'); await send('vision browser request', 'settings synthetic response');
+   await page.locator('#b1-history .b1-message-details').last().getByText('Проверка Reviewer · не гарантия истинности', {exact:true}).waitFor();
    await nav('cost');
    await page.locator('#live-cost-prompt').getByText('4', {exact:true}).waitFor();
    await page.locator('#live-cost-completion').getByText('3', {exact:true}).waitFor();

@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -16,13 +17,31 @@ import threading
 from run_b21_settings_e2e import Provider, Server
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+class ReviewerProvider(Provider):
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.server.inputs.append(payload)
+        content = json.dumps({'verdict':'ok', 'issues':[], 'correction_instructions':''})
+        result = {'choices':[{'message':{'role':'assistant','content':content},'finish_reason':'stop'}]}
+        self.respond(json.dumps(result).encode(), 'application/json')
+
+
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/mV0AAAAASUVORK5CYII=')
 
 
 def main():
+    for port in (5001, 5002, 18765):
+        with socket.socket() as probe:
+            if probe.connect_ex(('127.0.0.1', port)) == 0:
+                raise RuntimeError(f'Port {port} is already occupied; do not stop unrelated processes.')
     provider = Server(('127.0.0.1', 5001), Provider)
     provider.inputs = []
+    reviewer = Server(('127.0.0.1', 5002), ReviewerProvider)
+    reviewer.inputs = []
     threading.Thread(target=provider.serve_forever, daemon=True).start()
+    threading.Thread(target=reviewer.serve_forever, daemon=True).start()
     try:
         with tempfile.TemporaryDirectory(prefix='desktop-migration-e2e-') as tmp:
             root = Path(tmp) / 'app'
@@ -44,6 +63,7 @@ def main():
             (models / 'demo-Q4.gguf').write_bytes(b'fixture-not-a-model')
             (models / 'mmproj-demo-F16.gguf').write_bytes(b'fixture-not-a-projector')
             (root / 'primary_server.conf').write_text('model=demo-Q4.gguf\n', encoding='utf-8')
+            (root / 'agent_reviewer.conf').write_text('enabled=1\nmodel=synthetic-reviewer\nport=5002\n', encoding='utf-8')
             env = dict(os.environ, BROWSER='true', B21_PROFILE=str(Path(tmp) / 'browser'))
             for phase in ('first', 'second'):
                 proc = subprocess.Popen([sys.executable, '-I', '-u', str(root / 'b2_launch.py')], cwd=root,
@@ -77,6 +97,10 @@ def main():
                 if isinstance(user, str) and 'project policy check' in user:
                     policy_payloads.append(payload)
             assert len(vision_payloads) == 1, 'vision request missing or repeated'
+            assert reviewer.inputs, 'configured synthetic reviewer was never called'
+            assert all(not payload.get('tools') for payload in reviewer.inputs), 'reviewer must not receive tools'
+            assert all('image_url' not in json.dumps(payload.get('messages', [])) for payload in reviewer.inputs), \
+                'reviewer must not receive image bytes'
             image_urls = [p['image_url']['url'] for p in vision_payloads[0][1] if p.get('type') == 'image_url']
             assert len(image_urls) == 1 and image_urls[0].startswith('data:image/png;base64,')
             assert base64.b64decode(image_urls[0].split(',', 1)[1]) == PNG
@@ -85,10 +109,12 @@ def main():
             names = {t.get('function', {}).get('name') for t in policy_payloads[0].get('tools', [])}
             assert not names.intersection({'run_command', 'write_file', 'web_search', 'web_fetch'}), names
             assert len(list((root / 'B2_DATA/workspaces').rglob('browser-image.png'))) == 1
-            print('Migration browser tests: vision bytes, policy payload, persistence and workspace retention OK')
+            print('Migration browser tests: vision, synthetic reviewer, policy, usage, persistence and workspace retention OK')
     finally:
         provider.shutdown()
+        reviewer.shutdown()
         provider.server_close()
+        reviewer.server_close()
 
 
 if __name__ == '__main__':

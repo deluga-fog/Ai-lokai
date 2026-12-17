@@ -150,6 +150,7 @@ function renderDetails(node, details = {}) {
     box.append(summary, pre); node.append(box);
   };
   if (details.reasoning) add('reasoning', 'Размышление', details.reasoning);
+  if (details.review) add('review', 'Проверка Reviewer · не гарантия истинности', details.review);
   (details.tools || []).forEach((tool, i) => {
     const args = JSON.stringify(tool.args || {}, null, 2);
     add(`tool-${i}`, `Инструмент: ${tool.name || 'инструмент'} · ${tool.status || ''}`,
