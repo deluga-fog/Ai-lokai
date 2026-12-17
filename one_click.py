@@ -142,7 +142,7 @@ def launch_agent() -> int:
 
 
 def main() -> int:
-    required = ("agent.py", "runtime_paths.py", "arena_security.py", "workspace_ops.py", "workspace_metrics.py", "web_app.py", "web_ui.html", "web/static/app.js", "web/static/app.css", "launcher_common.py", "pick_model.py")
+    required = ("agent.py", "runtime_paths.py", "project_policy.py", "arena_security.py", "workspace_ops.py", "workspace_metrics.py", "web_app.py", "web_ui.html", "web/static/app.js", "web/static/app.css", "launcher_common.py", "pick_model.py")
     missing = [name for name in required if not (ROOT / name).is_file()]
     if missing:
         print("[ОШИБКА] В папке проекта не хватает файлов: " + ", ".join(missing) + ". "

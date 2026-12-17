@@ -60,6 +60,17 @@ class BackendAdapter:
     def snapshot(self):
         return _call(lambda: _ok(**self._manager.b1_snapshot()))
 
+    def watch(self):
+        """Cheap current identity check; no history or filesystem reads."""
+        def read():
+            with self._manager.lock:
+                active = self._manager.active_request if self._manager.busy else None
+                with self._manager.hub.condition:
+                    cursor = self._manager.hub.sequence
+                return _ok(session_id=str(self._manager.session.get('id', '')), cursor=cursor,
+                           active=({'session_id': active[0], 'request_id': active[1]} if active else None))
+        return _call(read)
+
     def sessions(self):
         return _call(lambda: _ok(sessions=self._manager.state_payload()['sessions']))
 
@@ -81,6 +92,20 @@ class BackendAdapter:
         return _call(lambda: _ok(session_id=session_id,
                                  disabled_components=self._manager.set_project_disabled_components(session_id, disabled)))
 
+    def create_project(self, disabled: list[str]):
+        def create():
+            project_id, values = self._manager.create_project(disabled)
+            return _ok(project_id=project_id, disabled_components=values)
+        return _call(create)
+
+    def update_project(self, project_id: str, disabled: list[str]):
+        return _call(lambda: _ok(project_id=project_id,
+                                 disabled_components=self._manager.update_project(project_id, disabled)))
+
+    def assign_project(self, session_id: str, project_id: str | None):
+        return _call(lambda: _ok(session_id=session_id,
+                                 project_id=self._manager.assign_project(session_id, project_id)))
+
     def create_session(self):
         return _call(lambda: _ok(state=self._manager.new_session()))
 
@@ -89,11 +114,10 @@ class BackendAdapter:
 
     def history(self, session_id: str):
         def read():
-            with self._manager.lock:
-                payload = self._manager.state_payload()
-                if payload['session_id'] != session_id:
-                    return _error('session_mismatch', 'Сначала выберите нужный чат.')
-                return _ok(session_id=session_id, messages=payload['messages'])
+            payload = self._manager.state_payload()
+            if payload['session_id'] != session_id:
+                return _error('session_mismatch', 'Сначала выберите нужный чат.')
+            return _ok(session_id=session_id, messages=payload['messages'])
         return _call(read)
 
     def send(self, session_id: str, text: str):

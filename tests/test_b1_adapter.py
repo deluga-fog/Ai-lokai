@@ -79,6 +79,8 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(len(terminals), 1)
             self.assertEqual(terminals[0]['status'], 'completed')
             self.assertEqual(terminals[0]['finish_reason'], 'unknown')
+            self.assertFalse(terminals[0]['history_recovery'])
+            self.assertEqual([m['role'] for m in terminals[0]['turn_messages']], ['user', 'assistant'])
             b = self.adapter.create_session()['state']['session_id']
             self.assertNotEqual(a, b)
             self.assertFalse(self.adapter.history(a)['ok'])
@@ -95,6 +97,33 @@ class AdapterTests(unittest.TestCase):
             self.assertNotIn('сообщение Б', history_a)
             self.assertFalse(self.adapter.send(b, 'не туда')['ok'])
         self.assertEqual(self.adapter.capabilities()['api_version'], API_VERSION)
+
+    def test_shared_project_policy_and_assignment_persist(self):
+        root = Path(self.tmp.name)
+        with mock.patch.object(agent, 'project_data_root', return_value=root):
+            a = self.adapter.state()['state']['session_id']
+            project = self.adapter.create_project(['web'])
+            self.assertTrue(project['ok'], project)
+            pid = project['project_id']
+            self.assertTrue(self.adapter.assign_project(a, pid)['ok'])
+            self.assertNotIn('web_search', self.adapter.capabilities()['tools'])
+            b = self.adapter.create_session()['state']['session_id']
+            self.assertIn('web_search', self.adapter.capabilities()['tools'])
+            self.assertTrue(self.adapter.assign_project(b, pid)['ok'])
+            self.assertTrue(self.adapter.update_project(pid, ['coding'])['ok'])
+            self.assertNotIn('run_command', self.adapter.capabilities()['tools'])
+            self.assertTrue(self.adapter.select_session(a)['ok'])
+            self.assertNotIn('run_command', self.adapter.capabilities()['tools'])
+            self.assertTrue(self.adapter.assign_project(a, None)['ok'])
+            self.assertNotIn('project_id', agent.load_session(a))
+            self.assertTrue(self.adapter.select_session(b)['ok'])
+            self.assertNotIn('run_command', self.adapter.capabilities()['tools'])
+            self.manager.busy = True
+            try:
+                self.assertFalse(self.adapter.update_project(pid, [])['ok'])
+                self.assertFalse(self.adapter.assign_project(b, None)['ok'])
+            finally:
+                self.manager.busy = False
 
     def test_workspace_policy_only_narrows_session_and_survives_reload(self):
         session = self.adapter.state()['state']['session_id']
@@ -325,6 +354,31 @@ class AdapterTests(unittest.TestCase):
             self.assertIsNone(final['active'])
             self.assertEqual(final['terminal']['request_id'], result['request_id'])
             self.assertEqual(calls, ['executed'])
+
+    def test_compacted_history_requests_full_recovery(self):
+        session = self.adapter.state()['state']['session_id']
+        self.manager.session['messages'].extend([{'role':'user','content':'old'}, {'role':'assistant','content':'old response'}])
+        def compact_turn(_base, _model, messages, *_args, **_kwargs):
+            del messages[1:3]
+            messages.append({'role':'assistant','content':'new answer'})
+        with mock.patch.object(agent, 'chat_turn', side_effect=compact_turn):
+            request = self.adapter.send(session, 'new request')
+            self.wait_turn()
+            events = self.adapter.events(session, request['request_id'], request['event_cursor'])['events']
+            terminal = next(event for event in events if event['type'] == 'turn_done')
+            self.assertTrue(terminal['history_recovery'])
+
+    def test_rewritten_history_with_same_length_requests_full_recovery(self):
+        session = self.adapter.state()['state']['session_id']
+        self.manager.session['messages'].extend([{'role':'user','content':'old long text'}, {'role':'assistant','content':'old answer'}])
+        def rewrite(_base, _model, messages, *_args, **_kwargs):
+            messages[1]['content'] = 'rewritten old'
+            messages.append({'role':'assistant','content':'new answer'})
+        with mock.patch.object(agent, 'chat_turn', side_effect=rewrite):
+            request = self.adapter.send(session, 'new request')
+            self.wait_turn()
+            events = self.adapter.events(session, request['request_id'], request['event_cursor'])['events']
+            self.assertTrue(next(event for event in events if event['type'] == 'turn_done')['history_recovery'])
 
     def test_wrong_request_cannot_answer_permission(self):
         session = self.adapter.state()['state']['session_id']

@@ -75,7 +75,7 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix='ai-b1-live-') as tmp:
             root = Path(tmp)
-            for file in ('agent.py','runtime_paths.py','workspace_metrics.py','workspace_ops.py','arena_security.py','web_app.py','web_ui.html'):
+            for file in ('agent.py','project_policy.py','runtime_paths.py','workspace_metrics.py','workspace_ops.py','arena_security.py','web_app.py','web_ui.html'):
                 shutil.copy2(ROOT / file, root / file)
             for file in ('app.js', 'app.css'):
                 dest = root / 'web' / 'static' / file; dest.parent.mkdir(parents=True, exist_ok=True)
@@ -125,6 +125,9 @@ def main():
                     assert provider.inputs.count(prompt) == 1, (prompt, provider.inputs)
                 provider.inputs.clear()
                 subprocess.run(['node',str(ROOT/'windows_app/tests/b1_desktop_live.cjs')],cwd=ROOT,env=env,check=True,timeout=90)
+                if os.environ.get('B1_MEASURE_BASELINE') == '1':
+                    subprocess.run(['node',str(ROOT/'windows_app/tests/b1_perf_browser.cjs'),'--baseline'],cwd=ROOT,env=env,check=True,timeout=90)
+                subprocess.run(['node',str(ROOT/'windows_app/tests/b1_perf_browser.cjs')],cwd=ROOT,env=env,check=True,timeout=90)
                 for prompt in ('main_simple', 'permission', 'permission_allow', 'cancel', 'main_lost', 'main_xss', 'main_overflow'):
                     assert provider.inputs.count(prompt) == 1, (prompt, provider.inputs)
                 assert sum('Результат инструмента run_command:' in value and '17' in value for value in provider.inputs) == 1, provider.inputs

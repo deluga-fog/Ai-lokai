@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ('agent.py', 'runtime_paths.py', 'workspace_ops.py', 'workspace_metrics.py', 'arena_security.py', 'web_app.py', 'web_ui.html')
+FILES = ('agent.py', 'project_policy.py', 'runtime_paths.py', 'workspace_ops.py', 'workspace_metrics.py', 'arena_security.py', 'web_app.py', 'web_ui.html')
 
 
 class OptionalBlenderProcessTests(unittest.TestCase):
@@ -155,6 +155,37 @@ else:
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertIn('Рабочая папка этого чата', result.stdout)
         self.assertNotIn('ModuleNotFoundError', result.stderr)
+
+    def test_no_provider_keeps_history_and_refuses_generation(self):
+        # Real manager, unavailable loopback endpoint, no cloud or model process.
+        result = self.run_python("""
+import copy, socket
+import agent, web_app
+s = socket.socket()
+s.bind(('127.0.0.1', 0))  # reserved but not listening
+port = s.getsockname()[1]
+manager = web_app.WebManager()
+try:
+    manager.base_url = f'http://127.0.0.1:{port}/v1'
+    session = manager.session['id']
+    before = copy.deepcopy(manager.session['messages'])
+    state = manager.state_payload()
+    assert state['session_id'] == session
+    assert isinstance(state['sessions'], list) and isinstance(state['messages'], list)
+    assert manager.model_readiness()['ready'] is False
+    try:
+        manager.send('synthetic request', expected_session_id=session)
+    except web_app.ModelNotReady:
+        pass
+    else:
+        raise AssertionError('generation accepted without a provider')
+    assert manager.session['messages'] == before
+    assert not manager.busy and manager.active_request is None
+finally:
+    manager.close()
+    s.close()
+""")
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
     def test_web_starts_without_blender(self):
         # Run the existing production web entry point, not just a mocked manager.

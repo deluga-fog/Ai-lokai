@@ -79,6 +79,7 @@ if _PROJECT_DIR not in sys.path:
 from workspace_metrics import workspace_size_bytes
 import workspace_ops
 import arena_security
+import project_policy
 
 def _blender_component_present() -> bool:
     """Check the trusted application directory without importing optional code.
@@ -1460,7 +1461,13 @@ TOOL_REGISTRY = {
 
 # Session restrictions only narrow the legacy global policy; they never grant access.
 _SESSION_DISABLED = contextvars.ContextVar("agent_session_disabled_components", default=frozenset())
-_SCOPED_COMPONENTS = frozenset({"blender", "coding", "vision", "web"})
+_SCOPED_COMPONENTS = project_policy.COMPONENTS
+_SESSION_PROJECT = contextvars.ContextVar("agent_session_project", default=None)
+
+
+def project_data_root() -> Path:
+    # Dynamic for trusted per-process overrides and isolated tests.
+    return RuntimePaths.plan(AGENT_DIR).data
 
 
 def _disabled_component_field(session: dict | None, name: str) -> frozenset:
@@ -1474,18 +1481,21 @@ def _disabled_component_field(session: dict | None, name: str) -> frozenset:
 
 
 def _session_disabled_components(session: dict | None) -> frozenset:
-    # A chat currently owns one workspace. Both layers can only remove access;
-    # actions still pass their legacy confirmation and workspace checks.
-    return (_disabled_component_field(session, "disabled_components") |
-            _disabled_component_field(session, "project_disabled_components"))
+    disabled = (_disabled_component_field(session, "disabled_components") |
+                _disabled_component_field(session, "project_disabled_components"))
+    if session is not None and "project_id" in session:
+        disabled |= project_policy.read_policy(project_data_root(), session["project_id"])
+    return disabled
 
 
 @contextmanager
 def session_tool_scope(session: dict | None):
     token = _SESSION_DISABLED.set(_session_disabled_components(session))
+    project_token = _SESSION_PROJECT.set(session.get("project_id") if session and "project_id" in session else None)
     try:
         yield
     finally:
+        _SESSION_PROJECT.reset(project_token)
         _SESSION_DISABLED.reset(token)
 
 
@@ -1496,6 +1506,9 @@ def _tool_unavailable_reason(name: str) -> str | None:
         return "unknown_tool"
     if tool.component in _SESSION_DISABLED.get():
         return "disabled_for_session"
+    project_id = _SESSION_PROJECT.get()
+    if project_id is not None and tool.component in project_policy.read_policy(project_data_root(), project_id):
+        return "disabled_for_project"
     if PROMPT_MODE and name not in {"web_search", "web_fetch"}:
         return "disabled_in_mode"
     if name == "blender":
@@ -5557,7 +5570,7 @@ def run_tool(call: dict, yolo: bool, workspace_dir: Path | str | None = None) ->
 # Перед командой класса write/delete агент копирует затрагиваемые файлы в .agent_snapshots/<id>/ текущего чата.
 # /undo возвращает файлы из последнего снимка этого чата. Новые файлы, созданные после снимка,
 # агент НЕ удаляет сам, а только перечисляет: удаление решает пользователь.
-SNAP_DIR = Path(__file__).resolve().parent / "snapshots"  # fallback for direct, non-chat tool calls
+SNAP_DIR = RUNTIME_PATHS.snapshots  # fallback for direct, non-chat tool calls
 SNAP_KEEP = 20
 SNAP_MAX_BYTES = 10 * 1024 * 1024 * 1024
 SNAP_FILE_MAX = 20 * 1024 * 1024
@@ -6278,8 +6291,9 @@ def save_session(sess: dict) -> bool:
     messages = sess.get("messages", [])
     uploaded_files = sess.get("uploaded_files", [])
     if (len(messages) <= 1 and not uploaded_files and "disabled_components" not in sess
-            and "project_disabled_components" not in sess):
-        return True  # Empty unconfigured chats do not need a file.
+            and "project_disabled_components" not in sess and "project_id" not in sess
+            and not (chat_dir() / (str(sess.get("id", "")) + ".json")).exists()):
+        return True  # A new empty unconfigured chat does not need a file.
     try:
         d = chat_dir()
         d.mkdir(parents=True, exist_ok=True)
@@ -6298,6 +6312,8 @@ def save_session(sess: dict) -> bool:
             data["disabled_components"] = sorted(_disabled_component_field(sess, "disabled_components"))
         if "project_disabled_components" in sess:
             data["project_disabled_components"] = sorted(_disabled_component_field(sess, "project_disabled_components"))
+        if "project_id" in sess:
+            data["project_id"] = sess["project_id"]
         tmp = d / (sess["id"] + ".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(tmp, d / (sess["id"] + ".json"))
@@ -6367,26 +6383,58 @@ def _last_assistant_text(messages: list, limit: int = 300) -> str:
     return ""
 
 
+# Cache only metadata, never message bodies. File identity and timestamps are
+# checked on every scan, so edits, replacements and deletions invalidate entries.
+_SESSION_INDEX_LOCK = threading.Lock()
+_SESSION_INDEX_PATH = None
+_SESSION_INDEX: dict[str, tuple[tuple, dict | None]] = {}
+
+
 def list_sessions() -> list:
-    """Метаданные всех чатов, свежие первыми."""
-    d = chat_dir()
-    out = []
-    if not d.is_dir():
-        return out
-    for f in d.glob("*.json"):
+    """List chat metadata without reparsing unchanged chat files."""
+    global _SESSION_INDEX_PATH, _SESSION_INDEX
+    directory = chat_dir()
+    with _SESSION_INDEX_LOCK:
+        key = str(directory.absolute())
+        if key != _SESSION_INDEX_PATH:
+            _SESSION_INDEX_PATH, _SESSION_INDEX = key, {}
         try:
-            data = json.loads(f.read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001 - битый файл просто пропускаем
-            continue
-        msgs = data.get("messages") or []
-        out.append({
-            "id": data.get("id") or f.stem,
-            "created": data.get("created", ""),
-            "updated": data.get("updated", ""),
-            "count": sum(1 for m in msgs if m.get("role") != "system"),
-            "preview": _session_preview(msgs),
-        })
-    out.sort(key=lambda s: s["updated"], reverse=True)
+            files = list(directory.glob("*.json")) if directory.is_dir() else []
+        except OSError:
+            files = []
+        current = {}
+        for path in files:
+            try:
+                stat = path.stat()
+                signature = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+                cached = _SESSION_INDEX.get(path.name)
+                if cached and cached[0] == signature:
+                    current[path.name] = cached
+                    continue
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    msgs = data.get("messages") or []
+                except (ValueError, TypeError, AttributeError):
+                    current[path.name] = (signature, None)
+                    continue
+                meta = {
+                    "id": data.get("id") or path.stem,
+                    "created": data.get("created", ""),
+                    "updated": data.get("updated", ""),
+                    "count": sum(1 for m in msgs if m.get("role") != "system"),
+                    "preview": _session_preview(msgs),
+                }
+                # Never cache a file which changed while it was being read.
+                after = path.stat()
+                check = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+                if check == signature:
+                    current[path.name] = (signature, meta)
+            except (OSError, ValueError, TypeError, AttributeError):
+                # Invalid files are skipped, as in the legacy implementation.
+                continue
+        _SESSION_INDEX = current
+        out = [dict(meta) for _, meta in current.values() if meta is not None]
+    out.sort(key=lambda s: str(s["updated"]), reverse=True)
     return out
 
 

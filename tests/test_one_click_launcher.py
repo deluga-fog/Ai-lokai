@@ -31,7 +31,7 @@ class OneClickBrowserLauncherTests(unittest.TestCase):
         self.assertNotIn("agent.py", argv[1])
 
     def test_main_does_not_require_optional_blender_files(self):
-        files = ('agent.py', 'runtime_paths.py', 'arena_security.py', 'workspace_ops.py',
+        files = ('agent.py', 'runtime_paths.py', 'project_policy.py', 'arena_security.py', 'workspace_ops.py',
                  'workspace_metrics.py', 'web_app.py', 'web_ui.html', 'web/static/app.js',
                  'web/static/app.css', 'launcher_common.py', 'pick_model.py')
         with tempfile.TemporaryDirectory() as tmp:

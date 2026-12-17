@@ -1,10 +1,11 @@
+import { renderMessageText } from '../components/ui.js';
 /* Approved Desktop shell -> local B1 adapter. Recovery is read-only; send is never retried. */
 const csrf = document.querySelector('meta[name="b1-csrf"]')?.content;
 export const desktopLive = Boolean(csrf);
 const byId = (id) => document.getElementById(id);
 const uncertaintyKey = 'b1-main-uncertain-send';
 let snapshot = null, online = false, actionBusy = false, timer = null, polling = false;
-let view = '', lastError = '', permissionInFlight = false, mutation = 0;
+let lastError = '', permissionInFlight = false, mutation = 0;
 
 async function api(action, fields = {}) {
   const response = await fetch('/api/b1', {
@@ -44,18 +45,98 @@ export function liveChatPage() {
     <dialog class="b1-live-dialog" id="b1-permission"><h2>Подтвердите действие</h2><p id="b1-why"></p><pre id="b1-command"></pre><pre id="b1-risk"></pre><p>Проверьте действие. Разрешённое выполнение не изолировано операционной системой.</p><button type="button" id="b1-deny" class="button-quiet">Отклонить</button><button type="button" id="b1-allow" class="button-quiet">Разрешить один раз</button></dialog>
   </div>`;
 }
+function setPlainText(node, text) {
+  text = String(text || '');
+  if (node.textContent === text) return;
+  const selection = window.getSelection();
+  if (selection && !selection.isCollapsed &&
+      (node.contains(selection.anchorNode) || node.contains(selection.focusNode))) return;
+  node.textContent = text;
+}
+function setMessageText(node, text) {
+  const content = node.querySelector('.message-text');
+  text = String(text || '');
+  if (content._b1Text === text) return;
+  const selection = window.getSelection();
+  if (selection && !selection.isCollapsed &&
+      (content.contains(selection.anchorNode) || content.contains(selection.focusNode))) return;
+  // This is the existing locally bundled, sanitised Markdown renderer from stage A.
+  content.innerHTML = renderMessageText(text);
+  content._b1Text = text;
+}
 function article(role, text) {
   const node = document.createElement('article'); node.className = `message ${role === 'user' ? 'user' : 'assistant'}`;
+  node.dataset.role = role;
   const avatar = document.createElement('div'); avatar.className = 'message-avatar'; avatar.textContent = role === 'user' ? 'В' : 'A';
   const body = document.createElement('div'); body.className = 'message-body';
   const heading = document.createElement('div'); heading.className = 'message-top';
   const title = document.createElement('strong'); title.textContent = role === 'user' ? 'Вы' : 'Ai-lokai'; heading.append(title);
-  const content = document.createElement('pre'); content.className = 'message-text b1-live-pre'; content.textContent = String(text || '');
-  body.append(heading, content); node.append(avatar, body); return node;
+  const content = document.createElement('div'); content.className = 'message-text';
+  body.append(heading, content); node.append(avatar, body); setMessageText(node, text); return node;
 }
+function reconcileHistory(history, messages, active, sessionId) {
+  const nearBottom = history.scrollHeight - history.scrollTop - history.clientHeight < 80;
+  if (history.dataset.session !== sessionId) {
+    history.replaceChildren(); history.dataset.session = sessionId; history._messages = null; history._stream = null;
+  }
+  // During a stream the checkpoint's immutable message array does not change.
+  // Update just the live answer instead of walking the entire dialogue.
+  if (history._messages === messages) {
+    if (active?.answer) {
+      if (!history._stream) {
+        history.querySelector('.b1-live-empty')?.remove();
+        history._stream = article('assistant', active.answer); history.append(history._stream);
+      } else setMessageText(history._stream, active.answer);
+    } else if (history._stream) { history._stream.remove(); history._stream = null; }
+    if (nearBottom) history.scrollTop = history.scrollHeight;
+    return;
+  }
+  const visible = messages.filter(m => m.role === 'user' || m.role === 'assistant');
+  const baseCount = visible.length;
+  if (active?.answer) visible.push({role:'assistant', content:active.answer});
+  for (let i = 0; i < visible.length; i++) {
+    const message = visible[i];
+    let node = history.children[i];
+    if (!node || node.dataset.role !== message.role) {
+      const replacement = article(message.role, message.content);
+      if (node) history.replaceChild(replacement, node); else history.append(replacement);
+      node = replacement;
+    } else setMessageText(node, message.content);
+  }
+  while (history.children.length > visible.length) history.lastElementChild.remove();
+  history._messages = messages;
+  history._stream = active?.answer ? history.children[baseCount] : null;
+  if (!visible.length) {
+    const empty = document.createElement('div'); empty.className = 'b1-live-empty';
+    empty.textContent = 'Новый чат. Напишите сообщение.'; history.append(empty);
+  }
+  if (nearBottom) history.scrollTop = history.scrollHeight;
+}
+
+function reconcileSessions(container, sessions, selected, locked) {
+  if (container._sessions === sessions && container._selected === selected && container._locked === locked) return;
+  container._sessions = sessions; container._selected = selected; container._locked = locked;
+  const existing = new Map(Array.from(container.children, node => [node.dataset.b1Session, node]));
+  for (let i = 0; i < sessions.length; i++) {
+    const item = sessions[i];
+    let button = existing.get(item.id);
+    if (!button) {
+      button = document.createElement('button'); button.className = 'button-quiet'; button.dataset.b1Session = item.id;
+    }
+    const title = item.preview || 'Новый чат';
+    if (button.textContent !== title) button.textContent = title;
+    const current = String(item.id === selected);
+    if (button.getAttribute('aria-current') !== current) button.setAttribute('aria-current', current);
+    if (button.disabled !== locked) button.disabled = locked;
+    if (container.children[i] !== button) container.insertBefore(button, container.children[i] || null);
+    existing.delete(item.id);
+  }
+  for (const button of existing.values()) button.remove();
+}
+
 function render() {
   if (!byId('b1-chat')) return;
-  byId('b1-status').textContent = statusText();
+  setPlainText(byId('b1-status'), statusText());
   const locked = !online || actionBusy || Boolean(snapshot?.active) || uncertain();
   byId('b1-send').disabled = locked;
   byId('b1-new').disabled = locked;
@@ -64,86 +145,145 @@ function render() {
   byId('b1-ack').disabled = !online || actionBusy || Boolean(snapshot?.active);
   if (!snapshot) return;
   const history = byId('b1-history');
-  const messages = snapshot.state.messages || [];
-  const answer = snapshot.active?.answer || '';
-  const signature = JSON.stringify([snapshot.state.session_id, messages, answer, snapshot.active?.answer_truncated]);
-  if (signature !== view) {
-    const wasNearBottom = history.scrollHeight - history.scrollTop - history.clientHeight < 80;
-    history.replaceChildren();
-    for (const message of messages) {
-      if (message.role === 'user' || message.role === 'assistant') history.append(article(message.role, message.content));
-    }
-    if (answer) history.append(article('assistant', answer));
-    if (snapshot.active?.answer_truncated) {
-      const warning = document.createElement('p'); warning.className = 'b1-live-warning';
-      warning.textContent = 'Ранний фрагмент потока недоступен. После завершения проверьте историю.'; history.append(warning);
-    }
-    if (!history.childNodes.length) {
-      const empty = document.createElement('div'); empty.className = 'b1-live-empty'; empty.textContent = 'Новый чат. Напишите сообщение.'; history.append(empty);
-    }
-    if (wasNearBottom) history.scrollTop = history.scrollHeight;
-    view = signature;
-  }
-  const sessions = byId('b1-sessions'); sessions.replaceChildren();
-  for (const item of snapshot.state.sessions || []) {
-    const button = document.createElement('button'); button.className = 'button-quiet';
-    button.textContent = item.preview || 'Новый чат'; button.dataset.b1Session = item.id;
-    button.setAttribute('aria-current', String(item.id === snapshot.state.session_id)); button.disabled = locked; sessions.append(button);
-  }
+  reconcileHistory(history, snapshot.state.messages || [], snapshot.active, snapshot.state.session_id);
+  reconcileSessions(byId('b1-sessions'), snapshot.state.sessions || [], snapshot.state.session_id, locked);
+  let warning = byId('b1-truncated');
+  if (snapshot.active?.answer_truncated && !warning) {
+    warning = document.createElement('p'); warning.id = 'b1-truncated'; warning.className = 'b1-live-warning';
+    warning.textContent = 'Ранний фрагмент потока недоступен. После завершения проверьте историю.';
+    byId('b1-status').after(warning);
+  } else if (!snapshot.active?.answer_truncated && warning) warning.remove();
   const thought = byId('b1-thought'); thought.hidden = !snapshot.active?.reasoning;
-  thought.querySelector('pre').textContent = snapshot.active?.reasoning || '';
+  setPlainText(thought.querySelector('pre'), snapshot.active?.reasoning || '');
   const dialog = byId('b1-permission'), permission = snapshot.active?.permission;
   if (permission) {
-    byId('b1-why').textContent = permission.why || '';
-    byId('b1-command').textContent = permission.command || '';
+    setPlainText(byId('b1-why'), permission.why || '');
+    setPlainText(byId('b1-command'), permission.command || '');
     const analysis = permission.analysis || {};
-    byId('b1-risk').textContent = [analysis.klass && `Тип: ${analysis.klass}`,
+    setPlainText(byId('b1-risk'), [analysis.klass && `Тип: ${analysis.klass}`,
       ...(analysis.danger || []).map(x => `Опасность: ${x}`),
       ...(analysis.sensitive || []).map(x => `Чувствительный путь: ${x}`),
-      ...(analysis.external_targets || []).map(x => `Внешний путь: ${x}`)].filter(Boolean).join('\n');
+      ...(analysis.external_targets || []).map(x => `Внешний путь: ${x}`)].filter(Boolean).join('\n'));
     byId('b1-allow').disabled = permissionInFlight || !online || !(permission.choices || []).includes('y');
     byId('b1-deny').disabled = permissionInFlight || !online || !(permission.choices || []).includes('n');
     if (!dialog.open) dialog.showModal();
   } else if (dialog.open) dialog.close();
 }
+function applyEvents(events) {
+  const active = snapshot.active;
+  for (const event of events) {
+    if (event.type === 'assistant_delta') {
+      const answer = (active.answer || '') + (event.text || '');
+      if (answer.length > 1000000) active.answer_truncated = true;
+      active.answer = answer.slice(-1000000);
+    } else if (event.type === 'reasoning_delta') {
+      active.reasoning = ((active.reasoning || '') + (event.text || '')).slice(0, 24000);
+    } else if (event.type === 'reasoning_full') {
+      const full = String(event.text || ''), existing = active.reasoning || '';
+      const oldTrim = existing.trim(), fullTrim = full.trim();
+      if (full && (!existing || full.startsWith(existing) || fullTrim.startsWith(oldTrim))) {
+        active.reasoning = full.slice(-24000);
+      } else if (full && !(existing.trimEnd().endsWith(fullTrim) || existing.endsWith(full))) {
+        active.reasoning = (existing + (existing ? '\n\n--- следующий ответ модели ---\n\n' : '') + full).slice(-24000);
+      }
+    } else if (event.type === 'permission_request') {
+      active.permission = event;
+    } else if (event.type === 'permission_closed' && active.permission?.id === event.id) {
+      active.permission = null;
+    } else if (event.type === 'turn_done') {
+      const messages = snapshot.state.messages || [];
+      if (event.history_recovery || !Array.isArray(event.turn_messages) ||
+          event.turn_messages[0]?.role !== 'user' || messages.at(-1)?.role !== 'user') return false;
+      snapshot.state.messages = [...messages.slice(0, -1), ...event.turn_messages];
+      snapshot.state.busy = false;
+      snapshot.terminal = {session_id:event.session_id, request_id:event.request_id,
+                           status:event.status, finish_reason:event.finish_reason};
+      snapshot.active = null;
+      return true;
+    }
+  }
+  return true;
+}
 async function poll() {
   if (polling) return;
+  timer = null;
   polling = true;
   const version = mutation;
   try {
-    const next = await api('snapshot');
-    if (version === mutation && !actionBusy) { snapshot = next; online = true; }
-  } catch (_) { online = false; }
-  finally { polling = false; render(); timer = setTimeout(poll, online ? 350 : 1000); }
+    let next = null;
+    if (!online || !snapshot) {
+      next = await api('snapshot');
+    } else if (snapshot.active) {
+      const result = await api('events', {session_id:snapshot.active.session_id,
+        request_id:snapshot.active.request_id, after:snapshot.cursor});
+      if (version === mutation && !actionBusy) {
+        if (applyEvents(result.events)) snapshot.cursor = result.cursor;
+        else next = await api('snapshot');
+      }
+    } else {
+      const result = await api('watch');
+      if (result.session_id !== snapshot.state.session_id || result.active || result.cursor !== snapshot.cursor) next = await api('snapshot');
+    }
+    if (version === mutation && !actionBusy) {
+      if (next) snapshot = next;
+      online = true;
+    }
+  } catch (_) {
+    if (version === mutation) online = false;
+  } finally {
+    polling = false; render(); timer = setTimeout(poll, online ? (snapshot?.active ? 250 : 1000) : 1000);
+  }
 }
+
 export function mountLiveChat() {
   if (!desktopLive) return;
-  view = ''; render();
+  render();
   if (!polling && !timer) poll();
 }
 async function operation(action, fields = {}) {
   if (!online || actionBusy || snapshot?.active || uncertain()) return;
   actionBusy = true; mutation++; lastError = ''; render();
-  try { await api(action, fields); }
-  catch (error) { lastError = error.message; }
-  finally { mutation++; online = false; actionBusy = false; render(); }
+  let completed = false;
+  try {
+    const result = await api(action, fields);
+    if (result.state) {
+      snapshot.state = result.state;
+      snapshot.active = null;
+      snapshot.terminal = null;
+      completed = true;
+    }
+  } catch (error) { lastError = error.message; }
+  finally { mutation++; online = completed; actionBusy = false; render(); }
 }
 export async function newLiveChat() { await operation('create'); }
 
 if (desktopLive) {
+  document.addEventListener('selectionchange', () => { if (snapshot) render(); });
   document.addEventListener('submit', async (event) => {
     if (event.target.id !== 'b1-composer') return;
     event.preventDefault();
     const prompt = byId('b1-prompt'), text = prompt.value.trim();
     if (!text || !online || actionBusy || snapshot?.active || uncertain() || !snapshot?.state?.session_id) return;
     actionBusy = true; mutation++; lastError = ''; render();
+    let completed = false;
     try {
       // Persist before issuing the request. If the response is lost, never send again.
       sessionStorage.setItem(uncertaintyKey, '1');
-      await api('send', {session_id:snapshot.state.session_id, text});
+      const result = await api('send', {session_id:snapshot.state.session_id, text});
       sessionStorage.removeItem(uncertaintyKey); prompt.value = '';
-    } catch (_) { online = false; }
-    finally { mutation++; online = false; actionBusy = false; render(); }
+      snapshot.state.messages = [...(snapshot.state.messages || []), {role:'user', content:text}];
+      snapshot.state.busy = true;
+      snapshot.active = {session_id:result.session_id, request_id:result.request_id,
+                         answer:'', reasoning:'', permission:null};
+      snapshot.cursor = result.event_cursor;
+      snapshot.terminal = null;
+      const session = (snapshot.state.sessions || []).find(item => item.id === result.session_id);
+      if (session) session.preview = text.replace(/\s+/g, ' ').trim().slice(0, 30);
+      // The list changed in place; reconcile only its changed text on next render.
+      const sessions = byId('b1-sessions'); if (sessions) sessions._sessions = null;
+      completed = true;
+    } catch (_) { /* Unknown outcome: only a read-only snapshot can recover it. */ }
+    finally { mutation++; online = completed; actionBusy = false; render(); }
   });
   document.addEventListener('click', async (event) => {
     const id = event.target.id;

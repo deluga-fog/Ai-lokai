@@ -5,7 +5,8 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH || await bin.executablePath(), args:bin ? bin.args : [], headless:true});
   const page = await browser.newPage({viewport:{width:1366,height:768}});
-  const errors=[];
+  const errors=[], apiActions=[];
+  page.on('request', r => { if (r.url().endsWith('/api/b1')) apiActions.push(r.postDataJSON().action); });
   page.on('pageerror', e => errors.push(e.message));
   page.on('request', r => { if (new URL(r.url()).hostname !== '127.0.0.1') errors.push('external request'); });
   await page.goto(process.env.B1_TEST_URL + '/desktop/', {waitUntil:'domcontentloaded'});
@@ -17,16 +18,16 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.locator('#b1-send').click();
   await page.getByText('first streamed fragment', {exact:false}).waitFor({timeout:10000});
   assert.equal(await page.locator('#b1-stop').isEnabled(), true);
-  let snapshotDropped = false;
+  let eventDropped = false;
   await page.route('**/api/b1', async route => {
-    if (route.request().postDataJSON().action === 'snapshot' && !snapshotDropped) {
-      snapshotDropped = true; await route.abort('failed');
+    if (route.request().postDataJSON().action === 'events' && !eventDropped) {
+      eventDropped = true; await route.abort('failed');
     } else await route.continue();
   });
   await page.getByText('Нет связи с ядром', {exact:false}).waitFor({timeout:10000});
   await page.unroute('**/api/b1');
   await page.getByText('synthetic streamed answer', {exact:false}).waitFor({timeout:10000});
-  assert(snapshotDropped);
+  assert(eventDropped);
   await page.getByText('Завершение: completed', {exact:false}).waitFor({timeout:10000});
   assert.equal((await page.locator('#b1-history').innerText()).split('main_simple').length-1, 1);
   await page.locator('#b1-new').click();
@@ -80,10 +81,12 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.locator('#b1-new').click();
   await page.getByText('Новый чат. Напишите сообщение.', {exact:true}).waitFor({timeout:10000});
   await page.locator('#b1-prompt').fill('main_xss');
+  const xssStart = apiActions.length;
   await page.locator('#b1-send').click();
   await page.getByText('<img src=x onerror=alert(1)> synthetic',{exact:false}).waitFor({timeout:10000});
   await page.getByText('Завершение: completed',{exact:false}).waitFor({timeout:10000});
   assert.equal(await page.locator('#b1-history img').count(), 0);
+  assert.equal(apiActions.slice(xssStart).filter(action => action === 'snapshot').length, 0, 'normal turn must not request a full snapshot');
   await page.locator('#b1-new').click();
   await page.getByText('Новый чат. Напишите сообщение.', {exact:true}).waitFor({timeout:10000});
   await page.locator('#b1-prompt').fill('main_overflow');

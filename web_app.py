@@ -489,6 +489,14 @@ _CORE_OWNER_LOCK = threading.Lock()
 _CORE_OWNER = None
 
 
+def _history_prefix_digest(messages: list, end: int) -> str:
+    """Detect history rewriting, not only removed rows, without retaining content."""
+    digest = hashlib.sha256()
+    for chunk in json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(',', ':')).iterencode(messages[1:end]):
+        digest.update(chunk.encode('utf-8'))
+    return digest.hexdigest()
+
+
 class WebManager:
     def __init__(self):
         self.lock = threading.RLock()
@@ -507,6 +515,7 @@ class WebManager:
         self.turn_user_index = 0
         self.turn_user_ref = None
         self.turn_user_hash = ""
+        self.turn_prefix_digest = ""
         self.turn_details: dict | None = None
         # Immutable identity for the single active turn. No parallel turns are supported.
         self.active_request: tuple[str, str] | None = None
@@ -1304,6 +1313,7 @@ class WebManager:
             self.turn_user_ref = messages[-1]
             self.turn_user_hash = _hash_text(_ui_user_text(messages[-1]))
             self.turn_start_index = len(messages)
+            self.turn_prefix_digest = _history_prefix_digest(messages, old_len)
             self.turn_details = {
                 "reasoning": "", "tools": [], "reviews": [], "activity": [],
                 "_phase_started": time.monotonic(),
@@ -1558,7 +1568,23 @@ class WebManager:
                     if error:
                         self._publish("turn_error", error=error)
                     # Terminal event must retain the current identity and cancellation state.
+                    # Supply only this turn's visible messages for incremental clients.
+                    # If history was compacted or cannot be reconciled, clients must
+                    # recover from a full checkpoint instead of guessing.
+                    turn_messages, history_recovery = None, True
+                    try:
+                        turn_index = self._turn_user_index_for(self.session.get("messages", []))
+                        history_recovery = (turn_index != self.turn_start_index - 1 or
+                                            _history_prefix_digest(self.session.get("messages", []), turn_index) != self.turn_prefix_digest)
+                        turn_session = dict(self.session)
+                        turn_session["messages"] = [{"role": "system", "content": ""}] + list(self.session.get("messages", [])[turn_index:])
+                        turn_messages = _history_for_ui(turn_session)
+                        if not turn_messages or turn_messages[0].get("role") != "user":
+                            history_recovery = True
+                    except Exception:
+                        history_recovery = True
                     terminal = dict(session_id=session_id, request_id=self.active_request[1] if self.active_request else "",
+                                    turn_messages=turn_messages, history_recovery=history_recovery,
                                     status="cancelled" if cancelled else "failed" if error or model_error or not saved or finish_reason == "connection_error" else "completed",
                                     finish_reason="cancelled" if cancelled else finish_reason,
                                     message=("Ответ остановлен." if cancelled else
@@ -1597,6 +1623,40 @@ class WebManager:
                 raise OSError("Не удалось сохранить конфигурацию сессии.")
             return list(self.session[field])
 
+    def create_project(self, disabled: list[str]):
+        with self.lock:
+            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+                raise RuntimeError("Операция занята.")
+            return agent_core.project_policy.create_policy(agent_core.project_data_root(), disabled)
+
+    def update_project(self, project_id: str, disabled: list[str]):
+        with self.lock:
+            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+                raise RuntimeError("Операция занята.")
+            return agent_core.project_policy.write_policy(agent_core.project_data_root(), project_id, disabled)
+
+    def assign_project(self, session_id: str, project_id: str | None):
+        with self.lock:
+            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+                raise RuntimeError("Операция занята.")
+            if str(self.session.get("id", "")) != session_id:
+                raise ValueError("Сначала выберите нужный чат.")
+            if project_id is not None:
+                agent_core.project_policy.validate_id(project_id)
+            present = "project_id" in self.session
+            previous = self.session.get("project_id")
+            if project_id is None:
+                self.session.pop("project_id", None)
+            else:
+                self.session["project_id"] = project_id
+            if not agent_core.save_session(self.session):
+                if present:
+                    self.session["project_id"] = previous
+                else:
+                    self.session.pop("project_id", None)
+                raise OSError("Не удалось сохранить чат.")
+            return project_id
+
     def request_stop(self, reason: str = "user", request_id: str | None = None):
         with self.lock:
             active = getattr(self, "active_request", None)
@@ -1625,8 +1685,9 @@ class WebManager:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id):
             raise ValueError("Чат не найден.")
         with self.lock:
-            if session_id == str(self.session.get("id", "")):
-                return self.state_payload()
+            already_selected = session_id == str(self.session.get("id", ""))
+        if already_selected:
+            return self.state_payload()
         allowed = {str(meta.get("id")) for meta in agent_core.list_sessions()}
         if session_id not in allowed:
             raise ValueError("Чат не найден.")
@@ -1661,29 +1722,32 @@ class WebManager:
         The cursor and accumulated deltas describe the same checkpoint.
         """
         with self.lock:
-            state = self.state_payload()
-            active = self.active_request if self.busy else None
+            session = dict(self.session)
+            session["messages"] = [m.copy() if isinstance(m, dict) else m for m in self.session.get("messages", [])]
+            session["ui_details"] = copy.deepcopy(self.session.get("ui_details", []))
+            session["uploaded_files"] = copy.deepcopy(self.session.get("uploaded_files", []))
+            busy = self.busy
+            active = self.active_request if busy else None
             details = self.turn_details or {}
             if active:
-                # The agent can append intermediate/final messages without this lock;
-                # expose the stable pre-turn history and render this turn separately.
-                stable = dict(self.session)
-                stable["messages"] = list(self.session.get("messages", [])[:self.turn_start_index])
-                stable["ui_details"] = copy.deepcopy(self.session.get("ui_details", []))
-                state["messages"] = _history_for_ui(stable)
+                session["messages"] = session["messages"][:self.turn_start_index]
+            active_snapshot = ({"session_id": active[0], "request_id": active[1],
+                                "answer": str(details.get("live_answer", "")),
+                                "answer_truncated": bool(details.get("live_answer_truncated")),
+                                "reasoning": str(details.get("reasoning", ""))} if active else None)
+            terminal = copy.deepcopy(getattr(self, "last_b1_terminal", None))
             with self.permission_condition:
                 pending = next((copy.deepcopy(item.get("payload")) for item in self.pending_permissions.values()
                                 if active and item.get("request") == active and item.get("choice") is None
                                 and time.monotonic() < item["deadline"]), None)
                 with self.hub.condition:
                     cursor = self.hub.sequence
-            return {"state": state, "cursor": cursor,
-                    "active": ({"session_id": active[0], "request_id": active[1],
-                                "answer": str(details.get("live_answer", "")),
-                                "answer_truncated": bool(details.get("live_answer_truncated")),
-                                "reasoning": str(details.get("reasoning", "")),
-                                "permission": pending} if active else None),
-                    "terminal": copy.deepcopy(getattr(self, "last_b1_terminal", None))}
+        if active_snapshot:
+            active_snapshot["permission"] = pending
+        # Directory traversal, JSON parsing and workspace inspection happen after
+        # the checkpoint is copied; the generation lock is not held for I/O.
+        return {"state": self._state_payload_for_session(session, busy), "cursor": cursor,
+                "active": active_snapshot, "terminal": terminal}
 
     def state_payload(self) -> dict:
         with self.lock:
@@ -1692,7 +1756,10 @@ class WebManager:
             session["ui_details"] = copy.deepcopy(self.session.get("ui_details", []))
             session["uploaded_files"] = copy.deepcopy(self.session.get("uploaded_files", []))
             busy = self.busy
-            session_id = str(session.get("id", ""))
+        return self._state_payload_for_session(session, busy)
+
+    def _state_payload_for_session(self, session: dict, busy: bool) -> dict:
+        session_id = str(session.get("id", ""))
         session_list = agent_core.list_sessions()
         if not any(str(item.get("id")) == session_id for item in session_list):
             session_list.append({
@@ -2101,6 +2168,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                     result = adapter.state()
                 elif action == "snapshot":
                     result = adapter.snapshot()
+                elif action == "watch":
+                    result = adapter.watch()
                 elif action == "capabilities":
                     result = adapter.capabilities()
                 elif action == "create":
