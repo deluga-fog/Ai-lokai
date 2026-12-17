@@ -61,7 +61,8 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(next(m for m in self.adapter.sessions()['sessions'] if m['id'] == sid)['title'], 'Первый чат')
         self.assertFalse(self.adapter.rename_session(sid, '')['ok'])
         self.assertFalse(self.adapter.rename_session('../outside', 'bad')['ok'])
-        other = self.adapter.create_session()['state']['session_id']
+        other = self.adapter.create_history_session()['state']['session_id']
+        self.assertEqual(agent.load_session(other)['title'], 'Новый чат')
         self.assertTrue(self.adapter.rename_session(other, 'Второй')['ok'])
         self.assertTrue(self.adapter.select_session(sid)['ok'])
         self.manager.busy = True

@@ -72,7 +72,19 @@ class BackendAdapter:
         return _call(read)
 
     def sessions(self):
-        return _call(lambda: _ok(sessions=self._manager.state_payload()['sessions']))
+        def read():
+            import agent
+            sessions = agent.list_sessions()
+            with self._manager.lock:
+                current = dict(self._manager.session)
+            sid = str(current.get('id', ''))
+            if not any(item.get('id') == sid for item in sessions):
+                sessions.insert(0, {'id': sid, 'title': current.get('title', ''),
+                                    'created': current.get('created', ''), 'updated': current.get('updated', ''),
+                                    'preview': agent._session_preview(current.get('messages', [])),
+                                    'count': max(0, len(current.get('messages', [])) - 1)})
+            return _ok(sessions=sessions, session_id=sid)
+        return _call(read)
 
     def capabilities(self):
         def collect():
@@ -111,6 +123,9 @@ class BackendAdapter:
 
     def select_session(self, session_id: str):
         return _call(lambda: _ok(state=self._manager.load_session(session_id)))
+
+    def create_history_session(self):
+        return _call(lambda: _ok(state=self._manager.create_history_session()))
 
     def rename_session(self, session_id: str, title: str):
         return _call(lambda: _ok(state=self._manager.rename_session(session_id, title)))

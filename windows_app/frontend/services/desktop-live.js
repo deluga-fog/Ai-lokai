@@ -61,6 +61,17 @@ export async function setGenerationLimit(value) {
 }
 function notifyTelemetry() { window.dispatchEvent(new Event('b2-telemetry')); }
 
+export async function listLiveSessions() { return api('sessions'); }
+export async function mutateLiveSession(action, fields = {}) {
+  if (!online || actionBusy || snapshot?.active || uncertain()) throw new Error('Операция сейчас недоступна. Проверьте активный запрос и историю.');
+  actionBusy = true; mutation++; render();
+  try {
+    const result = await api(action, fields);
+    if (result.state && snapshot) { snapshot.state = result.state; snapshot.active = null; snapshot.terminal = null; }
+    return result;
+  } finally { mutation++; actionBusy = false; render(); }
+}
+export async function listLiveCapabilities() { return (await api('capabilities')).capabilities; }
 async function api(action, fields = {}) {
   const response = await fetch('/api/b1', {
     method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf},

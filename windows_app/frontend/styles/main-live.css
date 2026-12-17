@@ -58,3 +58,9 @@
 .is-live .control-number-row { display:grid; grid-template-columns:minmax(80px,1fr) minmax(75px,140px); gap:12px; align-items:center; }
 .is-live .live-settings .control-number-row input[type=range] { width:100%; margin:0; }
 .is-live .live-settings .control-number-row input[type=number] { margin:0; }
+.is-live .history-entry { display:flex; justify-content:space-between; flex-wrap:wrap; gap:14px; margin:12px 0; }
+.is-live .history-entry h2 { overflow-wrap:anywhere; }
+.is-live .history-entry p { overflow-wrap:anywhere; }
+.is-live .history-entry small { color:#9eafa3; }
+.is-live .history-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.is-live .live-tools .settings-card { margin:12px 0; }

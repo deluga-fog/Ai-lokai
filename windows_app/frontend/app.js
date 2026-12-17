@@ -1,4 +1,4 @@
-import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, resetResourceTimer, saveWorkspaceRoot } from "./services/desktop-live.js";
+import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveSessions, mutateLiveSession } from "./services/desktop-live.js";
 import {
   state,
   defaults,
@@ -69,12 +69,43 @@ function liveSettings() {
   <section class="settings-card" ${pane("telemetry")}><h2>Телеметрия</h2><label><input type="checkbox" data-setting="footerVisible" ${state.settings.footerVisible ? 'checked' : ''}> Показывать нижнюю строку</label><label>Обновление экрана <select data-setting="resourceInterval">${[1,2,5,10].map(v=>`<option value="${v}" ${Number(state.settings.resourceInterval) === v ? 'selected' : ''}>${v} с</option>`).join('')}</select></label><p>Сбор выполняется раз в секунду, настройка меняет частоту отображения.</p>${Object.entries({cpu:'CPU',ram:'RAM',gpu:'GPU',vram:'VRAM',shared:'Shared GPU',temp:'Температура',compute:'Compute',power:'Мощность GPU',app:'Процесс Ai-lokai',speed:'Скорость генерации'}).map(([k,label])=>`<label><input type="checkbox" data-metric="${k}" ${state.settings.resourceMetrics[k] ? 'checked' : ''}> ${label}</label>`).join('')}</section>
   <section class="settings-card" ${pane("workspace")}><h2>Рабочая папка и инструменты</h2><p>Текущая папка: ${escapeHtml(snapshot?.state?.workspace_dir || 'неизвестна')}</p><p>Для новых чатов создаётся отдельная подпапка с ID. Существующие чаты и файлы не перемещаются. В указанной папке агент может автоматически выполнять некоторые операции; это не песочница ОС.</p><form id="live-workspace"><label>Корень рабочих папок для новых чатов <input name="root" value="${escapeHtml(snapshot?.state?.default_workspace_root || '')}" placeholder="Абсолютный путь к существующей папке"></label><button type="submit">Сохранить папку</button><button type="button" id="live-workspace-default">Использовать папку данных</button></form><p>Для текущего чата можно ограничить компоненты; включение не отменяет общих правил и подтверждений.</p><form id="live-components">${Object.entries({coding:'Код и файловые инструменты',web:'Интернет',vision:'Изображения',blender:'Blender'}).map(([key,label])=>`<label><input name="${key}" type="checkbox" ${!(snapshot?.state?.disabled_components || []).includes(key) ? 'checked' : ''}> ${label}</label>`).join('')}<button type="submit">Сохранить для чата</button></form><p>Дополнительно отключено политикой: ${escapeHtml((snapshot?.state?.effective_disabled_components || []).join(', ') || 'нет')}</p><pre>${escapeHtml(snapshot?.state?.permission_summary || '')}</pre><p>Постоянные пользовательские правила (deny → ask → allow):</p>${['deny','ask','allow'].map(k=>`<p>${k}: ${escapeHtml((snapshot?.state?.permission_policy?.[k] || []).join(', ') || 'нет')}</p>`).join('')}<p>Редактор постоянных правил разрешений — в разработке; системные запреты и запросы подтверждения продолжают действовать.</p></section></div></section>`;
 }
+function liveHistoryPage() {
+  return `<section class="section-screen live-history"><h1>История чатов</h1><p>Поиск по названию и краткому описанию. Удаляется запись чата, файлы рабочей папки остаются.</p><div class="section-toolbar"><input id="live-history-search" placeholder="Поиск в истории" aria-label="Поиск в истории"><button type="button" id="live-history-new">Новый чат</button></div><div id="live-history-list" role="status">Загрузка истории…</div></section>`;
+}
+async function mountLiveHistory() {
+  const target = document.getElementById('live-history-list');
+  try {
+    const {sessions, session_id} = await listLiveSessions();
+    if (!target?.isConnected) return;
+    const search = document.getElementById('live-history-search');
+    const paint = () => {
+      const query = search.value.trim().toLocaleLowerCase();
+      const filtered = sessions.filter(s => [s.title,s.preview,s.id].some(v => String(v || '').toLocaleLowerCase().includes(query)));
+      target.innerHTML = filtered.map(s => `<section class="settings-card history-entry"><div><h2>${escapeHtml(s.title || s.preview || 'Новый чат')}</h2><p>${escapeHtml(s.preview || '')}</p><small>${escapeHtml(s.updated || s.created || '')} · ${escapeHtml(s.count || 0)} сообщ. ${s.id === session_id ? '· текущий' : ''}</small></div><div class="history-actions"><button type="button" data-history-action="open" data-session-id="${escapeHtml(s.id)}">Открыть</button><button type="button" data-history-action="rename" data-session-id="${escapeHtml(s.id)}" data-title="${escapeHtml(s.title || '')}">Переименовать</button><button type="button" data-history-action="delete" data-session-id="${escapeHtml(s.id)}">Удалить запись</button></div></section>`).join('') || '<p>Чаты не найдены.</p>';
+    };
+    search.addEventListener('input', paint); paint();
+  } catch (_) { if (target?.isConnected) target.textContent = 'Не удалось получить историю. Проверьте связь с ядром и откройте раздел снова.'; }
+}
+function liveToolsPage() {
+  return `<section class="section-screen live-tools"><h1>Инструменты</h1><p>Фактический реестр Python для текущего чата. Доступность не отменяет разрешений и подтверждений; запуск выполняется только через ядро.</p><div id="live-tools-list" role="status">Загрузка реестра…</div></section>`;
+}
+async function mountLiveTools() {
+  const target = document.getElementById('live-tools-list');
+  try {
+    const tools = await listLiveCapabilities();
+    if (!target?.isConnected) return;
+    const reasons = {disabled_for_session:'Отключён для чата', disabled_for_project:'Отключён политикой проекта', disabled_in_mode:'Недоступен в текущем режиме', vision_not_configured:'Vision не настроен', not_installed:'Компонент не установлен'};
+    target.innerHTML = tools.map(item => `<section class="settings-card"><h2>${escapeHtml(item.id)}</h2><p>${item.available ? 'Доступен в текущем режиме' : escapeHtml(reasons[item.unavailable_reason] || item.unavailable_reason || 'Недоступен')}</p><p>${escapeHtml(item.instructions || '')}</p><p>Компонент: ${escapeHtml(item.component)} · Проверка: ${escapeHtml(item.permission)}</p>${item.skills?.length ? `<p>Skills: ${item.skills.map(escapeHtml).join(', ')}</p>` : ''}</section>`).join('') || '<p>Реестр пуст.</p>';
+  } catch (_) { if (target?.isConnected) target.textContent = 'Не удалось получить реестр. Проверьте подключение к ядру и откройте раздел снова.'; }
+}
 function renderContent() {
   document.getElementById("page-title").textContent = titleFor(state.page);
   document.getElementById("content").innerHTML =
     state.page === "chat" ? (desktopLive ? liveChatPage() : chatPage()) :
-      (desktopLive ? (state.page === "settings" ? liveSettings() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
+      (desktopLive ? (state.page === "settings" ? liveSettings() : state.page === "tools" ? liveToolsPage() : state.page === "history" ? liveHistoryPage() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
   if (desktopLive && state.page === "chat") mountLiveChat();
+  if (desktopLive && state.page === "tools") mountLiveTools();
+  if (desktopLive && state.page === "history") mountLiveHistory();
   app
     .querySelectorAll("[data-page]")
     .forEach((el) =>
@@ -124,7 +155,6 @@ function restorePanels(page) {
   shell?.classList.toggle('right-collapsed', !state.settings.rightOpen);
 }
 function navigate(page) {
-  if (desktopLive && page === "history") page = "chat";
   if (desktopLive && page !== state.page) { rememberPanels(); restorePanels(page); }
   state.page = page;
   renderContent();
@@ -308,6 +338,28 @@ function updateSetting(field) {
 }
 
 document.addEventListener("click", async (event) => {
+  const historyButton = desktopLive && event.target.closest('[data-history-action],#live-history-new');
+  if (historyButton) {
+    const action = historyButton.dataset.historyAction;
+    const sid = historyButton.dataset.sessionId;
+    let fields = {session_id:sid}, operation = action;
+    if (historyButton.id === 'live-history-new') { operation = 'create_history'; fields = {}; }
+    else if (action === 'open') operation = 'select';
+    else if (action === 'rename') {
+      const title = window.prompt('Название чата (до 120 символов)', historyButton.dataset.title || '');
+      if (title === null) return;
+      if (!title.trim() || title.trim().length > 120) { notice('Введите название длиной до 120 символов.'); return; }
+      fields.title = title;
+    } else if (action === 'delete' && !window.confirm('Удалить запись чата? Файлы рабочей папки сохранятся.')) return;
+    historyButton.disabled = true;
+    try {
+      await mutateLiveSession(operation, fields);
+      if (operation === 'select' || operation === 'create_history') navigate('chat');
+      else if (state.page === 'history') await mountLiveHistory();
+    } catch (error) { notice(`Не выполнено: ${error.message}`); }
+    finally { historyButton.disabled = false; }
+    return;
+  }
   const settingsTab = desktopLive && event.target.closest('[data-settings-tab]');
   if (settingsTab) {
     state.settings.settingsTab = settingsTab.dataset.settingsTab;

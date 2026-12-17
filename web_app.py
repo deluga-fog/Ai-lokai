@@ -1968,6 +1968,21 @@ class WebManager:
             self.session.setdefault("ui_details", [])
         return self.state_payload()
 
+    def create_history_session(self):
+        with self.lock:
+            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+                raise RuntimeError("Дождитесь завершения операции.")
+            if not agent_core.save_session(self.session):
+                raise OSError("Не удалось сохранить текущий чат.")
+            new = agent_core._new_session(getattr(self, "default_workspace_root", None))
+            new["title"] = "Новый чат"
+            if not agent_core.save_session(new):
+                raise OSError("Не удалось создать запись чата.")
+            self.session = new
+            self._attach_session_runtime()
+            self.session.setdefault("ui_details", [])
+        return self.state_payload()
+
     def rename_session(self, session_id: str, title: str):
         if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id):
             raise ValueError("Чат не найден.")
@@ -2520,6 +2535,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                 elif action == "set_generation_limit":
                     value = self.manager.set_generation_limit(data.get("max_tokens"))
                     result = {"api_version": "1.0-experimental", "ok": True, "max_tokens": value}
+                elif action == "create_history":
+                    result = adapter.create_history_session()
                 elif action == "sessions":
                     result = adapter.sessions()
                 elif action == "rename":
