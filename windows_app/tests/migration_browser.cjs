@@ -64,6 +64,12 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal(logRequests, 1);
    assert.equal(await page.locator('#live-log-text img').count(), 0);
    await page.unroute(/\/api\/logs\?/);
+   await nav('settings');
+   await page.locator('[data-settings-tab=workspace]').click();
+   await page.locator('#live-permission-restrict [name=effect]').selectOption('deny');
+   await page.locator('#live-permission-restrict [name=rule]').selectOption('class:net');
+   await page.locator('#live-permission-restrict button[type=submit]').click();
+   await page.locator('.live-policy-list code').getByText('class:net', {exact:true}).waitFor();
    await nav('chat');
    const initial = (await api('snapshot')).state;
    assert.equal(initial.vision_enabled, true, 'synthetic model/projector fixture did not activate vision');
@@ -121,6 +127,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await page.getByText('Бета проект', {exact:true}).waitFor();
    await open(state.b);
    assert.ok(!(await api('snapshot')).state.uploaded_files.some(f=>f.name === 'browser-image.png'));
+   await nav('settings'); await page.locator('[data-settings-tab=workspace]').click();
+   await page.locator('.live-policy-list code').getByText('class:net', {exact:true}).waitFor();
    await nav('projects');
    await page.getByText(`Текущая политика: ${state.projectId}`, {exact:true}).waitFor();
    const caps = await api('capabilities'); assert.ok(!caps.tools.includes('web_search') && !caps.tools.includes('run_command'));

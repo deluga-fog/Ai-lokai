@@ -3981,6 +3981,7 @@ WORKSPACE_TEXT_MAX_BYTES = 8 * 1024 * 1024
 # ls/find целиком на все файлы, а не по одному запросу на файл.
 
 PERMISSIONS_FILE = RUNTIME_PATHS.permissions_file()
+_PERMISSION_POLICY_LOCK = threading.RLock()
 
 # Эти запреты действуют всегда, даже в режиме --yolo, и их нельзя "переразрешить".
 DEFAULT_DENY = [
@@ -4065,38 +4066,103 @@ GIT_DELETE = {"reset", "clean", "rm"}
 
 
 def _load_policy() -> dict:
-    data = {}
-    try:
-        raw = PERMISSIONS_FILE.read_text(encoding="utf-8")
-        data = json.loads(raw)
-        if not isinstance(data, dict):
-            data = {}
-    except (OSError, ValueError):
+    with _PERMISSION_POLICY_LOCK:
         data = {}
-    pol = {"allow": [str(x) for x in (data.get("allow") or [])],
-           "ask": [str(x) for x in (data.get("ask") or [])],
-           "deny": [str(x) for x in (data.get("deny") or [])]}
-    return pol
-
+        try:
+            raw = PERMISSIONS_FILE.read_text(encoding="utf-8")
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                data = {}
+        except (OSError, ValueError):
+            data = {}
+        pol = {"allow": [str(x) for x in (data.get("allow") or [])],
+               "ask": [str(x) for x in (data.get("ask") or [])],
+               "deny": [str(x) for x in (data.get("deny") or [])]}
+        return pol
 
 def _save_policy(pol: dict) -> str:
-    data = {
-        "_комментарий": ("Правила как в Claude Code: проверяются deny -> ask -> allow, "
-                        "первое совпадение выигрывает. Примеры: "
-                        "\"class:read\" (все команды чтения), \"Bash(ls *)\", "
-                        "\"Bash(git status)\", \"class:delete\" в deny."),
-        "allow": pol["allow"],
-        "ask": pol["ask"],
-        "deny": [r for r in pol["deny"] if r not in DEFAULT_DENY],
-    }
-    try:
-        PERMISSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = PERMISSIONS_FILE.with_name(PERMISSIONS_FILE.name + ".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, PERMISSIONS_FILE)
-        return ""
-    except OSError as e:
-        return f"не смог записать {PERMISSIONS_FILE}: {e}"
+    with _PERMISSION_POLICY_LOCK:
+        data = {
+            "_комментарий": ("Правила как в Claude Code: проверяются deny -> ask -> allow, "
+                            "первое совпадение выигрывает. Примеры: "
+                            "\"class:read\" (все команды чтения), \"Bash(ls *)\", "
+                            "\"Bash(git status)\", \"class:delete\" в deny."),
+            "allow": pol["allow"],
+            "ask": pol["ask"],
+            "deny": [r for r in pol["deny"] if r not in DEFAULT_DENY],
+        }
+        try:
+            PERMISSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = PERMISSIONS_FILE.with_name(PERMISSIONS_FILE.name + ".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, PERMISSIONS_FILE)
+            return ""
+        except OSError as e:
+            return f"не смог записать {PERMISSIONS_FILE}: {e}"
+
+_PERMISSION_POLICY_MAX_BYTES = 256 * 1024
+_PERMISSION_RULE_MAX_CHARS = 512
+
+
+def update_user_permission_policy(action: str, effect: str = "", rule: str = "") -> dict:
+    """Apply only conservative Desktop permission changes.
+
+    The UI may add class-wide ask/deny rules or revoke an allow rule. It cannot
+    add grants or remove asks/denies, and the permanent DEFAULT_DENY remains
+    outside this editable policy. Malformed files are never overwritten.
+    """
+    if not isinstance(action, str) or not isinstance(effect, str) or not isinstance(rule, str):
+        raise ValueError("invalid policy update")
+    if len(rule) > _PERMISSION_RULE_MAX_CHARS or any(ord(ch) < 32 for ch in rule):
+        raise ValueError("invalid permission rule")
+    with _PERMISSION_POLICY_LOCK:
+        try:
+            if PERMISSIONS_FILE.stat().st_size > _PERMISSION_POLICY_MAX_BYTES:
+                raise ValueError("permission policy exceeds safe size")
+            raw_text = PERMISSIONS_FILE.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raw = {}
+        except OSError as exc:
+            raise OSError("permission policy unavailable") from exc
+        else:
+            if len(raw_text.encode("utf-8")) > _PERMISSION_POLICY_MAX_BYTES:
+                raise ValueError("permission policy exceeds safe size")
+            try:
+                raw = json.loads(raw_text)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("permission policy is malformed; refusing to overwrite") from exc
+            if not isinstance(raw, dict):
+                raise ValueError("permission policy is malformed; refusing to overwrite")
+        policy = {}
+        for key in ("allow", "ask", "deny"):
+            value = raw.get(key, [])
+            if not isinstance(value, list) or len(value) > 500 or any(
+                    not isinstance(item, str) or len(item) > _PERMISSION_RULE_MAX_CHARS
+                    or any(ord(ch) < 32 for ch in item) for item in value):
+                raise ValueError("permission policy is malformed; refusing to overwrite")
+            policy[key] = list(value)
+
+        if action == "add_restriction":
+            if effect not in ("ask", "deny"):
+                raise ValueError("Desktop can only add ask/deny rules")
+            classes = set(CLASS_ORDER)
+            if rule not in {"class:" + name for name in classes}:
+                raise ValueError("Only known class rules can be added from Desktop")
+            if rule not in policy[effect]:
+                if len(policy[effect]) >= 500:
+                    raise ValueError("permission policy has reached its rule limit")
+                policy[effect].append(rule)
+        elif action == "revoke_allow":
+            if effect or not rule or rule not in policy["allow"]:
+                raise ValueError("allow rule not found")
+            policy["allow"] = [item for item in policy["allow"] if item != rule]
+        else:
+            raise ValueError("unsupported permission policy operation")
+
+        error = _save_policy(policy)
+        if error:
+            raise OSError("permission policy could not be saved")
+        return policy
 
 
 def _cmd_exe_quoting() -> bool:
@@ -5084,37 +5150,40 @@ def ask_permission(command: str, an: dict, why: str) -> str:
     if ans in ("n", "no", "нет", "д", "q"):
         return "denied"
     if ans in ("d", "deny"):
-        pol = _load_policy()
-        for sub, _p, _c, _d in an["parts"]:
-            if sub not in pol["deny"]:
-                pol["deny"].append(sub)
-        err = _save_policy(pol)
+        with _PERMISSION_POLICY_LOCK:
+            pol = _load_policy()
+            for sub, _p, _c, _d in an["parts"]:
+                if sub not in pol["deny"]:
+                    pol["deny"].append(sub)
+            err = _save_policy(pol)
         print(_paint("  Запрещено навсегда." + (f" ({err})" if err else f" Записано в {PERMISSIONS_FILE}"), "31"))
         return "denied"
     if ans in ("a", "always"):
         if not any(key == "a" for key, _label in items):
             return "denied"
-        pol = _load_policy()
-        rule = "class:" + an["klass"]
-        if rule not in pol["allow"]:
-            pol["allow"].append(rule)
-        err = _save_policy(pol)
+        with _PERMISSION_POLICY_LOCK:
+            pol = _load_policy()
+            rule = "class:" + an["klass"]
+            if rule not in pol["allow"]:
+                pol["allow"].append(rule)
+            err = _save_policy(pol)
         print(_paint(f"  Класс «{CLASS_RU.get(an['klass'], an['klass'])}» разрешён навсегда."
                      + (f" ({err})" if err else f" Правило {rule} в {PERMISSIONS_FILE}"), "32"))
         return "allowed"
     if ans in ("b", "both", "prefix"):
         if not any(key == "b" for key, _label in items):
             return "denied"
-        pol = _load_policy()
-        added = []
-        for _sub, prog, _c, _d in an["parts"]:
-            if not prog:
-                continue
-            rule = f"Bash({prog} *)"
-            if rule not in pol["allow"]:
-                pol["allow"].append(rule)
-                added.append(rule)
-        err = _save_policy(pol)
+        with _PERMISSION_POLICY_LOCK:
+            pol = _load_policy()
+            added = []
+            for _sub, prog, _c, _d in an["parts"]:
+                if not prog:
+                    continue
+                rule = f"Bash({prog} *)"
+                if rule not in pol["allow"]:
+                    pol["allow"].append(rule)
+                    added.append(rule)
+            err = _save_policy(pol)
         print(_paint("  Разрешено навсегда: " + (", ".join(added) if added else "(уже было)")
                      + (f" ({err})" if err else ""), "32"))
         return "allowed"

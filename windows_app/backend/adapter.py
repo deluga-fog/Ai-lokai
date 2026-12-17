@@ -96,6 +96,18 @@ class BackendAdapter:
                            capabilities=capabilities, scope='session_model_schemas', project_isolation=False)
         return _call(collect)
 
+    def update_permission_policy(self, action: str, effect: str = "", rule: str = ""):
+        def update():
+            import agent
+            with self._manager.lock:
+                if (self._manager.busy or self._manager.translation_busy
+                        or getattr(self._manager, "voice_busy", False)):
+                    raise RuntimeError("permission policy cannot change during an active operation")
+                policy = agent.update_user_permission_policy(action, effect, rule)
+            return _ok(permission_policy=policy, scope="global_installation",
+                       editable_operations=["add_ask", "add_deny", "revoke_allow"])
+        return _call(update)
+
     def set_session_disabled_components(self, session_id: str, disabled: list[str]):
         return _call(lambda: _ok(session_id=session_id,
                                  disabled_components=self._manager.set_session_disabled_components(session_id, disabled)))

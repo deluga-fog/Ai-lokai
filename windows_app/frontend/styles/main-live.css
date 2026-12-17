@@ -72,3 +72,8 @@
 .is-live .b1-file-controls #b1-files > div { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:3px 0; }
 .is-live .live-diagnostics .settings-card { margin:12px 0; }
 .is-live .live-diagnostics pre { max-height:360px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; background:#141a17; padding:10px; user-select:text; }
+
+.is-live .live-policy-list { padding-left:18px; overflow-wrap:anywhere; }
+.is-live .live-policy-list li { margin:6px 0; }
+.is-live #live-permission-restrict { display:flex; flex-wrap:wrap; align-items:end; gap:10px; margin:10px 0; }
+.is-live #live-permission-restrict label { display:grid; gap:4px; }

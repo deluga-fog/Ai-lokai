@@ -36,6 +36,12 @@ export async function saveWorkspaceRoot(root) {
   if (snapshot?.state) snapshot.state.default_workspace_root = result.root;
   notifyTelemetry();
 }
+export async function updatePermissionPolicy(operation, effect = '', rule = '') {
+  const result = await api('update_permission_policy', {operation, effect, rule});
+  if (snapshot?.state) snapshot.state.permission_policy = result.permission_policy;
+  notifyTelemetry();
+  return result.permission_policy;
+}
 export async function saveSessionComponents(disabled) {
   const result = await api('set_session_components', {session_id:snapshot?.state?.session_id, disabled});
   snapshot.state.disabled_components = result.disabled_components;

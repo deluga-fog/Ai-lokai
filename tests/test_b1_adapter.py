@@ -21,6 +21,7 @@ class AdapterTests(unittest.TestCase):
         root = Path(self.tmp.name)
         self.patches = [
             mock.patch.dict(os.environ, {'AI_CHAT_DIR': str(root / 'chats')}),
+            mock.patch.object(agent, 'PERMISSIONS_FILE', root / 'permissions.json'),
             mock.patch.object(agent, 'AGENT_WORKSPACE_DIR', root / 'workspaces'),
             mock.patch.object(agent, 'WEB_MODE', False),
             mock.patch.object(agent, 'WEB_EVENT_HOOK', None),
@@ -76,6 +77,36 @@ class AdapterTests(unittest.TestCase):
         self.assertFalse(self.adapter.delete_session('../outside')['ok'])
         self.assertTrue(self.adapter.select_session(other)['ok'])
         self.assertEqual(agent.load_session(other)['title'], 'Второй')
+
+    def test_desktop_permission_editor_only_makes_restrictive_changes(self):
+        policy_file = Path(agent.PERMISSIONS_FILE)
+        policy_file.parent.mkdir(parents=True, exist_ok=True)
+        policy_file.write_text(json.dumps({'allow':['class:delete'], 'ask':[], 'deny':[]}), encoding='utf-8')
+        self.assertEqual(agent.permission_decision('rm target.txt', Path(self.tmp.name))[0], 'allow')
+        revoked = self.adapter.update_permission_policy('revoke_allow', '', 'class:delete')
+        self.assertTrue(revoked['ok'], revoked)
+        self.assertEqual(agent.permission_decision('rm target.txt', Path(self.tmp.name))[0], 'ask')
+        asks = self.adapter.update_permission_policy('add_restriction', 'ask', 'class:delete')
+        self.assertTrue(asks['ok'], asks)
+        self.assertEqual(agent.permission_decision('rm target.txt', Path(self.tmp.name))[0], 'ask')
+        ask_file_before = policy_file.read_text(encoding='utf-8')
+        self.assertFalse(self.adapter.update_permission_policy('remove_restriction', 'ask', 'class:delete')['ok'])
+        self.assertEqual(policy_file.read_text(encoding='utf-8'), ask_file_before)
+        restricted = self.adapter.update_permission_policy('add_restriction', 'deny', 'class:net')
+        self.assertTrue(restricted['ok'], restricted)
+        self.assertIn('class:net', restricted['permission_policy']['deny'])
+        self.assertEqual(agent.permission_decision('curl https://example.invalid')[0], 'deny')
+        self.assertEqual(agent.permission_decision('rm -rf /')[0], 'deny')
+        before = policy_file.read_text(encoding='utf-8')
+        self.assertFalse(self.adapter.update_permission_policy('add_restriction', 'allow', 'class:net')['ok'])
+        self.assertEqual(policy_file.read_text(encoding='utf-8'), before)
+        self.manager.busy = True
+        self.assertFalse(self.adapter.update_permission_policy('add_restriction', 'deny', 'class:write')['ok'])
+        self.manager.busy = False
+        self.assertEqual(policy_file.read_text(encoding='utf-8'), before)
+        policy_file.write_text('{broken', encoding='utf-8')
+        self.assertFalse(self.adapter.update_permission_policy('add_restriction', 'deny', 'class:write')['ok'])
+        self.assertEqual(policy_file.read_text(encoding='utf-8'), '{broken')
 
     def test_desktop_vision_attachment_and_project_gate_in_model_call(self):
         sid = self.adapter.state()['state']['session_id']

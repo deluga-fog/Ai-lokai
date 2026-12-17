@@ -2534,6 +2534,9 @@ class RequestHandler(BaseHTTPRequestHandler):
                               "root": self.manager.set_default_workspace_root(data.get("root"))}
                 elif action == "set_session_components":
                     result = adapter.set_session_disabled_components(data.get("session_id", ""), data.get("disabled"))
+                elif action == "update_permission_policy":
+                    result = adapter.update_permission_policy(data.get("operation", ""),
+                                                              data.get("effect", ""), data.get("rule", ""))
                 elif action == "set_connection":
                     result = {"api_version": "1.0-experimental", "ok": True,
                               "connection": self.manager.set_local_connection(data.get("base_url"), data.get("model"))}
