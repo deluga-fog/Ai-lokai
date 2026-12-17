@@ -8,6 +8,7 @@ import socketserver
 import subprocess
 import sys
 import tempfile
+import time
 import threading
 import urllib.error
 import urllib.request
@@ -19,14 +20,26 @@ ROOT = Path(__file__).resolve().parents[2]
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_): pass
     def do_GET(self):
-        body = b'{"data":[{"id":"synthetic-b2-model"}]}'
+        body = (b'{"value":16384}' if self.path == '/api/extra/true_max_context_length'
+                else b'{"data":[{"id":"synthetic-b2-model"}]}')
         self.send_response(200); self.send_header('Content-Type','application/json')
         self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.server.inputs.append(payload)
         messages = payload.get('messages', [])
         tool_result = any('Результат инструмента run_command:' in str(m.get('content', '')) for m in messages)
         last_user = next((m.get('content', '') for m in reversed(messages) if m.get('role') == 'user'), '')
+        if last_user == 'incremental':
+            self.send_response(200); self.send_header('Content-Type','text/event-stream'); self.end_headers()
+            try:
+                for count in (10, 30):
+                    data = {'choices':[{'delta':{'content':'x'},'finish_reason':None}], 'usage':{'completion_tokens':count}}
+                    self.wfile.write(('data: '+json.dumps(data)+'\n\n').encode()); self.wfile.flush(); time.sleep(1.1)
+                data = {'choices':[{'delta':{},'finish_reason':'stop'}], 'usage':{'prompt_tokens':12,'completion_tokens':30,'total_tokens':42}}
+                self.wfile.write(('data: '+json.dumps(data)+'\n\ndata: [DONE]\n\n').encode()); self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError): pass
+            return
         if last_user == 'test tool' and not tool_result:
             chunks = [{'choices':[{'delta':{'content':'<tool>{\"name\":\"run_command\",\"args\":{\"command\":\"echo b2synthetic\"}}</tool>'},'finish_reason':'stop'}]}]
         else:
@@ -48,6 +61,7 @@ class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 def main():
     # Refuse to use or contact an existing service. Binding must succeed first.
     provider = Server(('127.0.0.1',5001), Handler)
+    provider.inputs = []
     thread = threading.Thread(target=provider.serve_forever,daemon=True); thread.start()
     try:
         with tempfile.TemporaryDirectory() as tmp:
@@ -78,6 +92,7 @@ def main():
                 if not found.wait(15): raise RuntimeError('launcher failed: '+''.join(output))
                 subprocess.run(['node',str(ROOT/'windows_app/tests/b2_local_browser.cjs')],env=env,check=True,timeout=45)
                 assert list((copy/'B2_DATA'/'chats').glob('*.json'))
+                assert any(item.get('max_tokens') == 96 for item in provider.inputs), provider.inputs
                 assert not (copy/'chats').exists()
             finally:
                 proc.terminate()

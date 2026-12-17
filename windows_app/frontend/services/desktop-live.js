@@ -6,7 +6,21 @@ const byId = (id) => document.getElementById(id);
 const uncertaintyKey = 'b1-main-uncertain-send';
 let snapshot = null, online = false, actionBusy = false, timer = null, polling = false;
 let lastError = '', permissionInFlight = false, mutation = 0;
-let readinessTimer = null;
+let readinessTimer = null, resourceTimer = null;
+let providerInfo = null, resourceInfo = null, contextSize = null;
+const generationHistory = [];
+export function liveTelemetry() {
+  const active = snapshot?.active;
+  if (active && Number.isFinite(active.elapsed_seconds) && !Number.isFinite(active._observed)) active._observed = performance.now();
+  const elapsed = active && Number.isFinite(active._observed) ? active.elapsed_seconds + (performance.now()-active._observed)/1000 : null;
+  return {provider:providerInfo, resources:resourceInfo, snapshot, elapsed, contextSize, generationHistory};
+}
+export async function setGenerationLimit(value) {
+  const result = await api('set_generation_limit', {max_tokens:value});
+  if (snapshot?.state) snapshot.state.generation_limit = result.max_tokens;
+  notifyTelemetry();
+}
+function notifyTelemetry() { window.dispatchEvent(new Event('b2-telemetry')); }
 
 async function api(action, fields = {}) {
   const response = await fetch('/api/b1', {
@@ -75,25 +89,48 @@ function renderDetails(node, details = {}) {
         [args, tool.streamText, tool.result].filter(Boolean).join('\n\n'));
   });
   const u = details.usage || {};
-  const parts = [['prompt_tokens', 'промпт'], ['completion_tokens', 'ответ'], ['total_tokens', 'всего']]
+  const parts = [['prompt_tokens', 'промпт'], ['completion_tokens', 'ответ'], ['total_tokens', 'всего'], ['reasoning_tokens', 'thinking']]
     .filter(([key]) => Number.isInteger(u[key]) && u[key] >= 0).map(([key, label]) => `${label}: ${u[key]}`);
   if (parts.length) {
     const stat = document.createElement('small'); stat.textContent = `Токены провайдера — ${parts.join(' · ')}`;
     node.append(stat);
   }
+  const m = details.metrics || {};
+  const timing = [];
+  if (Number.isFinite(m.elapsed_seconds)) timing.push(`всего ${m.elapsed_seconds.toFixed(2)} с`);
+  if (Number.isFinite(m.first_chunk_seconds)) timing.push(`первый фрагмент ${m.first_chunk_seconds.toFixed(2)} с (не TTFT)`);
+  if (Number.isFinite(m.approx_generation_tps)) timing.push(`~${m.approx_generation_tps.toFixed(1)} ток/с после первого фрагмента`);
+  if (details.finish_reason) timing.push(`завершение: ${details.finish_reason}`);
+  if (timing.length) { const p = document.createElement('p'); p.textContent = timing.join(' · '); node.append(p); }
 }
 async function checkProvider() {
   try {
     const response = await fetch('/api/ready', {cache:'no-store'});
     const data = await response.json();
+    providerInfo = data;
+    if (data.ready) {
+      try { const ctx = await fetch('/api/local-context', {cache:'no-store'}); contextSize = (await ctx.json()).context_size; }
+      catch (_) { contextSize = null; }
+    } else contextSize = null;
+    notifyTelemetry();
     if (byId('b1-provider')) setPlainText(byId('b1-provider'), data.ready
       ? `KoboldCpp доступен${data.model_id ? ' · модель: ' + data.model_id : ' · модель не сообщила имя'}`
       : 'KoboldCpp недоступен. Запустите сервер и дождитесь загрузки модели.');
   } catch (_) {
+    providerInfo = {ready:false}; notifyTelemetry();
     if (byId('b1-provider')) setPlainText(byId('b1-provider'), 'Не удалось проверить KoboldCpp.');
   }
 }
 
+async function checkResources() {
+  const live = snapshot?.active?.live_metrics;
+  const rate = live && Number.isFinite(live.current_tps) && performance.now() - live._receivedAt < 3000 ? live.current_tps : null;
+  generationHistory.push(rate); if (generationHistory.length > 120) generationHistory.shift();
+  try {
+    const response = await fetch('/api/resources', {cache:'no-store'});
+    resourceInfo = await response.json(); notifyTelemetry();
+  } catch (_) { resourceInfo = null; notifyTelemetry(); }
+}
 function setMessageText(node, text) {
   const content = node.querySelector('.message-text');
   text = String(text || '');
@@ -178,6 +215,7 @@ function reconcileSessions(container, sessions, selected, locked) {
 }
 
 function render() {
+  notifyTelemetry();
   if (!byId('b1-chat')) return;
   setPlainText(byId('b1-status'), statusText());
   const locked = !online || actionBusy || Boolean(snapshot?.active) || uncertain();
@@ -231,8 +269,10 @@ function applyEvents(events) {
         active.reasoning = (existing + (existing ? '\n\n--- следующий ответ модели ---\n\n' : '') + full).slice(-24000);
       }
     } else if (event.type === 'generation_usage') {
-      active.usage = Object.fromEntries(['prompt_tokens','completion_tokens','total_tokens']
-        .filter(key => Number.isInteger(event[key]) && event[key] >= 0).map(key => [key,event[key]]));
+      active.usage = {...(active.usage || {}), ...Object.fromEntries(['prompt_tokens','completion_tokens','total_tokens','reasoning_tokens']
+        .filter(key => Number.isInteger(event[key]) && event[key] >= 0).map(key => [key,event[key]]))};
+    } else if (event.type === 'generation_live_metrics') {
+      active.live_metrics = {completion_tokens:event.completion_tokens, current_tps:event.current_tps, _receivedAt:performance.now()};
     } else if (event.type === 'tool_start') {
       active.tools = [...(active.tools || []), {id:event.id, name:event.name, args:event.args, status:'running'}];
     } else if (event.type === 'tool_end') {
@@ -292,6 +332,7 @@ export function mountLiveChat() {
   render();
   checkProvider();
   if (!readinessTimer) readinessTimer = setInterval(checkProvider, 10000);
+  if (!resourceTimer) { checkResources(); resourceTimer = setInterval(checkResources, 1000); }
   if (!polling && !timer) poll();
 }
 async function operation(action, fields = {}) {
@@ -328,7 +369,7 @@ if (desktopLive) {
       snapshot.state.messages = [...(snapshot.state.messages || []), {role:'user', content:text}];
       snapshot.state.busy = true;
       snapshot.active = {session_id:result.session_id, request_id:result.request_id,
-                         answer:'', reasoning:'', permission:null};
+                         answer:'', reasoning:'', permission:null, elapsed_seconds:0, _observed:performance.now()};
       snapshot.cursor = result.event_cursor;
       snapshot.terminal = null;
       const session = (snapshot.state.sessions || []).find(item => item.id === result.session_id);

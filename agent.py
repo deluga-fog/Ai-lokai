@@ -379,7 +379,7 @@ except Exception:
     pass
 
 # Включаем ANSI-цвета в современной консоли Windows.
-if os.name == "nt":
+if os.name == "nt" and os.environ.get("AI_DESKTOP_WINDOWED") != "1":
     try:
         os.system("")
     except Exception:
@@ -1699,8 +1699,10 @@ def _kill_command_tree(proc) -> None:
     """Остановить оболочку и её дочерние процессы (насколько позволяет ОС)."""
     try:
         if os.name == "nt":
+            quiet_flags = ({"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+                           if os.environ.get("AI_DESKTOP_WINDOWED") == "1" else {})
             result = subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                                    capture_output=True, text=True, timeout=10)
+                                    capture_output=True, text=True, timeout=10, **quiet_flags)
             if result.returncode != 0:
                 proc.kill()
         else:
@@ -1730,7 +1732,8 @@ def _run_live(command: str, env: dict, workspace_dir: Path | str | None = None):
     proc = subprocess.Popen(shell_command, shell=True, cwd=str(workspace),
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             env=env, encoding="utf-8", errors="replace",
-                            start_new_session=(os.name != "nt"))
+                            start_new_session=(os.name != "nt"),
+                            creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.environ.get("AI_DESKTOP_WINDOWED") == "1" and os.name == "nt" else 0))
     if WEB_MODE:
         with _WEB_IO_LOCK:
             _WEB_CURRENT_COMMAND = proc
@@ -1815,6 +1818,7 @@ class _StreamProgress:
         self.last_at = None
         self.ttft = 0.0
         self._thread = None
+        self._last_usage_sample = None
 
     def start(self):
         self._thread = threading.Thread(target=contextvars.copy_context().run, args=(self._loop,), daemon=True)
@@ -1845,7 +1849,7 @@ class _StreamProgress:
         else:
             label = f"ответ ~{self.chunks} фрагм."
         if self._speed_measurable():
-            label += f" · {self.tokens / self._stream_span():.1f} ток/с"
+            label += f" · ~{self.tokens / self._stream_span():.1f} ток/с (оценка)"
         else:
             label += " · скорость пока не измерена"
         return f"  ... {label} · {elapsed:.0f} с"
@@ -1872,23 +1876,48 @@ class _StreamProgress:
         if not self.tokens_exact:
             self.tokens += n
 
+    def observe_usage(self, count: int):
+        """Speed only from successive provider token counts, never SSE chunks."""
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            return
+        now = time.perf_counter()
+        previous = self._last_usage_sample
+        event = {"completion_tokens": count}
+        if previous is not None:
+            delta = now - previous[0]
+            if delta >= 0.5 and count >= previous[1]:
+                event["current_tps"] = (count - previous[1]) / delta
+            if count < previous[1] or delta >= 0.5:
+                self._last_usage_sample = (now, count)
+        else:
+            self._last_usage_sample = (now, count)
+        _ui_event("generation_live_metrics", **event)
+
     def done(self, ok: bool = True):
         self.stop.set()
         if self._thread is not None:
             self._thread.join(timeout=0.3)
         LIVE_AREA.clear()
+        ended = time.perf_counter()
+        elapsed = max(0.0, ended - self.started)
+        elapsed_after_first = max(0.0, ended - self.first_at) if self.first_at is not None else None
+        metrics = {"elapsed_seconds": elapsed,
+                   "first_chunk_seconds": self.ttft if self.first_at is not None else None}
+        if self.tokens_exact:
+            metrics["completion_tokens"] = self.tokens
+            if self.chunks > 1 and elapsed_after_first and elapsed_after_first >= 0.5:
+                metrics["approx_generation_tps"] = self.tokens / elapsed_after_first
+        _ui_event("generation_metrics", **metrics)
         if not ok or self.first_at is None or not self.tokens:
             return
-        elapsed = time.perf_counter() - self.started
         parts = []
         measurable = self._speed_measurable()
         if self.prompt_tokens:
-            speed = f" ({self.prompt_tokens / self.ttft:.1f} ток/с)" if self.ttft >= 0.5 else ""
-            parts.append(f"промпт {self.prompt_tokens} ток{speed}")
+            parts.append(f"промпт {self.prompt_tokens} ток")
         unit = "ток" if self.tokens_exact else "фрагм. потока"
         parts.append(f"ответ {self.tokens} {unit}")
         if measurable:
-            parts.append(f"{self.tokens / self._stream_span():.1f} ток/с")
+            parts.append(f"~{self.tokens / self._stream_span():.1f} ток/с (оценка)")
         else:
             parts.append("скорость ответа не измерена потоком")
         parts.append(f"{elapsed:.1f} с")
@@ -2345,15 +2374,23 @@ def _stream_chat_read(req, timeout, progress, cancel):
                     exact_usage = {key: value for key, value in usage.items()
                                    if key in {"prompt_tokens", "completion_tokens", "total_tokens"}
                                    and isinstance(value, int) and not isinstance(value, bool) and value >= 0}
+                    details = usage.get("completion_tokens_details")
+                    if isinstance(details, dict):
+                        thinking = details.get("reasoning_tokens")
+                        if isinstance(thinking, int) and not isinstance(thinking, bool) and thinking >= 0:
+                            exact_usage["reasoning_tokens"] = thinking
                     if exact_usage:
                         _ui_event("generation_usage", **exact_usage)
                 else:
                     usage = {}
-                if usage.get("prompt_tokens"):
-                    progress.prompt_tokens = int(usage["prompt_tokens"])
-                if usage.get("completion_tokens") is not None:
-                    progress.tokens = int(usage["completion_tokens"])
+                prompt_count = usage.get("prompt_tokens")
+                if isinstance(prompt_count, int) and not isinstance(prompt_count, bool) and prompt_count >= 0:
+                    progress.prompt_tokens = prompt_count
+                count = usage.get("completion_tokens")
+                if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+                    progress.tokens = count
                     progress.tokens_exact = True
+                    progress.observe_usage(count)
                 for choice in obj.get("choices") or []:
                     if choice.get("finish_reason") is not None:
                         finish_reason = choice["finish_reason"]
@@ -2989,7 +3026,8 @@ def fetch(url, data=None, headers=None, timeout=TIMEOUT):
                 cmd += ["--data-urlencode", f"{k}={v}"]
         cmd.append(url)
         try:
-            p = subprocess.run(cmd, capture_output=True, timeout=timeout + 10)
+            p = subprocess.run(cmd, capture_output=True, timeout=timeout + 10,
+                               creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.environ.get("AI_DESKTOP_WINDOWED") == "1" and os.name == "nt" else 0))
             if p.returncode == 63:  # --max-filesize сработал
                 return "__ERR__страница больше 5 МБ, загрузка остановлена", 0
             if p.returncode == 0:
@@ -6116,7 +6154,8 @@ def tool_run_tests(path: str = "", yolo: bool = False,
     started = time.perf_counter()
     try:
         r = subprocess.run(cmd, shell=True, cwd=str(base), env=env, capture_output=True,
-                           text=True, encoding="utf-8", errors="replace", timeout=TEST_TIMEOUT)
+                           text=True, encoding="utf-8", errors="replace", timeout=TEST_TIMEOUT,
+                           creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.environ.get("AI_DESKTOP_WINDOWED") == "1" and os.name == "nt" else 0))
     except subprocess.TimeoutExpired:
         _print_command_status(False, time.perf_counter() - started, "", error_label="таймаут тестов")
         return f"ТЕСТЫ НЕ ЗАВЕРШИЛИСЬ за {TEST_TIMEOUT} с. Считать их пройденными НЕЛЬЗЯ."

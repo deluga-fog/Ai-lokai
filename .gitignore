@@ -54,3 +54,11 @@ venv/
 
 # Generated local B2 source archive
 /B2_DESKTOP_TEST.zip
+
+# Local Windows build workspace
+/.b21-bootstrap/
+/.b21-build-env/
+/.b21-build-work/
+/b21-build-output/
+
+/B21_BUILD_SOURCE.zip

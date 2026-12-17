@@ -1,4 +1,4 @@
-import { desktopLive, liveChatPage, mountLiveChat, newLiveChat } from "./services/desktop-live.js";
+import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, setGenerationLimit } from "./services/desktop-live.js";
 import {
   state,
   defaults,
@@ -37,6 +37,7 @@ const app = document.getElementById("app");
 function renderShell() {
   app.innerHTML = shell();
   if (desktopLive) {
+    app.querySelector('.desktop-shell').classList.add('is-live');
     app.querySelector('.brand-version').textContent = 'B1 · локально';
     app.querySelector('.preview-badge').textContent = 'B1 · ЛОКАЛЬНЫЙ ЧАТ';
     app.querySelector('.side-status strong').textContent = 'Локальное ядро';
@@ -51,7 +52,8 @@ function renderShell() {
 function renderContent() {
   document.getElementById("page-title").textContent = titleFor(state.page);
   document.getElementById("content").innerHTML =
-    state.page === "chat" ? (desktopLive ? liveChatPage() : chatPage()) : sectionPage(state.page);
+    state.page === "chat" ? (desktopLive ? liveChatPage() : chatPage()) :
+      (desktopLive ? '<section class="section-screen"><h1>Недоступно</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>' : sectionPage(state.page));
   if (desktopLive && state.page === "chat") mountLiveChat();
   app
     .querySelectorAll("[data-page]")
@@ -65,6 +67,21 @@ function renderContent() {
 function renderPanel() {
   document.getElementById("work-panel").innerHTML = workPanel();
 }
+window.addEventListener('b2-telemetry', () => {
+  if (!desktopLive) return;
+  const {provider, resources} = liveTelemetry();
+  const last = resources?.samples?.at(-1) || {};
+  const pct = x => typeof x === 'number' ? `${x.toFixed(0)}%` : '—';
+  const mem = (a,b) => typeof a === 'number' && typeof b === 'number' ? `${(a/1073741824).toFixed(1)}/${(b/1073741824).toFixed(1)} ГБ` : '—';
+  const footer = app.querySelector('.footer');
+  if (footer) {
+    footer.children[0].textContent = provider?.ready ? (provider.model_id || 'Модель подключена') : 'Модель недоступна';
+    footer.children[1].textContent = `CPU ${pct(last.cpu_percent)} | RAM ${mem(last.ram_used,last.ram_total)} | GPU ${pct(last.gpu_percent)} | VRAM ${mem(last.vram_used,last.vram_total)} | Shared ${typeof last.shared_gpu_bytes === 'number' ? (last.shared_gpu_bytes/1073741824).toFixed(1)+' ГБ' : '—'} | ${pct(last.gpu_temp_c).replace('%','°C')}`;
+    footer.children[1].setAttribute('role','button'); footer.children[1].setAttribute('tabindex','0');
+    footer.children[1].setAttribute('aria-label','Открыть ресурсы');
+  }
+  if (document.getElementById('work-panel') && !document.activeElement?.closest('#b2-limit')) renderPanel();
+});
 function navigate(page) {
   if (desktopLive && page === "history") page = "chat";
   state.page = page;
@@ -243,6 +260,12 @@ function updateSetting(field) {
 }
 
 document.addEventListener("click", async (event) => {
+  if (desktopLive && event.target.closest('.footer > span:nth-child(2)')) {
+    state.rightTab = 'resources';
+    if (!state.settings.rightOpen) togglePanel('right');
+    renderPanel();
+    return;
+  }
   const page = event.target.closest("[data-page]");
   if (page) {
     navigate(page.dataset.page);
@@ -534,3 +557,19 @@ document.addEventListener("paste", (event) => {
   }
 });
 renderShell();
+
+document.addEventListener('submit', async event => {
+  if (!desktopLive || event.target.id !== 'b2-limit') return;
+  event.preventDefault();
+  const text = document.getElementById('b2-limit-value').value.trim();
+  const value = text === '' ? null : Number(text);
+  if (value !== null && (!Number.isInteger(value) || value < 1 || value > 131072)) { notice('Введите число от 1 до 131072.'); return; }
+  try { await setGenerationLimit(value); notice('Лимит сохранён для следующих запросов.'); }
+  catch (_) { notice('Не удалось сохранить лимит. Дождитесь завершения генерации.'); }
+});
+
+document.addEventListener('keydown', event => {
+  if (desktopLive && event.target.matches('.footer > span:nth-child(2)') && ['Enter',' '].includes(event.key)) {
+    event.preventDefault(); event.target.click();
+  }
+});

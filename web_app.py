@@ -447,8 +447,16 @@ def _history_for_ui(session: dict) -> list[dict]:
             usage = record.get("usage")
             if isinstance(usage, dict):
                 details["usage"] = {key: value for key, value in usage.items()
-                                    if key in {"prompt_tokens", "completion_tokens", "total_tokens"}
+                                    if key in {"prompt_tokens", "completion_tokens", "total_tokens", "reasoning_tokens"}
                                     and isinstance(value, int) and not isinstance(value, bool) and value >= 0}
+            metrics = record.get("metrics")
+            if isinstance(metrics, dict):
+                details["metrics"] = {key: value for key, value in metrics.items()
+                                     if key in {"elapsed_seconds", "first_chunk_seconds", "approx_generation_tps", "completion_tokens"}
+                                     and isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0}
+            finish = record.get("finish_reason")
+            if finish in {"stop", "length", "tool_calls", "cancelled", "connection_error", "provider_error", "unknown"}:
+                details["finish_reason"] = finish
             review = str(record.get("review") or "")
             if review:
                 details["review"] = review
@@ -530,7 +538,15 @@ class WebManager:
         self.pending_permissions: dict[str, dict] = {}
         self.base_url = os.environ.get("LLM_BASE_URL", "http://127.0.0.1:5001/v1")
         self.model = os.environ.get("LLM_MODEL", "local-model")
+        self.generation_limit_file = agent_core.RUNTIME_PATHS.data / "desktop_generation.json"
+        try:
+            saved_limit = json.loads(self.generation_limit_file.read_text(encoding="utf-8"))["max_tokens"]
+            if isinstance(saved_limit, int) and not isinstance(saved_limit, bool) and 1 <= saved_limit <= 131072:
+                agent_core.MAX_ANSWER_TOKENS = saved_limit
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
         self.yolo = False  # The browser UI always preserves the agent's command-confirmation flow.
+        self.resource_sampler = None
         global _CORE_OWNER
         with _CORE_OWNER_LOCK:
             if _CORE_OWNER is not None:
@@ -539,6 +555,12 @@ class WebManager:
             agent_core.RUNTIME.update({"base_url": self.base_url, "model": self.model, "yolo": self.yolo})
             agent_core.configure_web_ui(self.on_agent_event, self.ask_permission)
             _CORE_OWNER = self
+        if os.environ.get("AI_RESOURCE_MONITOR") == "1":
+            try:
+                from desktop_telemetry import ResourceSampler
+                self.resource_sampler = ResourceSampler.optional().start()
+            except Exception:
+                self.resource_sampler = None
 
     @staticmethod
     def _initial_session() -> dict:
@@ -697,9 +719,17 @@ class WebManager:
                     _close_activity_thought(details, now)
                     details["_phase_started"] = now
                 elif kind == "generation_usage":
-                    details["usage"] = {key: value for key, value in event.items()
-                                        if key in {"prompt_tokens", "completion_tokens", "total_tokens"}
-                                        and isinstance(value, int) and not isinstance(value, bool) and value >= 0}
+                    details.setdefault("usage", {}).update({key: value for key, value in event.items()
+                                        if key in {"prompt_tokens", "completion_tokens", "total_tokens", "reasoning_tokens"}
+                                        and isinstance(value, int) and not isinstance(value, bool) and value >= 0})
+                elif kind == "generation_live_metrics":
+                    details["live_metrics"] = {key: value for key, value in event.items()
+                                               if key in {"completion_tokens", "current_tps"}
+                                               and isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0}
+                elif kind == "generation_metrics":
+                    details["metrics"] = {key: value for key, value in event.items()
+                                          if key in {"elapsed_seconds", "first_chunk_seconds", "approx_generation_tps", "completion_tokens"}
+                                          and isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0}
                 elif kind == "generation_finished":
                     reason = str(event.get("finish_reason") or "unknown")
                     details["finish_reason"] = reason if reason in {
@@ -821,6 +851,25 @@ class WebManager:
             item["event"].set()
             return True
 
+    def set_generation_limit(self, value):
+        """Change only the application's next request; never reconfigure KoboldCpp."""
+        if value is not None and (not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 131072):
+            raise ValueError("Лимит должен быть целым числом от 1 до 131072 или отсутствовать.")
+        with self.lock:
+            if self.busy:
+                raise RuntimeError("Дождитесь завершения генерации.")
+            path = self.generation_limit_file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(path.name + "." + secrets.token_hex(8) + ".tmp")
+            try:
+                with temporary.open("x", encoding="utf-8") as stream:
+                    json.dump({"max_tokens": value}, stream)
+                os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+            agent_core.MAX_ANSWER_TOKENS = value if value is not None else -1
+        return value
+
     def model_readiness(self) -> dict:
         """Check that KoboldCpp's OpenAI-compatible API is accepting requests."""
         endpoint = self.base_url.rstrip("/") + "/models"
@@ -850,6 +899,21 @@ class WebManager:
             "ready": False,
             "message": ("Arena API недоступен: проверь ключ, сеть и доступ к модели." if agent_core._is_arena_api(self.base_url) else "Жду загрузку модели и готовность KoboldCpp API (GET /v1/models)…"),
         }
+
+    def local_context_size(self):
+        """Read-only KoboldCpp context capability, only from the configured loopback."""
+        try:
+            parsed = urlsplit(self.base_url)
+            if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+                    or parsed.username or parsed.password or parsed.query or parsed.fragment):
+                return None
+            endpoint = f"{parsed.scheme}://{parsed.netloc}/api/extra/true_max_context_length"
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), agent_core._NoArenaRedirect())
+            with opener.open(endpoint, timeout=1.5) as response:
+                value = json.loads(response.read(4096)).get("value")
+            return value if isinstance(value, int) and not isinstance(value, bool) and 0 < value <= 16777216 else None
+        except (ValueError, TypeError, AttributeError, OSError):
+            return None
 
     def _voice_api_bases(self) -> tuple[str, str]:
         """Return the local KoboldCpp root and OpenAI-compatible /v1 base URLs.
@@ -1358,7 +1422,7 @@ class WebManager:
             self.turn_prefix_digest = _history_prefix_digest(messages, old_len)
             self.turn_details = {
                 "reasoning": "", "tools": [], "reviews": [], "activity": [],
-                "_phase_started": time.monotonic(),
+                "_phase_started": time.monotonic(), "_turn_started": time.monotonic(),
                 "_active_thought_id": None, "_activity_counter": 0,
             }
             agent_core.WEB_CANCEL_EVENT.clear()
@@ -1571,6 +1635,8 @@ class WebManager:
             "activity": activity,
             "review": review,
             "usage": details.get("usage", {}),
+            "metrics": details.get("metrics", {}),
+            "finish_reason": details.get("finish_reason", "unknown"),
         }
         self.session.setdefault("ui_details", []).append(record)
         self.session["ui_details"] = self.session["ui_details"][-300:]
@@ -1786,7 +1852,10 @@ class WebManager:
                                 "answer_truncated": bool(details.get("live_answer_truncated")),
                                 "reasoning": str(details.get("reasoning", "")),
                                 "tools": copy.deepcopy(details.get("tools", [])),
-                                "usage": copy.deepcopy(details.get("usage", {}))} if active else None)
+                                "usage": copy.deepcopy(details.get("usage", {})),
+                                "metrics": copy.deepcopy(details.get("metrics", {})),
+                                "live_metrics": copy.deepcopy(details.get("live_metrics", {})),
+                                "elapsed_seconds": max(0.0, time.monotonic() - details.get("_turn_started", time.monotonic()))} if active else None)
             terminal = copy.deepcopy(getattr(self, "last_b1_terminal", None))
             with self.permission_condition:
                 pending = next((copy.deepcopy(item.get("payload")) for item in self.pending_permissions.values()
@@ -1854,6 +1923,7 @@ class WebManager:
             "busy": busy,
             "voice_busy": bool(getattr(self, "voice_busy", False)),
             "primary_model": model_label,
+            "generation_limit": agent_core.MAX_ANSWER_TOKENS if agent_core.MAX_ANSWER_TOKENS > 0 else None,
             "primary_port": 5001,
             "reviewer_enabled": bool(reviewer.get("enabled")),
             "reviewer_model": str(reviewer.get("model", "")),
@@ -1899,6 +1969,8 @@ class WebManager:
         threading.Thread(target=stop_server, name="web-server-shutdown", daemon=True).start()
 
     def close(self):
+        if getattr(self, "resource_sampler", None) is not None:
+            self.resource_sampler.close()
         with self.lock:
             self.closed = True
             busy = self.busy
@@ -2101,6 +2173,13 @@ class RequestHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/state":
             self._send_json(200, self.manager.state_payload())
             return
+        if parsed.path == "/api/local-context":
+            self._send_json(200, {"context_size": self.manager.local_context_size()})
+            return
+        if parsed.path == "/api/resources":
+            sampler = getattr(self.manager, "resource_sampler", None)
+            self._send_json(200, sampler.snapshot() if sampler else {"scope": "system", "samples": []})
+            return
         if parsed.path == "/api/ready":
             self._send_json(200, self.manager.model_readiness())
             return
@@ -2224,6 +2303,9 @@ class RequestHandler(BaseHTTPRequestHandler):
                     result = adapter.watch()
                 elif action == "capabilities":
                     result = adapter.capabilities()
+                elif action == "set_generation_limit":
+                    value = self.manager.set_generation_limit(data.get("max_tokens"))
+                    result = {"api_version": "1.0-experimental", "ok": True, "max_tokens": value}
                 elif action == "create":
                     result = adapter.create_session()
                 elif action == "select":

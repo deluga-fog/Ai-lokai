@@ -1,5 +1,6 @@
 import { state } from "../state/store.js";
 import { icon, escapeHtml } from "./ui.js";
+import { desktopLive, liveTelemetry } from "../services/desktop-live.js";
 import { demoFiles } from "../services/demo-data.js";
 
 const tabs = [
@@ -10,7 +11,56 @@ const tabs = [
   ["tasks", "Задачи"],
   ["resources", "Ресурсы"],
 ];
+function realPanel() {
+  const {provider, resources, snapshot, elapsed, contextSize, generationHistory} = liveTelemetry();
+  const samples = resources?.samples || [], last = samples.at(-1) || {};
+  const num = (v, suffix = '') => typeof v === 'number' && Number.isFinite(v) ? `${v.toFixed(1)}${suffix}` : 'Недоступно';
+  const gb = (v) => typeof v === 'number' ? `${(v / 1073741824).toFixed(1)} ГБ` : 'Недоступно';
+  const pair = (a,b) => typeof a === 'number' && typeof b === 'number' ? `${(a/1073741824).toFixed(1)} / ${(b/1073741824).toFixed(1)} ГБ` : 'Недоступно';
+  const row = (label,value) => `<div class="panel-row"><span>${escapeHtml(label)}</span><strong>${escapeHtml(String(value))}</strong></div>`;
+  const active = snapshot?.active;
+  const current = snapshot?.active?.usage || snapshot?.state?.messages?.filter(m => m.role === 'assistant').at(-1)?.details?.usage || {};
+  let body;
+  if (state.rightTab === 'resources') {
+    const graph = (key, total) => {
+      const points = samples.map((item,i) => {
+        const value = item[key], base = total ? item[total] : 100;
+        return typeof value === 'number' && typeof base === 'number' && base > 0
+          ? `${(i/119*240).toFixed(1)},${(40-Math.max(0,Math.min(100,100*value/base))*.4).toFixed(1)}` : null;
+      });
+      if (!points.some(Boolean)) return '<span class="muted">Нет данных</span>';
+      // Keep gaps separate: missing readings are not zero.
+      const segments = []; let segment = [];
+      for (const point of points) {
+        if (point) segment.push(point);
+        else if (segment.length) { segments.push(segment.join(' ')); segment = []; }
+      }
+      if (segment.length) segments.push(segment.join(' '));
+      return `<svg class="resource-graph" viewBox="0 0 240 40" role="img" aria-label="История показателя">${segments.map(line => `<polyline fill="none" stroke="#88c79a" stroke-width="2" points="${line}"/>`).join('')}</svg>`;
+    };
+    const speedGraph = () => {
+      const values = generationHistory.filter(value => typeof value === 'number' && Number.isFinite(value));
+      if (!values.length) return '<span class="muted">Нет точных счётчиков usage во время потока</span>';
+      const scale = Math.max(1, ...values); let segment = []; const segments = [];
+      generationHistory.forEach((value, i) => {
+        if (typeof value === 'number' && Number.isFinite(value)) segment.push(`${(i/119*240).toFixed(1)},${(40-value/scale*40).toFixed(1)}`);
+        else if (segment.length) { segments.push(segment.join(' ')); segment = []; }
+      });
+      if (segment.length) segments.push(segment.join(' '));
+      return `<svg class="resource-graph" viewBox="0 0 240 40" role="img" aria-label="История скорости по счётчику токенов">${segments.map(line => `<polyline fill="none" stroke="#88c79a" stroke-width="2" points="${line}"/>`).join('')}</svg><small>Шкала: до ${scale.toFixed(1)} ток/с</small>`;
+    };
+    const graphRows = [['CPU','cpu_percent'], ['RAM','ram_used','ram_total'], ['GPU','gpu_percent'], ['VRAM','vram_used','vram_total'], ['Shared GPU','shared_gpu_bytes','ram_total']];
+    body = `<div class="panel-block"><p>Системные показатели · до 120 секунд. Shared — сумма по адаптерам и входит в RAM; Compute — максимальная загрузка одного двигателя.</p>${row('CPU',num(last.cpu_percent,'%'))}${row('Частота CPU',num(last.cpu_mhz,' МГц'))}${row('RAM',pair(last.ram_used,last.ram_total))}${row('GPU',num(last.gpu_percent,'%'))}${row('Compute: самый загруженный движок',num(last.gpu_compute_percent,'%'))}${row('VRAM',pair(last.vram_used,last.vram_total))}${row('Shared GPU',gb(last.shared_gpu_bytes))}${row('Температура',num(last.gpu_temp_c,' °C'))}${row('GPU мощность',num(last.gpu_watts,' Вт'))}<p>Процесс Ai-lokai</p>${row('RAM процесса',gb(last.app_ram_bytes))}${row('CPU процесса',num(last.app_cpu_percent,'%'))}${row('KoboldCpp', 'Недоступно')}${graphRows.map(([label,key,total]) => `<div class="resource-chart"><span>${label}</span>${graph(key,total)}</div>`).join('')}<div class="resource-chart"><span>Скорость генерации по usage</span>${speedGraph()}</div></div>`;
+  } else {
+    const limit = current.prompt_tokens, completion = current.completion_tokens;
+    const total = current.total_tokens;
+    const used = Number.isInteger(total) && Number.isInteger(contextSize) && total <= contextSize ? total : null;
+    body = `<div class="panel-block">${row('Модель',provider?.model_id || (provider?.ready ? 'Имя не сообщено' : 'Не подключена'))}${row('Провайдер','Локальный KoboldCpp API')}${row('Размер контекста',contextSize ?? 'Не сообщён')}${row('Занятый контекст (последний запрос)',used ?? 'Недоступно')}${row('Свободный контекст (оценка)',used !== null ? contextSize-used : 'Неизвестно')}${row('Токены промпта',typeof limit === 'number' ? limit : 'Недоступно')}${row('Рабочая папка',snapshot?.state?.workspace_dir || 'Неизвестно')}${row('Генерация',active ? 'Выполняется' : 'Не выполняется')}${row('Время хода', active && elapsed !== null ? `${elapsed.toFixed(1)} с` : '—')}${row('Инструменты',active?.tools?.filter(t => t.status === 'running').map(t => t.name).join(', ') || 'Нет активных')}${row('Разрешения',active?.permission ? 'Ожидается ответ' : 'Нет ожидающих')}${row('Токены ответа',typeof completion === 'number' ? completion : 'Недоступно')}${row('Токены Thinking',typeof current.reasoning_tokens === 'number' ? current.reasoning_tokens : 'Недоступно')}${row('Текущая скорость',typeof active?.live_metrics?.current_tps === 'number' && performance.now() - active.live_metrics._receivedAt < 3000 ? `~${active.live_metrics.current_tps.toFixed(1)} ток/с по usage` : 'Недоступно')}${row('Скорость промпта', 'Недоступно')}${row('TTFT токена', 'Недоступно')}${row('Лимит ответа',snapshot?.state?.generation_limit ?? 'Серверный предел неизвестен')}<form id="b2-limit"><label>Лимит следующего ответа <input id="b2-limit-value" type="number" min="1" max="131072" placeholder="Не задан" value="${snapshot?.state?.generation_limit ?? ''}"></label><button type="submit" class="button-quiet">Сохранить</button><p class="muted">Пустое поле: предел сервера неизвестен; настройки KoboldCpp не меняются.</p></form></div>`;
+  }
+  return `<div class="panel-heading"><div><span class="eyebrow">РАБОЧАЯ ОБЛАСТЬ</span><h2>Панель</h2></div><button class="icon-button" data-action="toggle-right" aria-label="Свернуть правую панель">${icon('close')}</button></div><div class="panel-tabs" role="tablist">${[['context','Контекст'],['resources','Ресурсы']].map(([id,label]) => `<button role="tab" aria-selected="${state.rightTab === id}" data-tab="${id}">${label}</button>`).join('')}</div>${body}`;
+}
 export function workPanel() {
+  if (desktopLive) return realPanel();
   const label = `<div class="panel-disclaimer">Демонстрация · реальные данные не подключены</div>`;
   let body = "";
   switch (state.rightTab) {
