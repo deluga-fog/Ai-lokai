@@ -70,3 +70,5 @@
 .is-live .b1-file-controls input[type=file] { display:block; max-width:100%; margin:6px 0; font:inherit; }
 .is-live .b1-file-controls #b1-files, .is-live .b1-file-controls #b1-saved-files { max-height:130px; overflow:auto; overflow-wrap:anywhere; }
 .is-live .b1-file-controls #b1-files > div { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:3px 0; }
+.is-live .live-diagnostics .settings-card { margin:12px 0; }
+.is-live .live-diagnostics pre { max-height:360px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; background:#141a17; padding:10px; user-select:text; }

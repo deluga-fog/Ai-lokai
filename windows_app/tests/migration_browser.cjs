@@ -52,6 +52,16 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await nav('settings');
    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim()), '228px');
    await nav('chat');
+   let logRequests = 0;
+   await page.route('**/api/logs?*', async route => { logRequests++; await route.continue(); });
+   await nav('diagnostics');
+   assert.equal(logRequests, 0, 'logs must not be loaded automatically');
+   await page.locator('#live-log-load').click();
+   await page.locator('#live-log-text').getByText('<img src=x onerror=alert(1)> synthetic log', {exact:true}).waitFor();
+   assert.equal(logRequests, 1);
+   assert.equal(await page.locator('#live-log-text img').count(), 0);
+   await page.unroute('**/api/logs?*');
+   await nav('chat');
    const initial = (await api('snapshot')).state;
    assert.equal(initial.vision_enabled, true, 'synthetic model/projector fixture did not activate vision');
    const a = initial.session_id;

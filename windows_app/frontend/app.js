@@ -70,6 +70,10 @@ function liveSettings() {
   <section class="settings-card" ${pane("workspace")}><h2>Рабочая папка и инструменты</h2><p>Текущая папка: ${escapeHtml(snapshot?.state?.workspace_dir || 'неизвестна')}</p><p>Для новых чатов создаётся отдельная подпапка с ID. Существующие чаты и файлы не перемещаются. В указанной папке агент может автоматически выполнять некоторые операции; это не песочница ОС.</p><form id="live-workspace"><label>Корень рабочих папок для новых чатов <input name="root" value="${escapeHtml(snapshot?.state?.default_workspace_root || '')}" placeholder="Абсолютный путь к существующей папке"></label><button type="submit">Сохранить папку</button><button type="button" id="live-workspace-default">Использовать папку данных</button></form><p>Для текущего чата можно ограничить компоненты; включение не отменяет общих правил и подтверждений.</p><form id="live-components">${Object.entries({coding:'Код и файловые инструменты',web:'Интернет',vision:'Изображения',blender:'Blender'}).map(([key,label])=>`<label><input name="${key}" type="checkbox" ${!(snapshot?.state?.disabled_components || []).includes(key) ? 'checked' : ''}> ${label}</label>`).join('')}<button type="submit">Сохранить для чата</button></form><p>Дополнительно отключено политикой: ${escapeHtml((snapshot?.state?.effective_disabled_components || []).join(', ') || 'нет')}</p><pre>${escapeHtml(snapshot?.state?.permission_summary || '')}</pre><p>Постоянные пользовательские правила (deny → ask → allow):</p>${['deny','ask','allow'].map(k=>`<p>${k}: ${escapeHtml((snapshot?.state?.permission_policy?.[k] || []).join(', ') || 'нет')}</p>`).join('')}<p>Редактор постоянных правил разрешений — в разработке; системные запреты и запросы подтверждения продолжают действовать.</p></section></div></section>`;
 }
 const projectComponents = {coding:'Код и файлы', web:'Интернет', vision:'Изображения', blender:'Blender'};
+function liveDiagnosticsPage() {
+  const {provider, snapshot} = liveTelemetry();
+  return `<section class="section-screen live-diagnostics"><h1>Диагностика</h1><section class="settings-card"><h2>Локальное подключение</h2><p>Сервер: ${provider?.ready ? 'отвечает' : 'не готов или недоступен'}</p><p>Модель сервера: ${escapeHtml(provider?.model_id || 'не сообщена')}</p><p>Рабочая папка текущего чата: ${escapeHtml(snapshot?.state?.workspace_dir || 'неизвестна')}</p><button type="button" id="live-diagnostics-refresh">Проверить подключение</button></section><section class="settings-card"><h2>Логи KoboldCpp</h2><p>Логи могут содержать личные данные или секреты. Они считываются только по запросу и никуда не отправляются. Внешние процессы приложением не запускаются и не останавливаются.</p><label>Порт <select id="live-log-port"><option value="5001">5001 · основная модель</option><option value="5002">5002 · reviewer</option></select></label> <button type="button" id="live-log-load">Показать хвост лога</button><p id="live-log-status" role="status">Лог не запрошен.</p><pre id="live-log-text" tabindex="0"></pre></section></section>`;
+}
 function liveProjectsPage() {
   return `<section class="section-screen live-projects"><h1>Политики проектов</h1><p>Политики только ограничивают возможности текущих чатов и не отменяют разрешения. Это не песочница ОС. Здесь нет группировки файлов или управления папками.</p><div id="live-projects-list" role="status">Загрузка…</div></section>`;
 }
@@ -115,7 +119,7 @@ function renderContent() {
   document.getElementById("page-title").textContent = titleFor(state.page);
   document.getElementById("content").innerHTML =
     state.page === "chat" ? (desktopLive ? liveChatPage() : chatPage()) :
-      (desktopLive ? (state.page === "settings" ? liveSettings() : state.page === "tools" ? liveToolsPage() : state.page === "history" ? liveHistoryPage() : state.page === "projects" ? liveProjectsPage() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
+      (desktopLive ? (state.page === "settings" ? liveSettings() : state.page === "tools" ? liveToolsPage() : state.page === "history" ? liveHistoryPage() : state.page === "projects" ? liveProjectsPage() : state.page === "diagnostics" ? liveDiagnosticsPage() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
   if (desktopLive && state.page === "chat") mountLiveChat();
   if (desktopLive && state.page === "tools") mountLiveTools();
   if (desktopLive && state.page === "history") mountLiveHistory();
@@ -772,5 +776,26 @@ document.addEventListener('click', async event => {
   try { await mutateLiveProject('assign_project', {session_id:document.getElementById('live-projects-list').dataset.sessionId, project_id:button.dataset.projectAssign || null});
     notice('Назначение сохранено'); if (state.page === 'projects') await mountLiveProjects();
   } catch (error) { notice(`Не сохранено: ${error.message}`); }
+  finally { button.disabled = false; }
+});
+
+document.addEventListener('click', async event => {
+  const button = desktopLive && event.target.closest('#live-log-load,#live-diagnostics-refresh');
+  if (!button) return;
+  button.disabled = true;
+  try {
+    if (button.id === 'live-diagnostics-refresh') {
+      await refreshLocalProvider(); if (state.page === 'diagnostics') renderContent();
+    } else {
+      const target = document.getElementById('live-log-text'), status = document.getElementById('live-log-status');
+      const port = document.getElementById('live-log-port').value;
+      const response = await fetch(`/api/logs?port=${encodeURIComponent(port)}`, {cache:'no-store'});
+      if (!response.ok) throw new Error('Ошибка чтения лога');
+      const result = await response.json();
+      if (!target.isConnected) return;
+      target.textContent = result.text || '';
+      status.textContent = result.exists ? `Обновлён: ${result.updated || 'неизвестно'}${result.truncated ? ' · показан только хвост до 512 КБ' : ''}` : result.text ? 'Не удалось прочитать лог.' : 'Лог отсутствует.';
+    }
+  } catch (_) { if (state.page === 'diagnostics') notice('Не удалось получить диагностику.'); }
   finally { button.disabled = false; }
 });

@@ -33,6 +33,9 @@ def main():
             shutil.copytree(ROOT / 'windows_app/frontend', root / 'windows_app/frontend')
             shutil.copytree(ROOT / 'windows_app/backend', root / 'windows_app/backend', ignore=shutil.ignore_patterns('__pycache__'))
             shutil.copytree(ROOT / 'web', root / 'web')
+            logs = root / 'B2_DATA/server_logs'
+            logs.mkdir(parents=True)
+            (logs / 'koboldcpp_5001.log').write_text('<img src=x onerror=alert(1)> synthetic log', encoding='utf-8')
             models = root / 'B2_DATA/models'
             models.mkdir(parents=True)
             (models / 'demo-Q4.gguf').write_bytes(b'fixture-not-a-model')
