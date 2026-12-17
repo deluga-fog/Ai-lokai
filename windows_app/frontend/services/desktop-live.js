@@ -6,6 +6,7 @@ const byId = (id) => document.getElementById(id);
 const uncertaintyKey = 'b1-main-uncertain-send';
 let snapshot = null, online = false, actionBusy = false, timer = null, polling = false;
 let lastError = '', permissionInFlight = false, mutation = 0;
+let readinessTimer = null;
 
 async function api(action, fields = {}) {
   const response = await fetch('/api/b1', {
@@ -32,10 +33,12 @@ export function liveChatPage() {
     <div class="chat-header"><div><span class="page-kicker">РАБОЧЕЕ ПРОСТРАНСТВО</span><h1>Чат</h1><p>Локальный агент · работа с реальными данными</p></div>
     <div class="chat-actions"><button type="button" class="button-quiet" id="b1-new">Новый чат</button></div></div>
     <div class="demo-banner"><strong>Подключено к ядру</strong><span>Команды и инструменты могут изменять файлы. Workspace не является песочницей ОС.</span></div>
+    <div class="b1-live-status" id="b1-provider" role="status">Проверка KoboldCpp…</div>
     <div class="b1-live-status" id="b1-status" role="status">Подключение…</div>
     <button type="button" class="button-quiet b1-live-warning" id="b1-ack" hidden>Я проверил историю; разрешить новую отправку</button>
     <nav class="b1-live-history" id="b1-sessions" aria-label="История чатов"></nav>
     <div class="message-list" id="b1-history" aria-live="polite"></div>
+    <div id="b1-active-details"></div>
     <details class="thinking" id="b1-thought" hidden><summary>Размышление</summary><pre class="b1-live-pre"></pre></details>
     <div class="composer-wrap"><form id="b1-composer" class="interactive-composer">
       <textarea id="b1-prompt" rows="2" maxlength="30000" placeholder="Напишите сообщение…" aria-label="Текст сообщения"></textarea>
@@ -53,6 +56,44 @@ function setPlainText(node, text) {
       (node.contains(selection.anchorNode) || node.contains(selection.focusNode))) return;
   node.textContent = text;
 }
+
+function renderDetails(node, details = {}) {
+  const key = JSON.stringify(details || {});
+  if (node._detailKey === key) return;
+  const opened = new Set(Array.from(node.querySelectorAll('details[open]'), d => d.dataset.key));
+  node.replaceChildren(); node._detailKey = key;
+  const add = (id, title, text) => {
+    const box = document.createElement('details'); box.dataset.key = id; box.open = opened.has(id);
+    const summary = document.createElement('summary'); summary.textContent = title;
+    const pre = document.createElement('pre'); pre.className = 'b1-live-pre'; pre.textContent = text;
+    box.append(summary, pre); node.append(box);
+  };
+  if (details.reasoning) add('reasoning', 'Размышление', details.reasoning);
+  (details.tools || []).forEach((tool, i) => {
+    const args = JSON.stringify(tool.args || {}, null, 2);
+    add(`tool-${i}`, `Инструмент: ${tool.name || 'инструмент'} · ${tool.status || ''}`,
+        [args, tool.streamText, tool.result].filter(Boolean).join('\n\n'));
+  });
+  const u = details.usage || {};
+  const parts = [['prompt_tokens', 'промпт'], ['completion_tokens', 'ответ'], ['total_tokens', 'всего']]
+    .filter(([key]) => Number.isInteger(u[key]) && u[key] >= 0).map(([key, label]) => `${label}: ${u[key]}`);
+  if (parts.length) {
+    const stat = document.createElement('small'); stat.textContent = `Токены провайдера — ${parts.join(' · ')}`;
+    node.append(stat);
+  }
+}
+async function checkProvider() {
+  try {
+    const response = await fetch('/api/ready', {cache:'no-store'});
+    const data = await response.json();
+    if (byId('b1-provider')) setPlainText(byId('b1-provider'), data.ready
+      ? `KoboldCpp доступен${data.model_id ? ' · модель: ' + data.model_id : ' · модель не сообщила имя'}`
+      : 'KoboldCpp недоступен. Запустите сервер и дождитесь загрузки модели.');
+  } catch (_) {
+    if (byId('b1-provider')) setPlainText(byId('b1-provider'), 'Не удалось проверить KoboldCpp.');
+  }
+}
+
 function setMessageText(node, text) {
   const content = node.querySelector('.message-text');
   text = String(text || '');
@@ -72,7 +113,8 @@ function article(role, text) {
   const heading = document.createElement('div'); heading.className = 'message-top';
   const title = document.createElement('strong'); title.textContent = role === 'user' ? 'Вы' : 'Ai-lokai'; heading.append(title);
   const content = document.createElement('div'); content.className = 'message-text';
-  body.append(heading, content); node.append(avatar, body); setMessageText(node, text); return node;
+  const details = document.createElement('div'); details.className = 'b1-message-details';
+  body.append(heading, content, details); node.append(avatar, body); setMessageText(node, text); return node;
 }
 function reconcileHistory(history, messages, active, sessionId) {
   const nearBottom = history.scrollHeight - history.scrollTop - history.clientHeight < 80;
@@ -102,6 +144,7 @@ function reconcileHistory(history, messages, active, sessionId) {
       if (node) history.replaceChild(replacement, node); else history.append(replacement);
       node = replacement;
     } else setMessageText(node, message.content);
+    renderDetails(node.querySelector('.b1-message-details'), message.details || {});
   }
   while (history.children.length > visible.length) history.lastElementChild.remove();
   history._messages = messages;
@@ -153,6 +196,7 @@ function render() {
     warning.textContent = 'Ранний фрагмент потока недоступен. После завершения проверьте историю.';
     byId('b1-status').after(warning);
   } else if (!snapshot.active?.answer_truncated && warning) warning.remove();
+  renderDetails(byId('b1-active-details'), {tools:snapshot.active?.tools || [], usage:snapshot.active?.usage || {}});
   const thought = byId('b1-thought'); thought.hidden = !snapshot.active?.reasoning;
   setPlainText(thought.querySelector('pre'), snapshot.active?.reasoning || '');
   const dialog = byId('b1-permission'), permission = snapshot.active?.permission;
@@ -186,6 +230,14 @@ function applyEvents(events) {
       } else if (full && !(existing.trimEnd().endsWith(fullTrim) || existing.endsWith(full))) {
         active.reasoning = (existing + (existing ? '\n\n--- следующий ответ модели ---\n\n' : '') + full).slice(-24000);
       }
+    } else if (event.type === 'generation_usage') {
+      active.usage = Object.fromEntries(['prompt_tokens','completion_tokens','total_tokens']
+        .filter(key => Number.isInteger(event[key]) && event[key] >= 0).map(key => [key,event[key]]));
+    } else if (event.type === 'tool_start') {
+      active.tools = [...(active.tools || []), {id:event.id, name:event.name, args:event.args, status:'running'}];
+    } else if (event.type === 'tool_end') {
+      const tool = (active.tools || []).find(item => item.id === event.id);
+      if (tool) { tool.status = event.status || 'done'; tool.result = event.result || ''; }
     } else if (event.type === 'permission_request') {
       active.permission = event;
     } else if (event.type === 'permission_closed' && active.permission?.id === event.id) {
@@ -238,6 +290,8 @@ async function poll() {
 export function mountLiveChat() {
   if (!desktopLive) return;
   render();
+  checkProvider();
+  if (!readinessTimer) readinessTimer = setInterval(checkProvider, 10000);
   if (!polling && !timer) poll();
 }
 async function operation(action, fields = {}) {

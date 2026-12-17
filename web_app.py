@@ -444,6 +444,11 @@ def _history_for_ui(session: dict) -> list[dict]:
             recorded_tools = record.get("tools") if isinstance(record.get("tools"), list) else []
             if recorded_tools:
                 details["tools"] = _merge_tools(details.get("tools", []), recorded_tools)
+            usage = record.get("usage")
+            if isinstance(usage, dict):
+                details["usage"] = {key: value for key, value in usage.items()
+                                    if key in {"prompt_tokens", "completion_tokens", "total_tokens"}
+                                    and isinstance(value, int) and not isinstance(value, bool) and value >= 0}
             review = str(record.get("review") or "")
             if review:
                 details["review"] = review
@@ -691,6 +696,10 @@ class WebManager:
                 elif kind == "revision_start":
                     _close_activity_thought(details, now)
                     details["_phase_started"] = now
+                elif kind == "generation_usage":
+                    details["usage"] = {key: value for key, value in event.items()
+                                        if key in {"prompt_tokens", "completion_tokens", "total_tokens"}
+                                        and isinstance(value, int) and not isinstance(value, bool) and value >= 0}
                 elif kind == "generation_finished":
                     reason = str(event.get("finish_reason") or "unknown")
                     details["finish_reason"] = reason if reason in {
@@ -826,7 +835,15 @@ class WebManager:
                       else urllib.request.build_opener(agent_core._NoArenaRedirect()))
             with opener.open(request, timeout=10 if agent_core._is_arena_api(self.base_url) else 1.5) as response:
                 if 200 <= response.status < 300:
-                    return {"ready": True, "message": "Модель готова к работе."}
+                    model_id = ""
+                    try:
+                        body = json.loads(response.read(262145))
+                        data = body.get("data", []) if isinstance(body, dict) else []
+                        if isinstance(data, list) and data and isinstance(data[0], dict):
+                            model_id = str(data[0].get("id") or "")[:300]
+                    except (ValueError, TypeError, AttributeError, OSError):
+                        pass
+                    return {"ready": True, "message": "Модель готова к работе.", "model_id": model_id}
         except (urllib.error.URLError, OSError, ValueError):
             pass
         return {
@@ -1553,6 +1570,7 @@ class WebManager:
             "tools": tools[:40],
             "activity": activity,
             "review": review,
+            "usage": details.get("usage", {}),
         }
         self.session.setdefault("ui_details", []).append(record)
         self.session["ui_details"] = self.session["ui_details"][-300:]
@@ -1614,10 +1632,11 @@ class WebManager:
                         history_recovery = True
                     terminal = dict(session_id=session_id, request_id=self.active_request[1] if self.active_request else "",
                                     turn_messages=turn_messages, history_recovery=history_recovery,
-                                    status="cancelled" if cancelled else "failed" if error or model_error or not saved or finish_reason == "connection_error" else "completed",
+                                    status="cancelled" if cancelled else "failed" if error or model_error or not saved or finish_reason == "connection_error" else "incomplete" if finish_reason == "length" else "completed",
                                     finish_reason="cancelled" if cancelled else finish_reason,
                                     message=("Ответ остановлен." if cancelled else
-                                             "Ход завершился с ошибкой." if error or model_error or not saved or finish_reason == "connection_error" else "Готово"))
+                                             "Ход завершился с ошибкой." if error or model_error or not saved or finish_reason == "connection_error" else
+                                             "Достигнут лимит генерации; ответ может быть неполным." if finish_reason == "length" else "Готово"))
                     self.last_b1_terminal = terminal
                     self._publish("turn_done", **terminal)
                 finally:
@@ -1765,7 +1784,9 @@ class WebManager:
             active_snapshot = ({"session_id": active[0], "request_id": active[1],
                                 "answer": str(details.get("live_answer", "")),
                                 "answer_truncated": bool(details.get("live_answer_truncated")),
-                                "reasoning": str(details.get("reasoning", ""))} if active else None)
+                                "reasoning": str(details.get("reasoning", "")),
+                                "tools": copy.deepcopy(details.get("tools", [])),
+                                "usage": copy.deepcopy(details.get("usage", {}))} if active else None)
             terminal = copy.deepcopy(getattr(self, "last_b1_terminal", None))
             with self.permission_condition:
                 pending = next((copy.deepcopy(item.get("payload")) for item in self.pending_permissions.values()
@@ -2268,8 +2289,8 @@ class RequestHandler(BaseHTTPRequestHandler):
 
 
 def _create_server(manager: WebManager) -> LocalHTTPServer:
-    if DEFAULT_PORT == 0:
-        ports = [0]
+    if DEFAULT_PORT == 0 or os.environ.get("AI_WEB_EXACT_PORT") == "1":
+        ports = [DEFAULT_PORT]
     else:
         ports = list(range(DEFAULT_PORT, DEFAULT_PORT + 21))
     last_error = None

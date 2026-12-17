@@ -48,3 +48,9 @@ venv/
 # Private Arena usage ledger (only if enabled)
 /arena_usage.sqlite*
 /diagnostics/
+
+# Separate B2 test data
+/B2_DATA/
+
+# Generated local B2 source archive
+/B2_DESKTOP_TEST.zip

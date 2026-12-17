@@ -2341,6 +2341,14 @@ def _stream_chat_read(req, timeout, progress, cancel):
                 except ValueError:
                     continue
                 usage = obj.get("usage") or {}
+                if isinstance(usage, dict):
+                    exact_usage = {key: value for key, value in usage.items()
+                                   if key in {"prompt_tokens", "completion_tokens", "total_tokens"}
+                                   and isinstance(value, int) and not isinstance(value, bool) and value >= 0}
+                    if exact_usage:
+                        _ui_event("generation_usage", **exact_usage)
+                else:
+                    usage = {}
                 if usage.get("prompt_tokens"):
                     progress.prompt_tokens = int(usage["prompt_tokens"])
                 if usage.get("completion_tokens") is not None:
@@ -2392,12 +2400,14 @@ def _stream_chat_read(req, timeout, progress, cancel):
                 _INTERRUPTED["flag"] = True
                 _INTERRUPTED["reason"] = cancel.reason or "user"
             return "".join(content), "".join(reasoning)
+    # EOF without a provider finish reason is not a confirmed completion.
+    # Preserve any ordinary partial text, but mark it as an interrupted stream.
+    if finish_reason is None:
+        stream_interrupted = True
     reported_finish = "connection_error" if stream_interrupted else finish_reason
     if reported_finish not in {"stop", "length", "tool_calls", "connection_error"}:
         reported_finish = "unknown"
     _ui_event("generation_finished", finish_reason=reported_finish)
-    if stream_interrupted and not content and not reasoning:
-        raise ModelError("Поток прерван; автоматический повтор отключён. Стоимость может быть неизвестна.")
     if paid_request and finish_reason == "length":
         raise ModelError("Провайдер достиг лимита токенов; ответ и возможный вызов инструмента не завершены. Автоматический повтор отключён; запрос мог быть платным.")
     if paid_request and finish_reason not in ("stop", "tool_calls"):
@@ -2406,6 +2416,8 @@ def _stream_chat_read(req, timeout, progress, cancel):
         raise ModelError("Провайдер вернул пустой ответ; автоматический повтор отключён. Запрос мог быть платным.")
     _reject_incomplete_tool_output("".join(content), bool(calls),
                                    None if stream_interrupted else finish_reason)
+    if stream_interrupted and not content and not reasoning:
+        raise ModelError("Поток прерван; автоматический повтор отключён. Стоимость может быть неизвестна.")
     if calls:
         text = _tool_calls_to_text([{"index": i, "function": v} for i, v in sorted(calls.items())])
         if text:
