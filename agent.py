@@ -75,6 +75,10 @@ if _PROJECT_DIR not in sys.path:
 from workspace_metrics import workspace_size_bytes
 import workspace_ops
 import blender_tools
+import arena_security
+
+# Capture once before any agent-controlled child process is launched.
+_ARENA_API_KEY = arena_security.take_key_from_environment()
 
 WORK_MODE_FILE = Path(__file__).resolve().with_name("agent_work_mode.txt")
 
@@ -82,7 +86,7 @@ WORK_MODE_FILE = Path(__file__).resolve().with_name("agent_work_mode.txt")
 def _load_work_mode() -> str:
     """Режим выбирает pick_model.py; отсутствие/ошибка файла означает обычный чат."""
     try:
-        value = WORK_MODE_FILE.read_text(encoding="ascii").strip().lower()
+        value = os.environ.get("AI_WORK_MODE", "").strip().lower() or WORK_MODE_FILE.read_text(encoding="ascii").strip().lower()
     except OSError:
         return "chat"
     if value == "blender":
@@ -1489,6 +1493,7 @@ def _run_live(command: str, env: dict, workspace_dir: Path | str | None = None):
     При таймауте 300 с процесс убивается и поднимается TimeoutExpired."""
     global _WEB_CURRENT_COMMAND
     shell_command = command
+    env = arena_security.scrub_child_env(env)
     if os.name == "nt":
         env = env.copy()
         env["PYTHONUTF8"] = "1"
@@ -2006,13 +2011,17 @@ def _stream_chat(base_url: str, model: str, messages: list, timeout: int,
         "stream_options": {"include_usage": True},
         "cache_prompt": True,   # не пересчитывать всю историю заново каждый ход
     }
+    if _is_arena_api(base_url):
+        payload.pop("cache_prompt", None)
+        if payload["max_tokens"] <= 0:
+            payload.pop("max_tokens")
     if with_tools and NATIVE_TOOLS and NATIVE_TOOLS_OK:
         payload["tools"] = _tools_schema_for_mode()
         payload["tool_choice"] = "auto"
     req = urllib.request.Request(
         base_url.rstrip("/") + "/chat/completions",
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Accept": "text/event-stream", **_auth_headers()},
+        headers={"Content-Type": "application/json", "Accept": "text/event-stream", **_auth_headers(base_url)},
         method="POST",
     )
     cancel = _Cancel().start()
@@ -2090,6 +2099,8 @@ def _stream_chat_read(req, timeout, progress, cancel):
         if "event-stream" not in ctype:
             return None, None  # сервер проигнорировал stream - прочитаем обычным путём
         content, reasoning = [], []
+        arena_request = _is_arena_api(getattr(req, "full_url", ""))
+        finish_reason = None
         calls = {}
         think_state = {"buffer": "", "inside": False} if WEB_MODE else None
         try:
@@ -2111,6 +2122,8 @@ def _stream_chat_read(req, timeout, progress, cancel):
                     progress.tokens = int(usage["completion_tokens"])
                     progress.tokens_exact = True
                 for choice in obj.get("choices") or []:
+                    if choice.get("finish_reason") is not None:
+                        finish_reason = choice["finish_reason"]
                     delta = choice.get("delta") or {}
                     for tc in delta.get("tool_calls") or []:
                         slot = calls.setdefault(tc.get("index", 0), {"name": "", "arguments": ""})
@@ -2139,7 +2152,9 @@ def _stream_chat_read(req, timeout, progress, cancel):
                         progress.add(1)
         except KeyboardInterrupt:
             cancel.abort()
-        except (TimeoutError, OSError, ValueError):
+        except (TimeoutError, OSError, ValueError) as exc:
+            if arena_request:
+                raise ModelError("Поток Arena прервался; повтор не выполнен. Стоимость может быть неизвестна.") from exc
             # поток оборвался - отдаём то, что успело прийти, вместо ошибки
             pass
         if think_state is not None:
@@ -2150,6 +2165,12 @@ def _stream_chat_read(req, timeout, progress, cancel):
                 _INTERRUPTED["flag"] = True
                 _INTERRUPTED["reason"] = cancel.reason or "user"
             return "".join(content), "".join(reasoning)
+    if arena_request and finish_reason == "length":
+        raise ModelError("Arena достигла лимита токенов; ответ и возможный вызов инструмента не завершены. Автоматический повтор отключён; запрос мог быть платным.")
+    if arena_request and finish_reason not in ("stop", "tool_calls"):
+        raise ModelError("Arena не подтвердила успешное завершение ответа; повтор и запуск инструмента отключены. Стоимость может быть неизвестна.")
+    if arena_request and not calls and not "".join(content).strip():
+        raise ModelError("Arena вернула пустой ответ; автоматический повтор отключён. Запрос мог быть платным.")
     if calls:
         text = _tool_calls_to_text([{"index": i, "function": v} for i, v in sorted(calls.items())])
         if text:
@@ -2218,8 +2239,15 @@ def _request_uses_loopback(req) -> bool:
         return False
 
 
+class _NoArenaRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _open_model_url(req, timeout: int):
     """Open local model URLs directly; keep normal proxy behavior for remote APIs."""
+    if _is_arena_api(req.full_url):
+        return urllib.request.build_opener(_NoArenaRedirect()).open(req, timeout=timeout)
     if _request_uses_loopback(req):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         return opener.open(req, timeout=timeout)
@@ -2235,6 +2263,8 @@ def _open_url_with_cancel(req, timeout: int, cancel):
         raise _WebRequestCancelled("Остановлено пользователем")
     http_class, https_class = _cancelable_connection_classes(cancel)
     handlers = []
+    if _is_arena_api(req.full_url):
+        handlers.append(_NoArenaRedirect())
     if _request_uses_loopback(req):
         # build_opener otherwise installs the system ProxyHandler, which can redirect
         # 127.0.0.1 requests to a proxy and return 503 even when KoboldCpp is healthy.
@@ -2303,13 +2333,17 @@ def _call_model_plain(base_url: str, model: str, messages: list, timeout: int = 
         "stream": False,
         "cache_prompt": True,
     }
+    if _is_arena_api(base_url):
+        payload.pop("cache_prompt", None)
+        if payload["max_tokens"] <= 0:
+            payload.pop("max_tokens")
     if with_tools and NATIVE_TOOLS and NATIVE_TOOLS_OK:
         payload["tools"] = _tools_schema_for_mode()
         payload["tool_choice"] = "auto"
     req = urllib.request.Request(
         base_url.rstrip("/") + "/chat/completions",
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", **_auth_headers()},
+        headers={"Content-Type": "application/json", **_auth_headers(base_url)},
         method="POST",
     )
     try:
@@ -2322,6 +2356,10 @@ def _call_model_plain(base_url: str, model: str, messages: list, timeout: int = 
         except Exception:  # noqa: BLE001
             error_body = ""
         body = error_body.lower()
+        if _is_arena_api(base_url) and e.code in (401, 403):
+            raise ModelError(f"Arena API отклонил доступ (HTTP {e.code}). Проверь ключ, права, баланс и доступность модели в кабинете Arena.")
+        if _is_arena_api(base_url):
+            raise ModelError(f"Arena API вернул HTTP {e.code}; автоматический повтор отключён. Стоимость запроса может быть неизвестна.")
         if e.code in (429, 503):
             if _retry < 3:
                 # Сервер занят (например, слот ещё освобождается) — ждём и повторяем.
@@ -2366,6 +2404,15 @@ def _call_model_plain(base_url: str, model: str, messages: list, timeout: int = 
         ) from e
     except (ValueError, KeyError, IndexError, TypeError) as e:
         raise ModelError(f"Сервер ответил не в ожидаемом формате: {e}. Попробуй ещё раз.")
+    if _is_arena_api(base_url):
+        finish = data["choices"][0].get("finish_reason")
+        if finish == "length":
+            raise ModelError("Arena достигла лимита токенов; ответ и возможный вызов инструмента не завершены. Автоматический повтор отключён; запрос мог быть платным.")
+        if finish not in ("stop", "tool_calls"):
+            raise ModelError("Arena не подтвердила успешное завершение ответа; повтор и запуск инструмента отключены. Стоимость может быть неизвестна.")
+        msg = data["choices"][0].get("message", {})
+        if not _message_text(msg.get("content")).strip() and not msg.get("tool_calls"):
+            raise ModelError("Arena вернула пустой ответ; автоматический повтор отключён. Запрос мог быть платным.")
     message = data["choices"][0].get("message", {})
     native = _tool_calls_to_text(message.get("tool_calls"))
     if native:
@@ -2378,10 +2425,23 @@ def _call_model_plain(base_url: str, model: str, messages: list, timeout: int = 
     return content
 
 
-def _auth_headers() -> dict:
-    """Ключ для внешнего API (например Arena). Локальный сервер ключа не требует.
-    Берётся из переменной окружения LLM_API_KEY, в файлы не пишется."""
-    key = os.environ.get("LLM_API_KEY", "").strip()
+def _is_arena_api(base_url: str) -> bool:
+    if not isinstance(base_url, str):
+        return False
+    try:
+        url = urllib.parse.urlsplit(base_url)
+        return (url.scheme == "https" and url.hostname == "api.arena.ai" and
+                url.port in (None, 443) and not url.username and not url.password)
+    except ValueError:
+        return False
+
+
+def _auth_headers(base_url: str = "") -> dict:
+    """Arena key is scoped to the official HTTPS origin; never sent to local services."""
+    if _is_arena_api(base_url):
+        key = _ARENA_API_KEY
+    else:
+        key = os.environ.get("LLM_API_KEY", "").strip()
     return {"Authorization": "Bearer " + key} if key else {}
 
 
@@ -2584,7 +2644,11 @@ def _call_model_inner(base_url: str, model: str, messages: list, timeout: int = 
         PANEL.gen_live = True
         try:
             result = _stream_chat(base_url, model, messages, timeout, progress, with_tools=with_tools)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if _is_arena_api(base_url):
+                if isinstance(exc, ModelError):
+                    raise
+                raise ModelError("Ошибка запроса Arena; автоматический повтор отключён. Стоимость может быть неизвестна.") from exc
             # сервер не понял stream-параметры, отдал не SSE или упал соединением:
             # спокойно повторяем обычным запросом, он же покажет понятную ошибку
             result = None
@@ -2592,6 +2656,8 @@ def _call_model_inner(base_url: str, model: str, messages: list, timeout: int = 
             PANEL.gen_live = False
             progress.done(ok=bool(result and (result[0] or result[1])))
             _queue_typed_text()
+        if _is_arena_api(base_url) and result == (None, None):
+            raise ModelError("Arena не вернула поток SSE; автоматический повтор отключён. Стоимость может быть неизвестна.")
         if WEB_MODE and (WEB_CANCEL_EVENT.is_set() or _INTERRUPTED["flag"]):
             content, streamed_reasoning = result or ("", "")
             content, think_reasoning = _split_reasoning({"content": content})
@@ -5054,7 +5120,7 @@ def tool_run_command(command: str, yolo: bool, file_changes_out: list | None = N
         return f"exit_code=0\n{message}"
     # Папка Python агента первой в PATH: команда "python" в терминале работает,
     # даже если системного Python в машине нет (портативная установка).
-    env = os.environ.copy()
+    env = arena_security.scrub_child_env(os.environ)
     env["PATH"] = str(Path(sys.executable).resolve().parent) + os.pathsep + env.get("PATH", "")
     env["AGENT_WORKSPACE_DIR"] = str(AGENT_WORKSPACE_DIR)
     env["AGENT_CHAT_WORKSPACE_DIR"] = str(workspace)
@@ -5694,7 +5760,7 @@ def tool_run_tests(path: str = "", yolo: bool = False,
             return "Пользователь ОТКЛОНИЛ запуск тестов."
     if WEB_MODE and (WEB_CANCEL_EVENT.is_set() or _restart_requested()):
         return "Ход остановлен; тесты НЕ запущены."
-    env = os.environ.copy()
+    env = arena_security.scrub_child_env(os.environ)
     env["PATH"] = str(Path(sys.executable).resolve().parent) + os.pathsep + env.get("PATH", "")
     env["AGENT_WORKSPACE_DIR"] = str(AGENT_WORKSPACE_DIR)
     env["AGENT_CHAT_WORKSPACE_DIR"] = str(workspace)
@@ -6995,6 +7061,9 @@ def chat_turn(base_url, model, messages, yolo, workspace_dir: Path | str | None 
             continue
         INJECT.pop("was_cut", None)
         if not str(reply or "").strip():
+            if _is_arena_api(base_url):
+                _ui_event("model_error", error="Пустой ответ Arena; автоматический повтор отключён, стоимость может быть неизвестна.")
+                return
             empty_responses += 1
             if empty_responses <= 1:
                 messages.append({"role": "assistant", "content": "[пустой ответ отброшен; вызов инструмента не подтверждён]"})
@@ -7019,6 +7088,10 @@ def chat_turn(base_url, model, messages, yolo, workspace_dir: Path | str | None 
         try:
             call = parse_tool_call(reply)
         except ValueError as e:
+            if _is_arena_api(base_url):
+                messages[-1]["content"] = "[некорректный вызов инструмента отброшен]"
+                _ui_event("model_error", error="Некорректный вызов инструмента Arena; автоматический повтор отключён.")
+                return
             # Не оставляем частичный <tool> в истории: SmartCache мог сохранить KV/RNN
             # прямо на этом фрагменте, и повторный запрос иначе продолжит старый вызов.
             tool_format_errors += 1
@@ -7463,6 +7536,13 @@ def read_prompt(prompt: str) -> str:
 
 # ---------------------------------------------------------------- строка статуса в шапке
 def _server_ok(base_url: str) -> bool:
+    if _is_arena_api(base_url):
+        try:
+            request = urllib.request.Request(base_url.rstrip("/") + "/models", headers=_auth_headers(base_url))
+            with _open_model_url(request, timeout=10):
+                return True
+        except Exception:  # noqa: BLE001
+            return False
     root = base_url.rstrip("/")
     if root.endswith("/v1"):
         root = root[:-3]

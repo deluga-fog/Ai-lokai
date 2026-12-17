@@ -44,3 +44,7 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+
+# Private Arena usage ledger (only if enabled)
+/arena_usage.sqlite*
+/diagnostics/

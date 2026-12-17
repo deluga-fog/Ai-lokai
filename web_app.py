@@ -756,21 +756,21 @@ class WebManager:
         endpoint = self.base_url.rstrip("/") + "/models"
         request = urllib.request.Request(
             endpoint,
-            headers={"Accept": "application/json", **agent_core._auth_headers()},
+            headers={"Accept": "application/json", **agent_core._auth_headers(self.base_url)},
         )
         try:
             host = (urlsplit(endpoint).hostname or "").lower()
             opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}))
                       if host in {"127.0.0.1", "localhost", "::1"}
-                      else urllib.request.build_opener())
-            with opener.open(request, timeout=1.5) as response:
+                      else urllib.request.build_opener(agent_core._NoArenaRedirect()))
+            with opener.open(request, timeout=10 if agent_core._is_arena_api(self.base_url) else 1.5) as response:
                 if 200 <= response.status < 300:
                     return {"ready": True, "message": "Модель готова к работе."}
         except (urllib.error.URLError, OSError, ValueError):
             pass
         return {
             "ready": False,
-            "message": "Жду загрузку модели и готовность KoboldCpp API (GET /v1/models)…",
+            "message": ("Arena API недоступен: проверь ключ, сеть и доступ к модели." if agent_core._is_arena_api(self.base_url) else "Жду загрузку модели и готовность KoboldCpp API (GET /v1/models)…"),
         }
 
     def _voice_api_bases(self) -> tuple[str, str]:
