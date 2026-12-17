@@ -1,4 +1,4 @@
-import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy } from "./services/desktop-live.js";
+import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument } from "./services/desktop-live.js";
 import {
   state,
   defaults,
@@ -125,6 +125,17 @@ async function mountLiveHistory() {
     search.addEventListener('input', paint); paint();
   } catch (_) { if (target?.isConnected) target.textContent = 'Не удалось получить историю. Проверьте связь с ядром и откройте раздел снова.'; }
 }
+function liveSkillsPage() {
+  return `<section class="section-screen live-skills"><h1>Навыки ядра</h1><p>Список построен по статическому Python-реестру инструментов. Документ навыка читается только после явного нажатия и отображается как обычный текст. MY_NOTES.md не читается и не изменяется.</p><div id="live-skills-list" role="status">Загрузка реестра навыков…</div></section>`;
+}
+async function mountLiveSkills() {
+  const target = document.getElementById('live-skills-list');
+  try {
+    const skills = await listLiveSkills(); if (!target?.isConnected) return;
+    const reasons = {disabled_for_session:'Отключён для чата', disabled_for_project:'Отключён политикой проекта', disabled_in_mode:'Недоступен в текущем режиме', vision_not_configured:'Vision не настроен', not_installed:'Компонент не установлен'};
+    target.innerHTML = skills.map(skill => `<section class="settings-card skill-card" data-skill-card="${escapeHtml(skill.id)}"><h2>${escapeHtml(skill.id)}</h2><p>Файл: ${skill.available ? 'найден' : 'не найден'} · MY_NOTES.md: ${skill.notes_available ? 'есть; не читается интерфейсом' : 'нет'}</p><p>Инструменты: ${skill.tools.map(tool => `${escapeHtml(tool.id)} — ${tool.available ? 'доступен' : escapeHtml(reasons[tool.unavailable_reason] || tool.unavailable_reason || 'недоступен')}`).join(' · ')}</p><button type="button" data-skill-document="${escapeHtml(skill.id)}" ${skill.available ? '' : 'disabled'}>Показать SKILL.md</button><pre class="skill-document" hidden></pre></section>`).join('') || '<p>В Python-реестре нет связанных навыков.</p>';
+  } catch (_) { if (target?.isConnected) target.textContent = 'Не удалось получить список навыков ядра.'; }
+}
 function liveToolsPage() {
   return `<section class="section-screen live-tools"><h1>Инструменты</h1><p>Фактический реестр Python для текущего чата. Доступность не отменяет разрешений и подтверждений; запуск выполняется только через ядро.</p><div id="live-tools-list" role="status">Загрузка реестра…</div></section>`;
 }
@@ -141,9 +152,10 @@ function renderContent() {
   document.getElementById("page-title").textContent = titleFor(state.page);
   document.getElementById("content").innerHTML =
     state.page === "chat" ? (desktopLive ? liveChatPage() : chatPage()) :
-      (desktopLive ? (state.page === "settings" ? liveSettings() : state.page === "tools" ? liveToolsPage() : state.page === "history" ? liveHistoryPage() : state.page === "projects" ? liveProjectsPage() : state.page === "diagnostics" ? liveDiagnosticsPage() : state.page === "local" ? liveLocalModelsPage() : state.page === "cost" ? liveCostPage() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
+      (desktopLive ? (state.page === "settings" ? liveSettings() : state.page === "tools" ? liveToolsPage() : state.page === "skills" ? liveSkillsPage() : state.page === "history" ? liveHistoryPage() : state.page === "projects" ? liveProjectsPage() : state.page === "diagnostics" ? liveDiagnosticsPage() : state.page === "local" ? liveLocalModelsPage() : state.page === "cost" ? liveCostPage() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
   if (desktopLive && state.page === "chat") mountLiveChat();
   if (desktopLive && state.page === "tools") mountLiveTools();
+  if (desktopLive && state.page === "skills") mountLiveSkills();
   if (desktopLive && state.page === "history") mountLiveHistory();
   if (desktopLive && state.page === "projects") mountLiveProjects();
   app
@@ -849,5 +861,20 @@ document.addEventListener('click', async event => {
   if (!desktopLive || event.target.id !== 'live-local-refresh') return;
   const button = event.target; button.disabled = true;
   try { await refreshLocalProvider(); if (state.page === 'local') renderContent(); }
+  finally { button.disabled = false; }
+});
+
+document.addEventListener('click', async event => {
+  const button = desktopLive && event.target.closest('[data-skill-document]');
+  if (!button) return;
+  const card = button.closest('[data-skill-card]'), output = card?.querySelector('.skill-document');
+  if (!output) return;
+  button.disabled = true;
+  try {
+    const document = await getLiveSkillDocument(button.dataset.skillDocument);
+    if (!output.isConnected) return;
+    output.textContent = document.text + (document.truncated ? '\n\n[Показан первый фрагмент: лимит чтения 64 КиБ.]' : '');
+    output.hidden = false;
+  } catch (_) { if (output.isConnected) { output.textContent = 'Документ недоступен или путь не прошёл проверку.'; output.hidden = false; } }
   finally { button.disabled = false; }
 });

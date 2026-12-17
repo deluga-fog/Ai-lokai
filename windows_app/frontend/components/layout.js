@@ -10,6 +10,7 @@ const items = [
   ["cloud", "cloud", "Облачные модели"],
   ["blender", "cube", "Blender"],
   ["tools", "tool", "Инструменты"],
+  ["skills", "tool", "Навыки"],
   ["tasks", "task", "Фоновые задачи"],
   ["cost", "chart", "Расходы"],
   ["diagnostics", "activity", "Диагностика"],

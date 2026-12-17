@@ -52,6 +52,14 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await nav('settings');
    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim()), '228px');
    await nav('chat');
+   await nav('skills');
+   const skillCard = page.locator('[data-skill-card=run_command]');
+   await skillCard.waitFor();
+   await skillCard.getByText('MY_NOTES.md: есть; не читается интерфейсом', {exact:true}).waitFor();
+   assert.ok(!(await page.locator('body').innerText()).includes('PRIVATE-NOTES-SENTINEL'));
+   await skillCard.locator('[data-skill-document]').click();
+   await skillCard.locator('.skill-document').getByText('# Навык: команды терминала', {exact:false}).waitFor();
+   assert.ok(!(await page.locator('body').innerText()).includes('PRIVATE-NOTES-SENTINEL'));
    await nav('local');
    await page.getByText('Модель, сообщённая сервером: synthetic-b2-model', {exact:true}).waitFor();
    await page.getByText('Поиск GGUF и управление запуском моделей', {exact:false}).waitFor();

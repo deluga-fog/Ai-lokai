@@ -86,6 +86,8 @@ export async function mutateLiveSession(action, fields = {}) {
   } finally { mutation++; actionBusy = false; render(); }
 }
 export async function listLiveCapabilities() { return (await api('capabilities')).capabilities; }
+export async function listLiveSkills() { return (await api('skills')).skills; }
+export async function getLiveSkillDocument(skill_id) { return (await api('skill_document', {skill_id})).document; }
 async function api(action, fields = {}) {
   const response = await fetch('/api/b1', {
     method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf},

@@ -78,6 +78,42 @@ class AdapterTests(unittest.TestCase):
         self.assertTrue(self.adapter.select_session(other)['ok'])
         self.assertEqual(agent.load_session(other)['title'], 'Второй')
 
+    def test_desktop_skill_inventory_reads_registered_docs_not_user_notes(self):
+        root = Path(self.tmp.name) / 'skills'
+        folder = root / 'run_command'
+        folder.mkdir(parents=True)
+        (folder / 'SKILL.md').write_text('# Safe skill\n<img src=x onerror=alert(1)>', encoding='utf-8')
+        (folder / 'MY_NOTES.md').write_text('PRIVATE-NOTES-SENTINEL', encoding='utf-8')
+        with mock.patch.object(agent, 'SKILLS_DIR', root):
+            response = self.adapter.skills()
+            self.assertTrue(response['ok'], response)
+            item = next(skill for skill in response['skills'] if skill['id'] == 'run_command')
+            self.assertTrue(item['available'])
+            self.assertTrue(item['notes_available'])
+            self.assertEqual(response['notes_content'], 'not_read')
+            self.assertNotIn('PRIVATE-NOTES-SENTINEL', json.dumps(response))
+            document = self.adapter.skill_document('run_command')
+            self.assertTrue(document['ok'], document)
+            self.assertIn('<img src=x', document['document']['text'])
+            self.assertNotIn('PRIVATE-NOTES-SENTINEL', document['document']['text'])
+            self.assertFalse(self.adapter.skill_document('../permissions')['ok'])
+            oversized = folder / 'SKILL.md'
+            oversized.write_text('x' * (64 * 1024 + 10), encoding='utf-8')
+            limited = self.adapter.skill_document('run_command')
+            self.assertTrue(limited['ok'])
+            self.assertTrue(limited['document']['truncated'])
+            self.assertEqual(len(limited['document']['text']), 64 * 1024)
+            outside = Path(self.tmp.name) / 'outside-skill.md'
+            outside.write_text('must not read', encoding='utf-8')
+            oversized.unlink()
+            try:
+                oversized.symlink_to(outside)
+            except OSError:
+                return
+            self.assertFalse(self.adapter.skill_document('run_command')['ok'])
+            self.assertFalse(next(skill for skill in self.adapter.skills()['skills']
+                                 if skill['id'] == 'run_command')['available'])
+
     def test_desktop_permission_editor_only_makes_restrictive_changes(self):
         policy_file = Path(agent.PERMISSIONS_FILE)
         policy_file.parent.mkdir(parents=True, exist_ok=True)

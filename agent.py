@@ -2961,6 +2961,69 @@ def ensure_skill_files():
                 pass
 
 
+def desktop_skill_inventory() -> list[dict]:
+    """Read metadata for statically registered built-in skills; never read MY_NOTES."""
+    root = Path(SKILLS_DIR).resolve()
+    by_id: dict[str, dict] = {}
+    for tool in TOOL_REGISTRY.values():
+        reason = _tool_unavailable_reason(tool.id)
+        for reference in tool.skills:
+            match = re.fullmatch(r"([a-z0-9_-]+)/SKILL\.md", reference)
+            if not match or reference not in SKILL_FILES:
+                continue
+            skill_id = match.group(1)
+            entry = by_id.setdefault(skill_id, {"id": skill_id, "reference": reference,
+                                                "tools": [], "available": False,
+                                                "notes_available": False, "size_bytes": None})
+            entry["tools"].append({"id": tool.id, "available": reason is None,
+                                   "unavailable_reason": reason})
+    for skill_id, entry in by_id.items():
+        folder = root / skill_id
+        try:
+            # Reject links at both leaf and skill-directory levels. Do not follow
+            # a user-controlled skill symlink outside the configured skill root.
+            if folder.is_symlink():
+                continue
+            resolved_folder = folder.resolve(strict=False)
+            if resolved_folder.parent != root:
+                continue
+            document = folder / "SKILL.md"
+            notes = folder / "MY_NOTES.md"
+            if document.is_symlink() or notes.is_symlink():
+                continue
+            if document.is_file():
+                entry["available"] = True
+                entry["size_bytes"] = document.stat().st_size
+            entry["notes_available"] = notes.is_file()
+        except OSError:
+            continue
+        entry["tools"].sort(key=lambda item: item["id"])
+    return [by_id[key] for key in sorted(by_id)]
+
+
+def desktop_skill_document(skill_id: str) -> dict:
+    """Explicitly read one registered SKILL.md as plain text; never read notes."""
+    if not isinstance(skill_id, str) or not re.fullmatch(r"[a-z0-9_-]{1,80}", skill_id):
+        raise ValueError("invalid skill id")
+    if not any(ref == f"{skill_id}/SKILL.md" for tool in TOOL_REGISTRY.values() for ref in tool.skills):
+        raise ValueError("unknown skill")
+    root = Path(SKILLS_DIR).resolve()
+    folder = root / skill_id
+    document = folder / "SKILL.md"
+    try:
+        if folder.is_symlink() or document.is_symlink() or folder.resolve(strict=True).parent != root:
+            raise ValueError("skill path is not trusted")
+        if not document.is_file():
+            raise ValueError("skill document unavailable")
+        with document.open("rb") as stream:
+            raw = stream.read(64 * 1024 + 1)
+    except OSError as exc:
+        raise ValueError("skill document unavailable") from exc
+    truncated = len(raw) > 64 * 1024
+    text = raw[:64 * 1024].decode("utf-8", "replace")
+    return {"id": skill_id, "text": text, "truncated": truncated}
+
+
 def call_model(base_url: str, model: str, messages: list, timeout: int = 600,
                with_tools: bool = True) -> str:
     """Точка входа: поток, а при неудаче - обычный запрос."""

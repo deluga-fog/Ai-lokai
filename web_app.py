@@ -2529,6 +2529,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                     result = adapter.watch()
                 elif action == "capabilities":
                     result = adapter.capabilities()
+                elif action == "skills":
+                    result = adapter.skills()
+                elif action == "skill_document":
+                    result = adapter.skill_document(data.get("skill_id", ""))
                 elif action == "set_workspace_root":
                     result = {"api_version": "1.0-experimental", "ok": True,
                               "root": self.manager.set_default_workspace_root(data.get("root"))}

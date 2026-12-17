@@ -77,3 +77,6 @@
 .is-live .live-policy-list li { margin:6px 0; }
 .is-live #live-permission-restrict { display:flex; flex-wrap:wrap; align-items:end; gap:10px; margin:10px 0; }
 .is-live #live-permission-restrict label { display:grid; gap:4px; }
+
+.is-live .skill-card p { overflow-wrap:anywhere; }
+.is-live .skill-document { max-height:55vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; background:#141a17; padding:12px; user-select:text; }

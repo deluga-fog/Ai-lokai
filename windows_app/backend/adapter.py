@@ -96,6 +96,22 @@ class BackendAdapter:
                            capabilities=capabilities, scope='session_model_schemas', project_isolation=False)
         return _call(collect)
 
+    def skills(self):
+        def read():
+            import agent
+            with self._manager.lock:
+                with agent.session_tool_scope(self._manager.session):
+                    skills = agent.desktop_skill_inventory()
+            return _ok(skills=skills, scope="static_python_tool_registry", notes_content="not_read")
+        return _call(read)
+
+    def skill_document(self, skill_id: str):
+        def read():
+            import agent
+            result = agent.desktop_skill_document(skill_id)
+            return _ok(document=result, content_type="text/plain; charset=utf-8")
+        return _call(read)
+
     def update_permission_policy(self, action: str, effect: str = "", rule: str = ""):
         def update():
             import agent
