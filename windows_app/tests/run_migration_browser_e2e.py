@@ -5,6 +5,7 @@ existing vision gate only; no model is loaded. All state is in a TemporaryDirect
 """
 import base64
 import json
+import io
 import os
 from pathlib import Path
 import shutil
@@ -17,6 +18,35 @@ import threading
 from run_b21_settings_e2e import Provider, Server
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+class MigrationProvider(Provider):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers['Content-Length']))
+        payload = json.loads(body)
+        if 'background browser stop' in json.dumps(payload.get('messages', [])):
+            self.server.inputs.append(payload)
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Cache-Control', 'no-cache')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            self.close_connection = True
+            chunk = {'choices':[{'delta':{'content':'slow synthetic stream fragment'},'finish_reason':None}]}
+            self.wfile.write(('data: ' + json.dumps(chunk) + '\n\n').encode())
+            self.wfile.flush()
+            self.server.slow_started.set()
+            self.server.slow_release.wait(10)
+            try:
+                self.wfile.write(b'data: [DONE]\n\n')
+                self.wfile.flush()
+            except OSError:
+                pass
+            return
+        # Rewind a bounded body into an in-memory stream so the existing fake
+        # provider implementation handles ordinary requests unchanged.
+        self.rfile = io.BytesIO(body)
+        super().do_POST()
 
 
 class ReviewerProvider(Provider):
@@ -36,8 +66,10 @@ def main():
         with socket.socket() as probe:
             if probe.connect_ex(('127.0.0.1', port)) == 0:
                 raise RuntimeError(f'Port {port} is already occupied; do not stop unrelated processes.')
-    provider = Server(('127.0.0.1', 5001), Provider)
+    provider = Server(('127.0.0.1', 5001), MigrationProvider)
     provider.inputs = []
+    provider.slow_started = threading.Event()
+    provider.slow_release = threading.Event()
     reviewer = Server(('127.0.0.1', 5002), ReviewerProvider)
     reviewer.inputs = []
     threading.Thread(target=provider.serve_forever, daemon=True).start()
@@ -79,8 +111,13 @@ def main():
                 try:
                     if not ready.wait(15):
                         raise RuntimeError('launcher failed: ' + ''.join(lines))
-                    subprocess.run(['node', str(ROOT / 'windows_app/tests/migration_browser.cjs')],
-                                   env=dict(env, B21_PHASE=phase), check=True, timeout=120)
+                    try:
+                        subprocess.run(['node', str(ROOT / 'windows_app/tests/migration_browser.cjs')],
+                                       env=dict(env, B21_PHASE=phase), check=True, timeout=120)
+                        if phase == 'first':
+                            assert provider.slow_started.is_set(), 'active task stop scenario did not reach the provider'
+                    finally:
+                        provider.slow_release.set()
                 finally:
                     proc.terminate()
                     try:

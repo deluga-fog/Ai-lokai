@@ -31,6 +31,11 @@ export async function saveLocalConnection(base_url, model) {
   await checkProvider(); notifyTelemetry();
 }
 export async function refreshLocalProvider() { await checkProvider(); return providerInfo; }
+export async function stopLiveTurn() {
+  const active = snapshot?.active;
+  if (!online || actionBusy || !active?.request_id) throw new Error('Нет доступного активного хода.');
+  await api('stop', {request_id:active.request_id});
+}
 export async function saveWorkspaceRoot(root) {
   const result = await api('set_workspace_root', {root});
   if (snapshot?.state) snapshot.state.default_workspace_root = result.root;

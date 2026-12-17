@@ -1,4 +1,4 @@
-import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument } from "./services/desktop-live.js";
+import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, stopLiveTurn } from "./services/desktop-live.js";
 import {
   state,
   defaults,
@@ -126,6 +126,39 @@ async function mountLiveHistory() {
     search.addEventListener('input', paint); paint();
   } catch (_) { if (target?.isConnected) target.textContent = 'Не удалось получить историю. Проверьте связь с ядром и откройте раздел снова.'; }
 }
+function liveTasksPage() {
+  return `<section class="section-screen live-tasks"><h1>Фоновые задачи</h1><p>Очередь фоновых заданий в старом ядре отсутствует. Здесь отображается только единственный активный ход текущего чата; новая задача не запускается автоматически.</p><section class="settings-card"><h2>Текущая операция</h2><p id="live-task-none" role="status">Нет активного хода.</p><div id="live-task-active" hidden><p id="live-task-state"></p><p>Сессия: <code id="live-task-session"></code></p><p>Запрос: <code id="live-task-request"></code></p><p>Время выполнения: <span id="live-task-elapsed"></span></p><p>Инструменты текущего хода:</p><ul id="live-task-tools"></ul><p id="live-task-permission"></p><button type="button" id="live-task-stop">Остановить текущий ход</button></div></section><p>Подтверждения и ограничения остаются в общем интерфейсе чата. Параллельные задания и отдельная очередь не реализованы.</p></section>`;
+}
+function renderLiveTaskSnapshot() {
+  const current = document.getElementById('live-task-active');
+  const empty = document.getElementById('live-task-none');
+  if (!current?.isConnected || !empty?.isConnected) return;
+  const {snapshot, elapsed} = liveTelemetry();
+  const active = snapshot?.active;
+  if (!active) {
+    if (current.dataset.fingerprint === 'idle') return;
+    current.dataset.fingerprint = 'idle'; current.hidden = true; empty.hidden = false;
+    empty.textContent = 'Нет активного хода.';
+    return;
+  }
+  const seconds = Math.max(0, Math.floor(Number(elapsed) || 0));
+  const tools = Array.isArray(active.tools) ? active.tools.slice(-12) : [];
+  const fingerprint = JSON.stringify([active.session_id, active.request_id, seconds,
+    tools.map(item => [item.id, item.name, item.status]), active.permission?.id || '']);
+  if (current.dataset.fingerprint === fingerprint) return;
+  current.dataset.fingerprint = fingerprint; current.hidden = false; empty.hidden = true;
+  document.getElementById('live-task-state').textContent = active.permission ? 'Ход ожидает решения по разрешению.' : 'Ход выполняется.';
+  document.getElementById('live-task-session').textContent = String(active.session_id || 'неизвестно');
+  document.getElementById('live-task-request').textContent = String(active.request_id || 'неизвестно');
+  document.getElementById('live-task-elapsed').textContent = `${seconds} с`;
+  const list = document.getElementById('live-task-tools'); list.replaceChildren();
+  for (const tool of tools) {
+    const row = document.createElement('li'); row.textContent = `${tool.name || 'Инструмент'} · ${tool.status || 'выполняется'}`; list.append(row);
+  }
+  if (!tools.length) list.textContent = 'Инструменты пока не запускались.';
+  document.getElementById('live-task-permission').textContent = active.permission
+    ? 'Ожидает подтверждения в диалоге чата.' : '';
+}
 function liveSkillsPage() {
   return `<section class="section-screen live-skills"><h1>Навыки ядра</h1><p>Список построен по статическому Python-реестру инструментов. Документ навыка читается только после явного нажатия и отображается как обычный текст. MY_NOTES.md не читается и не изменяется.</p><div id="live-skills-list" role="status">Загрузка реестра навыков…</div></section>`;
 }
@@ -153,10 +186,11 @@ function renderContent() {
   document.getElementById("page-title").textContent = titleFor(state.page);
   document.getElementById("content").innerHTML =
     state.page === "chat" ? (desktopLive ? liveChatPage() : chatPage()) :
-      (desktopLive ? (state.page === "settings" ? liveSettings() : state.page === "tools" ? liveToolsPage() : state.page === "skills" ? liveSkillsPage() : state.page === "history" ? liveHistoryPage() : state.page === "projects" ? liveProjectsPage() : state.page === "diagnostics" ? liveDiagnosticsPage() : state.page === "local" ? liveLocalModelsPage() : state.page === "cost" ? liveCostPage() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
+      (desktopLive ? (state.page === "settings" ? liveSettings() : state.page === "tools" ? liveToolsPage() : state.page === "skills" ? liveSkillsPage() : state.page === "tasks" ? liveTasksPage() : state.page === "history" ? liveHistoryPage() : state.page === "projects" ? liveProjectsPage() : state.page === "diagnostics" ? liveDiagnosticsPage() : state.page === "local" ? liveLocalModelsPage() : state.page === "cost" ? liveCostPage() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
   if (desktopLive && state.page === "chat") mountLiveChat();
   if (desktopLive && state.page === "tools") mountLiveTools();
   if (desktopLive && state.page === "skills") mountLiveSkills();
+  if (desktopLive && state.page === "tasks") renderLiveTaskSnapshot();
   if (desktopLive && state.page === "history") mountLiveHistory();
   if (desktopLive && state.page === "projects") mountLiveProjects();
   app
@@ -187,6 +221,7 @@ window.addEventListener('b2-telemetry', () => {
     footer.children[1].setAttribute('aria-label','Открыть ресурсы');
   }
   if (document.getElementById('work-panel') && !document.activeElement?.closest('#b2-limit')) renderPanel();
+  if (state.page === 'tasks') renderLiveTaskSnapshot();
 });
 function rememberPanels() {
   if (!desktopLive) return;
@@ -878,4 +913,12 @@ document.addEventListener('click', async event => {
     output.hidden = false;
   } catch (_) { if (output.isConnected) { output.textContent = 'Документ недоступен или путь не прошёл проверку.'; output.hidden = false; } }
   finally { button.disabled = false; }
+});
+
+document.addEventListener('click', async event => {
+  const button = desktopLive && event.target.closest('#live-task-stop');
+  if (!button) return;
+  button.disabled = true;
+  try { await stopLiveTurn(); button.textContent = 'Сигнал остановки отправлен…'; }
+  catch (error) { notice(error.message); button.disabled = false; }
 });

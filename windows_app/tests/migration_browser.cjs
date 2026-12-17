@@ -127,6 +127,15 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    const capabilities = await api('capabilities');
    assert.ok(!capabilities.tools.includes('web_search') && !capabilities.tools.includes('run_command'));
    await nav('chat'); await send('project policy check');
+   await page.locator('#b1-prompt').fill('background browser stop');
+   await page.locator('#b1-composer button[type=submit]').click();
+   await page.getByText('slow synthetic stream fragment', {exact:false}).last().waitFor();
+   await nav('tasks');
+   await page.locator('#live-task-active').waitFor({state:'visible'});
+   await page.locator('#live-task-state').getByText('Ход выполняется.', {exact:true}).waitFor();
+   assert.ok(Number(await page.locator('#live-task-elapsed').textContent().then(v=>parseInt(v,10))) >= 0);
+   await page.locator('#live-task-stop').click();
+   await page.locator('#live-task-none').getByText('Нет активного хода.', {exact:true}).waitFor();
    await history();
    page.once('dialog', d=>d.accept());
    await page.locator(`[data-history-action=delete][data-session-id="${a}"]`).click();
