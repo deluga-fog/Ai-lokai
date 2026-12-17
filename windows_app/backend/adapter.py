@@ -104,6 +104,16 @@ class BackendAdapter:
         return _call(lambda: _ok(session_id=session_id,
                                  disabled_components=self._manager.set_project_disabled_components(session_id, disabled)))
 
+    def projects(self):
+        def read():
+            import agent
+            with self._manager.lock:
+                current = self._manager.session.get('project_id')
+                session_id = self._manager.session.get('id')
+            return _ok(projects=agent.project_policy.list_policies(agent.project_data_root()),
+                       project_id=current, session_id=session_id)
+        return _call(read)
+
     def create_project(self, disabled: list[str]):
         def create():
             project_id, values = self._manager.create_project(disabled)

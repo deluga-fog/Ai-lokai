@@ -2535,6 +2535,14 @@ class RequestHandler(BaseHTTPRequestHandler):
                 elif action == "set_generation_limit":
                     value = self.manager.set_generation_limit(data.get("max_tokens"))
                     result = {"api_version": "1.0-experimental", "ok": True, "max_tokens": value}
+                elif action == "projects":
+                    result = adapter.projects()
+                elif action == "create_project":
+                    result = adapter.create_project(data.get("disabled"))
+                elif action == "update_project":
+                    result = adapter.update_project(data.get("project_id"), data.get("disabled"))
+                elif action == "assign_project":
+                    result = adapter.assign_project(data.get("session_id"), data.get("project_id"))
                 elif action == "create_history":
                     result = adapter.create_history_session()
                 elif action == "sessions":

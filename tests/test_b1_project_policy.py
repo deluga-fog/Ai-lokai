@@ -47,6 +47,15 @@ class ProjectPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             project_policy.write_policy(self.root, pid, [])
 
+    def test_list_policies_uses_fail_closed_gate(self):
+        self.assertEqual(project_policy.list_policies(self.root), [])
+        pid, _ = project_policy.create_policy(self.root, ['web'])
+        other, _ = project_policy.create_policy(self.root, [])
+        (self.root / 'projects' / f'{other}.json').write_text('{bad', encoding='utf-8')
+        policies = {item['id']: item['disabled_components'] for item in project_policy.list_policies(self.root)}
+        self.assertEqual(policies[pid], ['web'])
+        self.assertEqual(policies[other], sorted(project_policy.COMPONENTS))
+
     def test_scope_restores_on_exception(self):
         pid, _ = project_policy.create_policy(self.root, ['coding'])
         with self.assertRaises(RuntimeError):

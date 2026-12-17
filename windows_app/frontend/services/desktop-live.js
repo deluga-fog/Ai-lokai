@@ -61,6 +61,13 @@ export async function setGenerationLimit(value) {
 }
 function notifyTelemetry() { window.dispatchEvent(new Event('b2-telemetry')); }
 
+export async function listLiveProjects() { return api('projects'); }
+export async function mutateLiveProject(action, fields = {}) {
+  if (!online || actionBusy || snapshot?.active || uncertain()) throw new Error('Операция сейчас недоступна.');
+  actionBusy = true; mutation++; render();
+  try { const result = await api(action, fields); await refreshSnapshot(); return result; }
+  finally { mutation++; actionBusy = false; render(); }
+}
 export async function listLiveSessions() { return api('sessions'); }
 export async function mutateLiveSession(action, fields = {}) {
   if (!online || actionBusy || snapshot?.active || uncertain()) throw new Error('Операция сейчас недоступна. Проверьте активный запрос и историю.');

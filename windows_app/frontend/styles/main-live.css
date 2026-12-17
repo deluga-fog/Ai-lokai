@@ -64,3 +64,5 @@
 .is-live .history-entry small { color:#9eafa3; }
 .is-live .history-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
 .is-live .live-tools .settings-card { margin:12px 0; }
+.is-live .live-projects form { display:grid; gap:10px; margin:12px 0; }
+.is-live .live-projects form button { justify-self:start; }

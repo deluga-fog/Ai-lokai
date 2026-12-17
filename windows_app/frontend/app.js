@@ -1,4 +1,4 @@
-import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveSessions, mutateLiveSession } from "./services/desktop-live.js";
+import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject } from "./services/desktop-live.js";
 import {
   state,
   defaults,
@@ -69,6 +69,19 @@ function liveSettings() {
   <section class="settings-card" ${pane("telemetry")}><h2>Телеметрия</h2><label><input type="checkbox" data-setting="footerVisible" ${state.settings.footerVisible ? 'checked' : ''}> Показывать нижнюю строку</label><label>Обновление экрана <select data-setting="resourceInterval">${[1,2,5,10].map(v=>`<option value="${v}" ${Number(state.settings.resourceInterval) === v ? 'selected' : ''}>${v} с</option>`).join('')}</select></label><p>Сбор выполняется раз в секунду, настройка меняет частоту отображения.</p>${Object.entries({cpu:'CPU',ram:'RAM',gpu:'GPU',vram:'VRAM',shared:'Shared GPU',temp:'Температура',compute:'Compute',power:'Мощность GPU',app:'Процесс Ai-lokai',speed:'Скорость генерации'}).map(([k,label])=>`<label><input type="checkbox" data-metric="${k}" ${state.settings.resourceMetrics[k] ? 'checked' : ''}> ${label}</label>`).join('')}</section>
   <section class="settings-card" ${pane("workspace")}><h2>Рабочая папка и инструменты</h2><p>Текущая папка: ${escapeHtml(snapshot?.state?.workspace_dir || 'неизвестна')}</p><p>Для новых чатов создаётся отдельная подпапка с ID. Существующие чаты и файлы не перемещаются. В указанной папке агент может автоматически выполнять некоторые операции; это не песочница ОС.</p><form id="live-workspace"><label>Корень рабочих папок для новых чатов <input name="root" value="${escapeHtml(snapshot?.state?.default_workspace_root || '')}" placeholder="Абсолютный путь к существующей папке"></label><button type="submit">Сохранить папку</button><button type="button" id="live-workspace-default">Использовать папку данных</button></form><p>Для текущего чата можно ограничить компоненты; включение не отменяет общих правил и подтверждений.</p><form id="live-components">${Object.entries({coding:'Код и файловые инструменты',web:'Интернет',vision:'Изображения',blender:'Blender'}).map(([key,label])=>`<label><input name="${key}" type="checkbox" ${!(snapshot?.state?.disabled_components || []).includes(key) ? 'checked' : ''}> ${label}</label>`).join('')}<button type="submit">Сохранить для чата</button></form><p>Дополнительно отключено политикой: ${escapeHtml((snapshot?.state?.effective_disabled_components || []).join(', ') || 'нет')}</p><pre>${escapeHtml(snapshot?.state?.permission_summary || '')}</pre><p>Постоянные пользовательские правила (deny → ask → allow):</p>${['deny','ask','allow'].map(k=>`<p>${k}: ${escapeHtml((snapshot?.state?.permission_policy?.[k] || []).join(', ') || 'нет')}</p>`).join('')}<p>Редактор постоянных правил разрешений — в разработке; системные запреты и запросы подтверждения продолжают действовать.</p></section></div></section>`;
 }
+const projectComponents = {coding:'Код и файлы', web:'Интернет', vision:'Изображения', blender:'Blender'};
+function liveProjectsPage() {
+  return `<section class="section-screen live-projects"><h1>Политики проектов</h1><p>Политики только ограничивают возможности текущих чатов и не отменяют разрешения. Это не песочница ОС. Здесь нет группировки файлов или управления папками.</p><div id="live-projects-list" role="status">Загрузка…</div></section>`;
+}
+async function mountLiveProjects() {
+  const target = document.getElementById('live-projects-list');
+  try {
+    const data = await listLiveProjects(); if (!target?.isConnected) return;
+    const controls = disabled => Object.entries(projectComponents).map(([id,label]) => `<label><input type="checkbox" name="${id}" ${disabled.includes(id) ? 'checked' : ''}> Запретить: ${label}</label>`).join('');
+    target.innerHTML = `<p>Текущая политика: ${escapeHtml(data.project_id || 'не назначена')}</p><form id="live-project-create" class="settings-card"><h2>Создать политику</h2>${controls([])}<button type="submit">Создать</button></form>${data.project_id ? '<button type="button" id="live-project-unassign">Отвязать от текущего чата</button>' : ''}${data.projects.map(p => `<form class="settings-card live-project-form" data-project-id="${escapeHtml(p.id)}"><h2>Политика ${escapeHtml(p.id)}</h2>${controls(p.disabled_components)}<button type="submit">Сохранить ограничения</button> <button type="button" data-project-assign="${escapeHtml(p.id)}">Назначить текущему чату</button></form>`).join('')}`;
+    target.dataset.sessionId = data.session_id;
+  } catch (_) { if (target?.isConnected) target.textContent = 'Не удалось загрузить политики.'; }
+}
 function liveHistoryPage() {
   return `<section class="section-screen live-history"><h1>История чатов</h1><p>Поиск по названию и краткому описанию. Удаляется запись чата, файлы рабочей папки остаются.</p><div class="section-toolbar"><input id="live-history-search" placeholder="Поиск в истории" aria-label="Поиск в истории"><button type="button" id="live-history-new">Новый чат</button></div><div id="live-history-list" role="status">Загрузка истории…</div></section>`;
 }
@@ -102,10 +115,11 @@ function renderContent() {
   document.getElementById("page-title").textContent = titleFor(state.page);
   document.getElementById("content").innerHTML =
     state.page === "chat" ? (desktopLive ? liveChatPage() : chatPage()) :
-      (desktopLive ? (state.page === "settings" ? liveSettings() : state.page === "tools" ? liveToolsPage() : state.page === "history" ? liveHistoryPage() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
+      (desktopLive ? (state.page === "settings" ? liveSettings() : state.page === "tools" ? liveToolsPage() : state.page === "history" ? liveHistoryPage() : state.page === "projects" ? liveProjectsPage() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
   if (desktopLive && state.page === "chat") mountLiveChat();
   if (desktopLive && state.page === "tools") mountLiveTools();
   if (desktopLive && state.page === "history") mountLiveHistory();
+  if (desktopLive && state.page === "projects") mountLiveProjects();
   app
     .querySelectorAll("[data-page]")
     .forEach((el) =>
@@ -737,4 +751,26 @@ document.addEventListener('click', async event => {
   event.target.disabled = true;
   try { await saveWorkspaceRoot(''); notice('Папка для новых чатов сохранена'); if (state.page === 'settings') renderContent(); }
   catch (error) { notice(`Не сохранено: ${error.message}`); event.target.disabled = false; }
+});
+
+document.addEventListener('submit', async event => {
+  const form = event.target;
+  if (!desktopLive || !(form.id === 'live-project-create' || form.matches('.live-project-form'))) return;
+  event.preventDefault();
+  const disabled = Object.keys(projectComponents).filter(k => form.elements[k].checked);
+  const create = form.id === 'live-project-create';
+  const button = form.querySelector('[type=submit]'); button.disabled = true;
+  try { await mutateLiveProject(create ? 'create_project' : 'update_project', create ? {disabled} : {project_id:form.dataset.projectId, disabled});
+    notice('Политика сохранена'); if (state.page === 'projects') await mountLiveProjects();
+  } catch (error) { notice(`Не сохранено: ${error.message}`); }
+  finally { button.disabled = false; }
+});
+document.addEventListener('click', async event => {
+  const button = desktopLive && event.target.closest('[data-project-assign],#live-project-unassign');
+  if (!button) return;
+  button.disabled = true;
+  try { await mutateLiveProject('assign_project', {session_id:document.getElementById('live-projects-list').dataset.sessionId, project_id:button.dataset.projectAssign || null});
+    notice('Назначение сохранено'); if (state.page === 'projects') await mountLiveProjects();
+  } catch (error) { notice(`Не сохранено: ${error.message}`); }
+  finally { button.disabled = false; }
 });

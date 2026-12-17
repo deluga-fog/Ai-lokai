@@ -73,3 +73,23 @@ def write_policy(data_root: Path, project_id: str, disabled: list[str], *, creat
 def create_policy(data_root: Path, disabled: list[str]) -> tuple[str, list[str]]:
     project_id = uuid.uuid4().hex
     return project_id, write_policy(data_root, project_id, disabled, create=True)
+
+
+def list_policies(data_root: Path) -> list[dict]:
+    """List static policy IDs; each policy is read using the fail-closed gate."""
+    root = Path(data_root)
+    if not root.exists() or not (root / 'projects').exists():
+        return []
+    # Hold the checked directory open on POSIX; Windows uses the existing
+    # best-effort reparse checks in WorkspaceParent, not an OS sandbox.
+    with workspace_ops.WorkspaceParent(root, 'projects/_listing', create_parents=False) as parent:
+        names = os.listdir(parent.fd if parent._use_dirfd else parent.dirpath)
+    result = []
+    for name in names:
+        if not name.endswith('.json'):
+            continue
+        pid = name[:-5]
+        if not _PROJECT_ID.fullmatch(pid):
+            continue
+        result.append({'id': pid, 'disabled_components': sorted(read_policy(root, pid))})
+    return sorted(result, key=lambda item: item['id'])
