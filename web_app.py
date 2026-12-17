@@ -1617,7 +1617,7 @@ class WebManager:
             raise
         return {"ok": True, "session_id": session_id, "request_id": request_id, "event_cursor": event_cursor}
 
-    def upload_files(self, files: list[dict]) -> dict:
+    def upload_files(self, files: list[dict], expected_session_id: str | None = None) -> dict:
         """Save browser-selected files into the active chat workspace, never overwriting."""
         if not isinstance(files, list) or not files:
             raise ValueError("В запросе нет файлов для загрузки.")
@@ -1646,8 +1646,10 @@ class WebManager:
                 raise RuntimeError("Веб-чат закрывается.")
             if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
                 raise RuntimeError("Дождись завершения текущего ответа перед загрузкой файлов.")
-            workspace = agent_core._prepare_session_workspace(self.session)
             session_id = str(self.session.get("id", ""))
+            if expected_session_id is not None and session_id != expected_session_id:
+                raise ValueError("Активная сессия изменилась; загрузка не выполнена.")
+            workspace = agent_core._prepare_session_workspace(self.session)
             saved, failed, reserved = [], [], set()
             for item in prepared:
                 stem, suffix = os.path.splitext(item["name"])
@@ -2465,7 +2467,13 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
 
         route = urlsplit(self.path).path
-        if route == "/api/upload":
+        if route == "/api/upload" or (route == "/api/b1-upload" and os.environ.get("AI_DESKTOP_B1") == "1"):
+            session_id = None
+            if route == "/api/b1-upload":
+                session_id = self.headers.get("X-Desktop-Session", "")
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id):
+                    self._send_json(400, {"error": "Некорректная сессия загрузки."}, close=True)
+                    return
             try:
                 body = self._read_body(MAX_UPLOAD_REQUEST_BYTES)
                 files = _parse_multipart_uploads(self.headers.get("Content-Type", ""), body)
@@ -2473,7 +2481,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": str(exc)[:1000]}, close=self.close_connection)
                 return
             try:
-                self._send_json(200, self.manager.upload_files(files))
+                self._send_json(200, self.manager.upload_files(files, expected_session_id=session_id))
             except RuntimeError as exc:
                 self._send_json(409, {"error": str(exc)[:1000]})
             except (ValueError, OSError) as exc:
@@ -2484,7 +2492,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            if route == "/api/send":
+            if route == "/api/send" or (route == "/api/b1" and os.environ.get("AI_DESKTOP_B1") == "1"):
                 max_bytes = MAX_SEND_REQUEST_BYTES
             elif route == "/api/voice/transcribe":
                 max_bytes = MAX_VOICE_REQUEST_BYTES
@@ -2556,7 +2564,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 elif action == "select":
                     result = adapter.select_session(data.get("session_id", ""))
                 elif action == "send":
-                    result = adapter.send(data.get("session_id", ""), data.get("text", ""))
+                    result = adapter.send(data.get("session_id", ""), data.get("text", ""), images=data.get("images"), attachments=data.get("attachments"))
                 elif action == "events":
                     result = adapter.events(data.get("session_id", ""), data.get("request_id", ""), data.get("after", 0))
                 elif action == "stop":

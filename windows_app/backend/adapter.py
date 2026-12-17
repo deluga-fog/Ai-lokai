@@ -151,9 +151,9 @@ class BackendAdapter:
             return _ok(session_id=session_id, messages=payload['messages'])
         return _call(read)
 
-    def send(self, session_id: str, text: str):
+    def send(self, session_id: str, text: str, images=None, attachments=None):
         def start():
-            result = self._manager.send(text, expected_session_id=session_id)
+            result = self._manager.send(text, images=images, attachments=attachments, expected_session_id=session_id)
             return _ok(session_id=result['session_id'], request_id=result['request_id'], event_cursor=result['event_cursor'])
         return _call(start)
 

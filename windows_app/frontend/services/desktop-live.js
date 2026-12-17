@@ -5,6 +5,7 @@ const csrf = document.querySelector('meta[name="b1-csrf"]')?.content;
 export const desktopLive = Boolean(csrf);
 const byId = (id) => document.getElementById(id);
 const uncertaintyKey = 'b1-main-uncertain-send';
+let stagedFiles = []; // File objects stay in memory, scoped to the chat that received each upload.
 let snapshot = null, online = false, actionBusy = false, timer = null, polling = false;
 let lastError = '', permissionInFlight = false, mutation = 0;
 let readinessTimer = null, resourceTimer = null, resourceEpoch = 0, resourcesStarted = false;
@@ -70,7 +71,7 @@ export async function mutateLiveProject(action, fields = {}) {
 }
 export async function listLiveSessions() { return api('sessions'); }
 export async function mutateLiveSession(action, fields = {}) {
-  if (!online || actionBusy || snapshot?.active || uncertain()) throw new Error('Операция сейчас недоступна. Проверьте активный запрос и историю.');
+  if (!online || actionBusy || snapshot?.active || uncertain() || stagedFiles.length) throw new Error('Уберите вложения из очереди и проверьте активный запрос и историю.');
   actionBusy = true; mutation++; render();
   try {
     const result = await api(action, fields);
@@ -91,7 +92,7 @@ async function api(action, fields = {}) {
 function uncertain() { return Boolean(sessionStorage.getItem(uncertaintyKey)); }
 function statusText() {
   if (!online) return 'Нет связи с ядром. Восстанавливаем состояние без повторной отправки.';
-  if (uncertain()) return 'Неизвестно, была ли принята отправка. Проверьте историю и текущий запрос; повтора не будет.';
+  if (uncertain()) return 'Неизвестен результат отправки или загрузки. Проверьте историю и сохранённые файлы; автоматического повтора не будет.';
   if (lastError) return lastError;
   if (snapshot?.active) return 'Запрос выполняется · восстановление состояния включено';
   const terminal = snapshot?.terminal;
@@ -106,12 +107,13 @@ export function liveChatPage() {
     <div class="demo-banner"><strong>Подключено к ядру</strong><span>Команды и инструменты могут изменять файлы. Workspace не является песочницей ОС.</span></div>
     <div class="b1-live-status" id="b1-provider" role="status">Проверка KoboldCpp…</div>
     <div class="b1-live-status" id="b1-status" role="status">Подключение…</div>
-    <button type="button" class="button-quiet b1-live-warning" id="b1-ack" hidden>Я проверил историю; разрешить новую отправку</button>
+    <button type="button" class="button-quiet b1-live-warning" id="b1-ack" hidden>Я проверил историю и файлы; очистить очередь</button>
     <nav class="b1-live-history" id="b1-sessions" aria-label="История чатов"></nav>
     <div class="message-list" id="b1-history" aria-live="polite"></div>
     <div id="b1-active-details"></div>
     <details class="thinking" id="b1-thought" hidden><summary>Размышление</summary><pre class="b1-live-pre"></pre></details>
     <div class="composer-wrap"><form id="b1-composer" class="interactive-composer">
+      <div class="b1-file-controls"><label for="b1-file">Прикрепить файлы</label><input type="file" id="b1-file" multiple><div id="b1-files" aria-live="polite"></div><details><summary>Файлы, сохранённые в этом чате</summary><div id="b1-saved-files"></div></details></div>
       <textarea id="b1-prompt" rows="2" maxlength="30000" placeholder="Напишите сообщение…" aria-label="Текст сообщения"></textarea>
       <div class="b1-live-actions"><button type="button" id="b1-stop" class="button-quiet" disabled>Остановить</button>
       <button type="submit" id="b1-send" class="send-button" aria-label="Отправить сообщение">➜</button></div>
@@ -277,14 +279,36 @@ function render() {
   setPlainText(byId('b1-status'), statusText());
   const locked = !online || actionBusy || Boolean(snapshot?.active) || uncertain();
   byId('b1-send').disabled = locked;
-  byId('b1-new').disabled = locked;
+  byId('b1-new').disabled = locked || stagedFiles.length > 0;
+  byId('b1-file').disabled = locked;
+  const files = byId('b1-files');
+  const fileKey = JSON.stringify(stagedFiles.map(f => [f.full_path, f.vision]));
+  if (files._fileKey !== fileKey) {
+    files._fileKey = fileKey; files.replaceChildren();
+    stagedFiles.forEach((file, index) => {
+      const row = document.createElement('div');
+      const label = document.createElement('span'); label.textContent = `${file.name} · ${file.vision ? 'vision + путь' : 'только путь'} `;
+      const remove = document.createElement('button'); remove.type = 'button'; remove.dataset.removeAttachment = String(index); remove.textContent = 'Убрать из очереди';
+      row.append(label, remove); files.append(row);
+    });
+  }
+  files.querySelectorAll('button').forEach(button => { button.disabled = actionBusy; });
   byId('b1-stop').disabled = !online || !snapshot?.active;
   byId('b1-ack').hidden = !uncertain();
   byId('b1-ack').disabled = !online || actionBusy || Boolean(snapshot?.active);
   if (!snapshot) return;
+  const savedFiles = byId('b1-saved-files');
+  const savedKey = JSON.stringify([snapshot.state.session_id, snapshot.state.uploaded_files || []]);
+  if (savedFiles._savedKey !== savedKey) {
+    savedFiles._savedKey = savedKey; savedFiles.replaceChildren();
+    for (const file of snapshot.state.uploaded_files || []) {
+      const row = document.createElement('div'); row.textContent = `${file.name || 'Файл'} — ${file.full_path || ''}`; savedFiles.append(row);
+    }
+    if (!savedFiles.children.length) savedFiles.textContent = 'Нет сохранённых файлов.';
+  }
   const history = byId('b1-history');
   reconcileHistory(history, snapshot.state.messages || [], snapshot.active, snapshot.state.session_id);
-  reconcileSessions(byId('b1-sessions'), snapshot.state.sessions || [], snapshot.state.session_id, locked);
+  reconcileSessions(byId('b1-sessions'), snapshot.state.sessions || [], snapshot.state.session_id, locked || stagedFiles.length > 0);
   let warning = byId('b1-truncated');
   if (snapshot.active?.answer_truncated && !warning) {
     warning = document.createElement('p'); warning.id = 'b1-truncated'; warning.className = 'b1-live-warning';
@@ -393,7 +417,7 @@ export function mountLiveChat() {
   if (!polling && !timer) poll();
 }
 async function operation(action, fields = {}) {
-  if (!online || actionBusy || snapshot?.active || uncertain()) return;
+  if (!online || actionBusy || snapshot?.active || uncertain() || stagedFiles.length) return;
   actionBusy = true; mutation++; lastError = ''; render();
   let completed = false;
   try {
@@ -415,14 +439,23 @@ if (desktopLive) {
     if (event.target.id !== 'b1-composer') return;
     event.preventDefault();
     const prompt = byId('b1-prompt'), text = prompt.value.trim();
-    if (!text || !online || actionBusy || snapshot?.active || uncertain() || !snapshot?.state?.session_id) return;
+    if ((!text && !stagedFiles.length) || !online || actionBusy || snapshot?.active || uncertain() || !snapshot?.state?.session_id) return;
+    const sessionId = snapshot.state.session_id;
+    if (stagedFiles.some(file => file.session_id !== sessionId)) { lastError = 'Очередь относится к другому чату. Уберите вложения, прежде чем продолжить.'; render(); return; }
     actionBusy = true; mutation++; lastError = ''; render();
     let completed = false;
     try {
+      const attachments = stagedFiles.map(file => ({name:file.name, full_path:file.full_path}));
+      const images = [];
+      for (const item of stagedFiles.filter(file => file.vision)) {
+        const data = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(new Error('Ошибка чтения изображения')); reader.readAsDataURL(item.file); });
+        const comma = data.indexOf(','); if (comma < 0) throw new Error('Ошибка чтения изображения');
+        images.push({name:item.name, full_path:item.full_path, type:item.mime_type, data:data.slice(comma + 1)});
+      }
       // Persist before issuing the request. If the response is lost, never send again.
-      sessionStorage.setItem(uncertaintyKey, '1');
-      const result = await api('send', {session_id:snapshot.state.session_id, text});
-      sessionStorage.removeItem(uncertaintyKey); prompt.value = '';
+      sessionStorage.setItem(uncertaintyKey, 'send');
+      const result = await api('send', {session_id:sessionId, text, attachments, images});
+      sessionStorage.removeItem(uncertaintyKey); stagedFiles = []; prompt.value = '';
       snapshot.state.messages = [...(snapshot.state.messages || []), {role:'user', content:text}];
       snapshot.state.busy = true;
       snapshot.active = {session_id:result.session_id, request_id:result.request_id,
@@ -437,12 +470,39 @@ if (desktopLive) {
     } catch (_) { /* Unknown outcome: only a read-only snapshot can recover it. */ }
     finally { mutation++; online = completed; actionBusy = false; render(); }
   });
+  document.addEventListener('change', async event => {
+    if (event.target.id !== 'b1-file') return;
+    const chosen = Array.from(event.target.files || []); event.target.value = '';
+    if (!chosen.length || !online || actionBusy || snapshot?.active || uncertain() || !snapshot?.state?.session_id) return;
+    if (chosen.length > 20 || chosen.some(f => f.size > 25 * 1024 * 1024) || chosen.reduce((n,f) => n + f.size, 0) > 100 * 1024 * 1024) { lastError = 'Лимит: 20 файлов, 25 МБ на файл, 100 МБ на загрузку.'; render(); return; }
+    const sid = snapshot.state.session_id;
+    if (stagedFiles.some(f => f.session_id !== sid)) { lastError = 'Очередь относится к другому чату.'; render(); return; }
+    actionBusy = true; mutation++; lastError = ''; render();
+    try {
+      const form = new FormData(); chosen.forEach(file => form.append('files', file, file.name));
+      sessionStorage.setItem(uncertaintyKey, 'upload');
+      const response = await fetch('/api/b1-upload', {method:'POST', headers:{'X-CSRF-Token':csrf, 'X-Desktop-Session':sid}, body:form});
+      const data = await response.json();
+      if (!response.ok || data.session_id !== sid || !Array.isArray(data.files)) throw new Error('Неизвестный результат загрузки');
+      sessionStorage.removeItem(uncertaintyKey);
+      for (const record of data.files) {
+        const file = chosen[record.index]; if (!file || !record.full_path) continue;
+        const existingImages = stagedFiles.filter(f => f.vision);
+        const vision = !!record.mime_type && snapshot?.state?.vision_enabled && snapshot?.state?.allow_images !== false && file.size <= 12 * 1024 * 1024 && existingImages.length < 10 && existingImages.reduce((n,f) => n + f.file.size, 0) + file.size <= 40 * 1024 * 1024;
+        stagedFiles.push({session_id:sid, file, name:record.actual_name, full_path:record.full_path, mime_type:record.mime_type, vision});
+      }
+      lastError = data.failed?.length ? `Не удалось сохранить файлов: ${data.failed.length}.` : data.session_metadata_saved === false ? 'Файлы записаны, но список файлов не удалось сохранить в истории.' : '';
+      await refreshSnapshot();
+    } catch (_) { online = false; }
+    finally { mutation++; actionBusy = false; render(); }
+  });
   document.addEventListener('click', async (event) => {
+    if (event.target.dataset.removeAttachment !== undefined && !actionBusy) { stagedFiles.splice(Number(event.target.dataset.removeAttachment), 1); render(); return; }
     const id = event.target.id;
     if (id === 'b1-new') await newLiveChat();
     else if (event.target.dataset.b1Session) await operation('select', {session_id:event.target.dataset.b1Session});
     else if (id === 'b1-ack' && online && !actionBusy && !snapshot?.active) {
-      sessionStorage.removeItem(uncertaintyKey); lastError = ''; render();
+      sessionStorage.removeItem(uncertaintyKey); stagedFiles = []; lastError = ''; render();
     } else if (id === 'b1-stop' && online && snapshot?.active) {
       try { await api('stop', {request_id:snapshot.active.request_id}); }
       catch (error) { lastError = error.message; render(); }

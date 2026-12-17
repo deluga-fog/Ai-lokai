@@ -69,12 +69,16 @@ def main():
                 assert payload['stream'] is False and payload['model']=='synthetic-other-model', payload
                 assert [payload[k] for k in ('max_tokens','temperature','top_p','top_k','repetition_penalty')] == [77,0.6,0.75,45,1.15], payload
             payload=provider.inputs[-1]
+            user_message = next(m['content'] for m in reversed(payload['messages']) if m.get('role') == 'user')
+            assert 'attachment synthetic' in user_message and 'notes.txt' in user_message, user_message
             assert payload['stream'] is True and 'temperature' not in payload and 'top_k' not in payload, payload
             assert payload['max_tokens']==77 and payload['top_p']==0.75 and payload['repetition_penalty']==1.15, payload
             chats = list((copy/'B2_DATA/chats').glob('*.json'))
             assert chats
             assert any('web' in json.loads(path.read_text(encoding='utf-8')).get('disabled_components', []) for path in chats)
             assert list(workspace.iterdir()), 'new chat did not use selected workspace'
+            assert len(list(workspace.rglob('uncertain.txt'))) == 1, 'ambiguous upload was retried or lost'
+            assert len(list(workspace.rglob('notes.txt'))) == 1, 'attachment was not saved exactly once'
             print('B2.1 settings survived backend restart; real synthetic payloads stream/non-stream: OK')
     finally:
         provider.shutdown();provider.server_close()

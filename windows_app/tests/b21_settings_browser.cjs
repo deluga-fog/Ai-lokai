@@ -95,6 +95,24 @@ const { chromium } = require('playwright-core');
      const response = await fetch('/api/b1',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({action:'state'})});
      const data = await response.json(); return data?.state?.workspace_dir?.startsWith(root + '/');
    }, process.env.B21_WORKSPACE);
+   // File upload is bound to the selected chat; it must not be repeated after an ambiguous response.
+   await page.locator('#b1-file').setInputFiles({name:'notes.txt', mimeType:'text/plain', buffer:Buffer.from('synthetic notes')});
+   await page.getByText('notes.txt · только путь', {exact:false}).waitFor();
+   assert.equal(await page.locator('#b1-new').isDisabled(), true);
+   await page.locator('#b1-prompt').fill('attachment synthetic');
+   await page.locator('#b1-prompt').press('Control+Enter');
+   await page.waitForFunction(() => !document.querySelector('#b1-send').disabled);
+   await page.locator('#b1-saved-files').locator('text=notes.txt').waitFor({state:'attached'});
+   let calls = 0;
+   await page.route('**/api/b1-upload', async route => { calls++; await route.fetch(); await route.abort(); });
+   await page.locator('#b1-file').setInputFiles({name:'uncertain.txt', mimeType:'text/plain', buffer:Buffer.from('unknown outcome')});
+   await page.locator('#b1-ack').waitFor();
+   await page.waitForFunction(() => !document.querySelector('#b1-ack').disabled);
+   assert.equal(calls, 1);
+   await page.locator('#b1-ack').click();
+   await page.unroute('**/api/b1-upload');
+   await page.locator('#b1-saved-files').locator('text=uncertain.txt').waitFor({state:'attached'});
+   assert.equal(calls, 1);
   }
   console.log(`B2.1 settings browser ${process.env.B21_PHASE}: OK`);
  } finally { await browser.close(); }
