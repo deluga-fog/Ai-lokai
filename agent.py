@@ -6482,6 +6482,7 @@ def save_session(sess: dict) -> bool:
     uploaded_files = sess.get("uploaded_files", [])
     if (len(messages) <= 1 and not uploaded_files and "disabled_components" not in sess
             and "project_disabled_components" not in sess and "project_id" not in sess
+            and "title" not in sess
             and not (chat_dir() / (str(sess.get("id", "")) + ".json")).exists()):
         return True  # A new empty unconfigured chat does not need a file.
     try:
@@ -6498,6 +6499,8 @@ def save_session(sess: dict) -> bool:
             "ui_details": (sess.get("ui_details", [])[-300:] if isinstance(sess.get("ui_details", []), list) else []),
             "uploaded_files": (sess.get("uploaded_files", []) if isinstance(sess.get("uploaded_files", []), list) else []),
         }
+        if "title" in sess:
+            data["title"] = sess["title"]
         if "workspace_root" in sess:
             data["workspace_root"] = sess["workspace_root"]
         if "disabled_components" in sess:
@@ -6615,6 +6618,7 @@ def list_sessions() -> list:
                     "updated": data.get("updated", ""),
                     "count": sum(1 for m in msgs if m.get("role") != "system"),
                     "preview": _session_preview(msgs),
+                    "title": data.get("title", "") if isinstance(data.get("title", ""), str) else "",
                 }
                 # Never cache a file which changed while it was being read.
                 after = path.stat()

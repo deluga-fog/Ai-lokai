@@ -112,6 +112,12 @@ class BackendAdapter:
     def select_session(self, session_id: str):
         return _call(lambda: _ok(state=self._manager.load_session(session_id)))
 
+    def rename_session(self, session_id: str, title: str):
+        return _call(lambda: _ok(state=self._manager.rename_session(session_id, title)))
+
+    def delete_session(self, session_id: str):
+        return _call(lambda: _ok(state=self._manager.delete_history_session(session_id)))
+
     def history(self, session_id: str):
         def read():
             payload = self._manager.state_payload()

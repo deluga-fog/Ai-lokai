@@ -52,6 +52,29 @@ class AdapterTests(unittest.TestCase):
             thread.join(5)
             self.assertFalse(thread.is_alive(), 'turn did not finish')
 
+    def test_history_rename_delete_preserve_workspace_and_reject_invalid_ids(self):
+        sid = self.adapter.state()['state']['session_id']
+        workspace = Path(self.manager.session['cwd'])
+        (workspace / 'keep.txt').write_text('keep', encoding='utf-8')
+        self.assertTrue(self.adapter.rename_session(sid, ' Первый чат ')['ok'])
+        self.assertEqual(agent.load_session(sid)['title'], 'Первый чат')
+        self.assertEqual(next(m for m in self.adapter.sessions()['sessions'] if m['id'] == sid)['title'], 'Первый чат')
+        self.assertFalse(self.adapter.rename_session(sid, '')['ok'])
+        self.assertFalse(self.adapter.rename_session('../outside', 'bad')['ok'])
+        other = self.adapter.create_session()['state']['session_id']
+        self.assertTrue(self.adapter.rename_session(other, 'Второй')['ok'])
+        self.assertTrue(self.adapter.select_session(sid)['ok'])
+        self.manager.busy = True
+        self.assertFalse(self.adapter.delete_session(sid)['ok'])
+        self.manager.busy = False
+        self.assertTrue(self.adapter.delete_session(sid)['ok'])
+        self.assertNotEqual(self.adapter.state()['state']['session_id'], sid)
+        self.assertFalse((agent.chat_dir() / (sid + '.json')).exists())
+        self.assertEqual((workspace / 'keep.txt').read_text(encoding='utf-8'), 'keep')
+        self.assertFalse(self.adapter.delete_session('../outside')['ok'])
+        self.assertTrue(self.adapter.select_session(other)['ok'])
+        self.assertEqual(agent.load_session(other)['title'], 'Второй')
+
     def test_second_manager_cannot_replace_core_owner(self):
         original = agent.WEB_EVENT_HOOK
         runtime = dict(agent.RUNTIME)

@@ -1968,6 +1968,47 @@ class WebManager:
             self.session.setdefault("ui_details", [])
         return self.state_payload()
 
+    def rename_session(self, session_id: str, title: str):
+        if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id):
+            raise ValueError("Чат не найден.")
+        if not isinstance(title, str) or not title.strip() or len(title.strip()) > 120 or any(ord(ch) < 32 for ch in title):
+            raise ValueError("Недопустимое название чата.")
+        with self.lock:
+            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+                raise RuntimeError("Дождитесь завершения операции.")
+            current = session_id == str(self.session.get("id", ""))
+            if not current and session_id not in {str(m.get("id")) for m in agent_core.list_sessions()}:
+                raise ValueError("Чат не найден.")
+            session = self.session if current else agent_core.load_session(session_id)
+            old = session.get("title")
+            session["title"] = title.strip()
+            if not agent_core.save_session(session):
+                if old is None: session.pop("title", None)
+                else: session["title"] = old
+                raise OSError("Не удалось сохранить название.")
+        return self.state_payload()
+
+    def delete_history_session(self, session_id: str):
+        if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id):
+            raise ValueError("Чат не найден.")
+        with self.lock:
+            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+                raise RuntimeError("Дождитесь завершения операции.")
+            current = session_id == str(self.session.get("id", ""))
+            allowed = {str(m.get("id")) for m in agent_core.list_sessions()}
+            if session_id not in allowed and not current:
+                raise ValueError("Чат не найден.")
+            # Delete only the chat record, never its workspace or uploads. A selected
+            # session is replaced only after successful unlink, without saving it again.
+            replacement = agent_core._new_session(getattr(self, "default_workspace_root", None)) if current else None
+            if session_id in allowed:
+                (agent_core.chat_dir() / (session_id + ".json")).unlink()
+            if current:
+                self.session = replacement
+                self._attach_session_runtime()
+                self.session.setdefault("ui_details", [])
+        return self.state_payload()
+
     def _workspace_size_cached(self, workspace: str, *, refresh: bool = False) -> int:
         # Separate lock prevents duplicate walks without blocking chat state updates.
         with self.lock:
@@ -2479,6 +2520,12 @@ class RequestHandler(BaseHTTPRequestHandler):
                 elif action == "set_generation_limit":
                     value = self.manager.set_generation_limit(data.get("max_tokens"))
                     result = {"api_version": "1.0-experimental", "ok": True, "max_tokens": value}
+                elif action == "sessions":
+                    result = adapter.sessions()
+                elif action == "rename":
+                    result = adapter.rename_session(data.get("session_id", ""), data.get("title"))
+                elif action == "delete":
+                    result = adapter.delete_session(data.get("session_id", ""))
                 elif action == "create":
                     result = adapter.create_session()
                 elif action == "select":
