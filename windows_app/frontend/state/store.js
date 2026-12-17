@@ -17,6 +17,8 @@ export const defaults = {
   enterSends: true,
   footerVisible: true,
   resourceInterval: 1,
+  settingsTab: "interface",
+  pagePanels: {},
   resourceMetrics: {cpu:true, ram:true, gpu:true, vram:true, shared:true, temp:true, compute:true, power:true, app:true, speed:true},
   mode: "simple",
   drafts: {},
@@ -35,6 +37,8 @@ function load() {
       drafts: raw.drafts && typeof raw.drafts === "object" ? raw.drafts : {},
       resourceMetrics: {...defaults.resourceMetrics, ...(raw.resourceMetrics && typeof raw.resourceMetrics === "object" ? raw.resourceMetrics : {})},
       resourceInterval: [1,2,5,10].includes(Number(raw.resourceInterval)) ? Number(raw.resourceInterval) : 1,
+      settingsTab: ["interface","connection","generation","telemetry","workspace"].includes(raw.settingsTab) ? raw.settingsTab : "interface",
+      pagePanels: raw.pagePanels && typeof raw.pagePanels === "object" && !Array.isArray(raw.pagePanels) ? raw.pagePanels : {},
     };
   } catch {
     return { ...defaults, drafts: {} };

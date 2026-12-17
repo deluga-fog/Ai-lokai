@@ -38,3 +38,10 @@ export function closeModal() {
 export function renderMessageText(text) {
   return renderMarkdown(text);
 }
+
+/** A number input is the source of truth. An untouched empty input remains server-controlled. */
+export function numberSetting({key, title, min, max, step, value, fallback, help}) {
+  const id = `generation-${key}`;
+  const numeric = value == null ? '' : String(value);
+  return `<div class="control-number" data-number-setting="${escapeHtml(key)}"><div class="control-heading"><label for="${id}">${escapeHtml(title)}</label><span class="control-help" tabindex="0" role="img" aria-label="${escapeHtml(help)}" title="${escapeHtml(help)}">?</span><span class="control-source">${numeric === '' ? 'Значение сервера' : ''}</span></div><div class="control-number-row"><input type="range" data-number-range="${escapeHtml(key)}" aria-label="${escapeHtml(title)}: ползунок" min="${min}" max="${max}" step="${step}" value="${escapeHtml(value == null ? fallback : value)}"><input id="${id}" name="${escapeHtml(key)}" type="number" min="${min}" max="${max}" step="${step}" value="${escapeHtml(numeric)}" placeholder="Сервер"></div></div>`;
+}

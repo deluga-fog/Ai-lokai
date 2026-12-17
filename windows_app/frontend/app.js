@@ -27,6 +27,7 @@ import {
   notice,
   escapeHtml,
   renderMessageText,
+  numberSetting,
 } from "./components/ui.js";
 
 if (!desktopLive) {
@@ -56,14 +57,17 @@ function renderShell() {
 function liveSettings() {
   const {snapshot, provider} = liveTelemetry();
   const c = snapshot?.state?.connection || {}, g = snapshot?.state?.generation_options || {};
-  const number = (key, title, min, max, step) => `<label>${title}<input name="${key}" type="number" min="${min}" max="${max}" step="${step}" value="${escapeHtml(String(g[key] ?? ''))}" placeholder="Параметр сервера"></label>`;
+  const number = (key, title, min, max, step, fallback, help) => numberSetting({key, title, min, max, step, fallback, help, value:g[key]});
+  const tab = state.settings.settingsTab;
+  const pane = id => `data-settings-pane="${id}" ${tab === id ? '' : 'hidden'}`;
+  const tabs = [['interface','Интерфейс'],['connection','Подключение'],['generation','Генерация'],['telemetry','Телеметрия'],['workspace','Папки и права']];
   const models = [...new Set([c.model, ...(provider?.models || [])].filter(Boolean))];
-  return `<section class="section-screen"><h1>Настройки</h1><div class="settings-grid">
-  <section class="settings-card"><h2>Интерфейс</h2><p>Язык: русский. Другие языки и темы — в разработке.</p><label>Масштаб <output id="scale-value">${state.settings.scale}%</output><input type="range" data-setting="scale" min="80" max="150" step="5" value="${state.settings.scale}"></label><label>Размер текста <output id="textSize-value">${state.settings.textSize} px</output><input type="range" data-setting="textSize" min="11" max="24" value="${state.settings.textSize}"></label><label><input type="checkbox" data-setting="enterSends" ${state.settings.enterSends ? 'checked' : ''}> Enter отправляет, Shift+Enter — новая строка</label><p>Если выключено: Ctrl+Enter отправляет.</p></section>
-  <section class="settings-card"><h2>Подключение</h2><p>Провайдер: локальный KoboldCpp. Проверяется сохранённый адрес.</p><form id="live-connection"><label>Адрес API <input name="base_url" required value="${escapeHtml(c.base_url || '')}"></label><label>Идентификатор модели для запроса <select name="model" required>${models.map(x=>`<option value="${escapeHtml(x)}" ${x === c.model ? 'selected' : ''}>${escapeHtml(x)}</option>`).join('')}</select></label><button type="submit">Сохранить</button> <button type="button" id="live-refresh">Проверить и обновить модели</button></form><p id="live-provider-status">${provider?.ready ? `Сервер отвечает. Первое сообщённое имя: ${escapeHtml(provider.model_id || 'не сообщено')}. KoboldCpp использует загруженную на сервере модель.` : 'Сервер недоступен или проверяется'}</p></section>
-  <section class="settings-card"><h2>Генерация</h2><p>Пустое поле — параметр сервера. Поддержка значений зависит от KoboldCpp.</p><form id="live-generation">${number('max_tokens','Максимум токенов',1,131072,1)}${number('temperature','Temperature',0,2,0.01)}${number('top_p','Top-p',0.001,1,0.001)}${number('top_k','Top-k',0,1000,1)}${number('repetition_penalty','Repeat penalty',0.5,2,0.01)}<label><input name="stream" type="checkbox" ${g.stream !== false ? 'checked' : ''}> Потоковая генерация</label><button type="submit">Сохранить</button></form></section>
-  <section class="settings-card"><h2>Телеметрия</h2><label><input type="checkbox" data-setting="footerVisible" ${state.settings.footerVisible ? 'checked' : ''}> Показывать нижнюю строку</label><label>Обновление экрана <select data-setting="resourceInterval">${[1,2,5,10].map(v=>`<option value="${v}" ${Number(state.settings.resourceInterval) === v ? 'selected' : ''}>${v} с</option>`).join('')}</select></label><p>Сбор выполняется раз в секунду, настройка меняет частоту отображения.</p>${Object.entries({cpu:'CPU',ram:'RAM',gpu:'GPU',vram:'VRAM',shared:'Shared GPU',temp:'Температура',compute:'Compute',power:'Мощность GPU',app:'Процесс Ai-lokai',speed:'Скорость генерации'}).map(([k,label])=>`<label><input type="checkbox" data-metric="${k}" ${state.settings.resourceMetrics[k] ? 'checked' : ''}> ${label}</label>`).join('')}</section>
-  <section class="settings-card"><h2>Рабочая папка и инструменты</h2><p>Текущая папка: ${escapeHtml(snapshot?.state?.workspace_dir || 'неизвестна')}</p><p>Для новых чатов создаётся отдельная подпапка с ID. Существующие чаты и файлы не перемещаются. В указанной папке агент может автоматически выполнять некоторые операции; это не песочница ОС.</p><form id="live-workspace"><label>Корень рабочих папок для новых чатов <input name="root" value="${escapeHtml(snapshot?.state?.default_workspace_root || '')}" placeholder="Абсолютный путь к существующей папке"></label><button type="submit">Сохранить папку</button><button type="button" id="live-workspace-default">Использовать папку данных</button></form><p>Для текущего чата можно ограничить компоненты; включение не отменяет общих правил и подтверждений.</p><form id="live-components">${Object.entries({coding:'Код и файловые инструменты',web:'Интернет',vision:'Изображения',blender:'Blender'}).map(([key,label])=>`<label><input name="${key}" type="checkbox" ${!(snapshot?.state?.disabled_components || []).includes(key) ? 'checked' : ''}> ${label}</label>`).join('')}<button type="submit">Сохранить для чата</button></form><p>Дополнительно отключено политикой: ${escapeHtml((snapshot?.state?.effective_disabled_components || []).join(', ') || 'нет')}</p><pre>${escapeHtml(snapshot?.state?.permission_summary || '')}</pre><p>Постоянные пользовательские правила (deny → ask → allow):</p>${['deny','ask','allow'].map(k=>`<p>${k}: ${escapeHtml((snapshot?.state?.permission_policy?.[k] || []).join(', ') || 'нет')}</p>`).join('')}<p>Редактор постоянных правил разрешений — в разработке; системные запреты и запросы подтверждения продолжают действовать.</p></section></div></section>`;
+  return `<section class="section-screen live-settings"><h1>Настройки</h1><div class="settings-tabs" role="tablist" aria-label="Разделы настроек">${tabs.map(([id,label]) => `<button type="button" role="tab" data-settings-tab="${id}" aria-selected="${tab === id}">${label}</button>`).join('')}</div><div class="settings-grid">
+  <section class="settings-card" ${pane("interface")}><h2>Интерфейс</h2><p>Язык: русский. Другие языки и темы — в разработке.</p><label>Масштаб <output id="scale-value">${state.settings.scale}%</output><input type="range" data-setting="scale" min="80" max="150" step="5" value="${state.settings.scale}"></label><label>Размер текста <output id="textSize-value">${state.settings.textSize} px</output><input type="range" data-setting="textSize" min="11" max="24" value="${state.settings.textSize}"></label><label><input type="checkbox" data-setting="enterSends" ${state.settings.enterSends ? 'checked' : ''}> Enter отправляет, Shift+Enter — новая строка</label><p>Если выключено: Ctrl+Enter отправляет.</p></section>
+  <section class="settings-card" ${pane("connection")}><h2>Подключение</h2><p>Провайдер: локальный KoboldCpp. Проверяется сохранённый адрес.</p><form id="live-connection"><label>Адрес API <input name="base_url" required value="${escapeHtml(c.base_url || '')}"></label><label>Идентификатор модели для запроса <select name="model" required>${models.map(x=>`<option value="${escapeHtml(x)}" ${x === c.model ? 'selected' : ''}>${escapeHtml(x)}</option>`).join('')}</select></label><button type="submit">Сохранить</button> <button type="button" id="live-refresh">Проверить и обновить модели</button></form><p id="live-provider-status">${provider?.ready ? `Сервер отвечает. Первое сообщённое имя: ${escapeHtml(provider.model_id || 'не сообщено')}. KoboldCpp использует загруженную на сервере модель.` : 'Сервер недоступен или проверяется'}</p></section>
+  <section class="settings-card" ${pane("generation")}><h2>Генерация</h2><p>Пустое поле — параметр сервера. Поддержка значений зависит от KoboldCpp.</p><form id="live-generation">${number('max_tokens','Максимум токенов',1,131072,1,1024,'Верхний предел токенов ответа; пустое поле оставляет решение серверу.')} ${number('temperature','Temperature',0,2,0.01,0.3,'Регулирует случайность выбора токенов.')} ${number('top_p','Top-p',0.001,1,0.001,0.9,'Ограничивает выбор по суммарной вероятности.')} ${number('top_k','Top-k',0,1000,1,40,'Ограничивает число кандидатов; ноль зависит от сервера.')} ${number('repetition_penalty','Repeat penalty',0.5,2,0.01,1.1,'Меняет штраф за повторение токенов; поддержка зависит от сервера.')}<label><input name="stream" type="checkbox" ${g.stream !== false ? 'checked' : ''}> Потоковая генерация</label><button type="submit">Сохранить</button></form></section>
+  <section class="settings-card" ${pane("telemetry")}><h2>Телеметрия</h2><label><input type="checkbox" data-setting="footerVisible" ${state.settings.footerVisible ? 'checked' : ''}> Показывать нижнюю строку</label><label>Обновление экрана <select data-setting="resourceInterval">${[1,2,5,10].map(v=>`<option value="${v}" ${Number(state.settings.resourceInterval) === v ? 'selected' : ''}>${v} с</option>`).join('')}</select></label><p>Сбор выполняется раз в секунду, настройка меняет частоту отображения.</p>${Object.entries({cpu:'CPU',ram:'RAM',gpu:'GPU',vram:'VRAM',shared:'Shared GPU',temp:'Температура',compute:'Compute',power:'Мощность GPU',app:'Процесс Ai-lokai',speed:'Скорость генерации'}).map(([k,label])=>`<label><input type="checkbox" data-metric="${k}" ${state.settings.resourceMetrics[k] ? 'checked' : ''}> ${label}</label>`).join('')}</section>
+  <section class="settings-card" ${pane("workspace")}><h2>Рабочая папка и инструменты</h2><p>Текущая папка: ${escapeHtml(snapshot?.state?.workspace_dir || 'неизвестна')}</p><p>Для новых чатов создаётся отдельная подпапка с ID. Существующие чаты и файлы не перемещаются. В указанной папке агент может автоматически выполнять некоторые операции; это не песочница ОС.</p><form id="live-workspace"><label>Корень рабочих папок для новых чатов <input name="root" value="${escapeHtml(snapshot?.state?.default_workspace_root || '')}" placeholder="Абсолютный путь к существующей папке"></label><button type="submit">Сохранить папку</button><button type="button" id="live-workspace-default">Использовать папку данных</button></form><p>Для текущего чата можно ограничить компоненты; включение не отменяет общих правил и подтверждений.</p><form id="live-components">${Object.entries({coding:'Код и файловые инструменты',web:'Интернет',vision:'Изображения',blender:'Blender'}).map(([key,label])=>`<label><input name="${key}" type="checkbox" ${!(snapshot?.state?.disabled_components || []).includes(key) ? 'checked' : ''}> ${label}</label>`).join('')}<button type="submit">Сохранить для чата</button></form><p>Дополнительно отключено политикой: ${escapeHtml((snapshot?.state?.effective_disabled_components || []).join(', ') || 'нет')}</p><pre>${escapeHtml(snapshot?.state?.permission_summary || '')}</pre><p>Постоянные пользовательские правила (deny → ask → allow):</p>${['deny','ask','allow'].map(k=>`<p>${k}: ${escapeHtml((snapshot?.state?.permission_policy?.[k] || []).join(', ') || 'нет')}</p>`).join('')}<p>Редактор постоянных правил разрешений — в разработке; системные запреты и запросы подтверждения продолжают действовать.</p></section></div></section>`;
 }
 function renderContent() {
   document.getElementById("page-title").textContent = titleFor(state.page);
@@ -100,15 +104,37 @@ window.addEventListener('b2-telemetry', () => {
   }
   if (document.getElementById('work-panel') && !document.activeElement?.closest('#b2-limit')) renderPanel();
 });
+function rememberPanels() {
+  if (!desktopLive) return;
+  state.settings.pagePanels[state.page] = {sidebarOpen:state.settings.sidebarOpen, rightOpen:state.settings.rightOpen,
+    sidebarWidth:state.settings.sidebarWidth, rightWidth:state.settings.rightWidth, rightTab:state.rightTab};
+  saveSettings();
+}
+function restorePanels(page) {
+  if (!desktopLive) return;
+  const saved = state.settings.pagePanels[page] || (page === 'chat' ? state.settings : defaults);
+  state.settings.sidebarOpen = typeof saved.sidebarOpen === 'boolean' ? saved.sidebarOpen : true;
+  state.settings.rightOpen = typeof saved.rightOpen === 'boolean' ? saved.rightOpen : true;
+  state.settings.sidebarWidth = clamp(saved.sidebarWidth,190,330,238);
+  state.settings.rightWidth = clamp(saved.rightWidth,260,480,310);
+  state.rightTab = ['context','resources'].includes(saved.rightTab) ? saved.rightTab : 'context';
+  applySettings();
+  const shell = document.querySelector('.desktop-shell');
+  shell?.classList.toggle('left-collapsed', !state.settings.sidebarOpen);
+  shell?.classList.toggle('right-collapsed', !state.settings.rightOpen);
+}
 function navigate(page) {
   if (desktopLive && page === "history") page = "chat";
+  if (desktopLive && page !== state.page) { rememberPanels(); restorePanels(page); }
   state.page = page;
   renderContent();
+  if (desktopLive) renderPanel();
   document.querySelector(".desktop-shell")?.classList.remove("mobile-open");
 }
 function togglePanel(name) {
   const key = name === "left" ? "sidebarOpen" : "rightOpen";
   state.settings[key] = !state.settings[key];
+  rememberPanels();
   saveSettings();
   document
     .querySelector(".desktop-shell")
@@ -139,6 +165,7 @@ function setupResizers() {
       };
       const stop = () => {
         handle.removeEventListener("pointermove", move);
+        rememberPanels();
         saveSettings();
       };
       handle.addEventListener("pointermove", move);
@@ -156,6 +183,7 @@ function setupResizers() {
         state.settings[key],
       );
       applySettings();
+      rememberPanels();
       saveSettings();
     });
   }
@@ -280,8 +308,17 @@ function updateSetting(field) {
 }
 
 document.addEventListener("click", async (event) => {
+  const settingsTab = desktopLive && event.target.closest('[data-settings-tab]');
+  if (settingsTab) {
+    state.settings.settingsTab = settingsTab.dataset.settingsTab;
+    saveSettings();
+    document.querySelectorAll('[data-settings-tab]').forEach(node => node.setAttribute('aria-selected', String(node === settingsTab)));
+    document.querySelectorAll('[data-settings-pane]').forEach(node => { node.hidden = node.dataset.settingsPane !== state.settings.settingsTab; });
+    return;
+  }
   if (desktopLive && event.target.closest('.footer > span:nth-child(2)')) {
     state.rightTab = 'resources';
+    rememberPanels();
     if (!state.settings.rightOpen) togglePanel('right');
     renderPanel();
     return;
@@ -294,6 +331,7 @@ document.addEventListener("click", async (event) => {
   const tab = event.target.closest("[data-tab]");
   if (tab) {
     state.rightTab = tab.dataset.tab;
+    rememberPanels();
     renderPanel();
     return;
   }
@@ -443,6 +481,15 @@ document.addEventListener("submit", (event) => {
 });
 document.addEventListener("input", (event) => {
   const el = event.target;
+  const rangeKey = el.dataset.numberRange;
+  const box = el.closest('[data-number-setting]');
+  if (box && (rangeKey || el.type === 'number')) {
+    const number = box.querySelector('input[type=number]');
+    const range = box.querySelector('input[type=range]');
+    if (rangeKey) number.value = range.value;
+    else if (number.value !== '' && number.validity.valid) range.value = number.value;
+    box.querySelector('.control-source').textContent = number.value === '' ? 'Значение сервера' : '';
+  }
   if (el.dataset.setting) updateSetting(el);
   if (el.dataset.metric && Object.hasOwn(state.settings.resourceMetrics, el.dataset.metric)) {
     state.settings.resourceMetrics[el.dataset.metric] = el.checked; saveSettings();
@@ -586,6 +633,7 @@ document.addEventListener("paste", (event) => {
     }
   }
 });
+if (desktopLive) restorePanels('chat');
 renderShell();
 
 document.addEventListener('submit', async event => {
