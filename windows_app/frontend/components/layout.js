@@ -1,5 +1,6 @@
 import { icon } from "./ui.js";
 import { state } from "../state/store.js";
+import { effectiveModule } from "../services/modules-demo.js";
 
 const items = [
   ["chat", "chat", "Чат"],
@@ -12,6 +13,7 @@ const items = [
   ["tasks", "task", "Фоновые задачи"],
   ["cost", "chart", "Расходы"],
   ["diagnostics", "activity", "Диагностика"],
+  ["modules", "tool", "Модули"],
   ["settings", "settings", "Настройки"],
 ];
 
@@ -21,7 +23,23 @@ export function shell() {
       <div class="brand"><div class="brand-mark"><span></span><span></span><span></span><span></span></div><div><strong>Ai-lokai</strong><small>DESKTOP</small></div><span class="brand-version">v0.2 · A</span></div>
       <button class="new-chat" data-action="new-chat">${icon("plus")} Новый чат</button>
       <div class="nav-title">РАБОЧЕЕ ПРОСТРАНСТВО</div>
-      <nav class="desktop-nav" aria-label="Разделы">${items.map(([id, ico, label], index) => `${index === 3 ? '<div class="nav-title nav-title-inner">ВОЗМОЖНОСТИ</div>' : ""}<button data-page="${id}" class="nav-item ${state.page === id ? "active" : ""}">${icon(ico)}<span>${label}</span></button>`).join("")}</nav>
+      <nav class="desktop-nav" aria-label="Разделы">${items
+        .filter(
+          ([id]) =>
+            !state.modulePreview ||
+            !{ local: "local", cloud: "cloud", blender: "blender" }[id] ||
+            effectiveModule(
+              state.demoModuleStates,
+              state.demoProjects,
+              state.demoProject,
+              { local: "local", cloud: "cloud", blender: "blender" }[id],
+            ),
+        )
+        .map(
+          ([id, ico, label], index) =>
+            `${index === 3 ? '<div class="nav-title nav-title-inner">ВОЗМОЖНОСТИ</div>' : ""}<button data-page="${id}" class="nav-item ${state.page === id ? "active" : ""}">${icon(ico)}<span>${label}</span></button>`,
+        )
+        .join("")}</nav>
       <div class="side-status"><span class="status-dot"></span><div><strong>Нет подключения к модели</strong><small>Локальный деморежим</small></div></div>
     </aside>
     <div class="resize-handle left-resize" role="separator" aria-label="Изменить ширину левой панели" tabindex="0"></div>

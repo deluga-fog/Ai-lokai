@@ -1,3 +1,8 @@
+import {
+  initialModuleState,
+  initialProjectModules,
+} from "../services/modules-demo.js";
+
 const KEY = "ai-lokai-desktop-demo-v02";
 
 export const defaults = {
@@ -40,8 +45,29 @@ export const state = {
   search: "",
   attachments: [],
   messages: [],
+  demoStreamRunning: false,
+  demoAttempt: 0,
+  demoTask: { status: "Не запущена", progress: 0 },
   wizardStep: 0,
   wizardValues: {},
+  demoModules: [
+    "cloud",
+    "local",
+    "coding",
+    "blender",
+    "images",
+    "vision",
+    "voice",
+    "telegram",
+  ],
+  modulePreview: false,
+  demoModuleStates: initialModuleState(),
+  demoProjects: initialProjectModules(),
+  demoProject: "project-a",
+  demoPermissions: Object.fromEntries(
+    Object.keys(initialModuleState()).map((id) => [id, "ask"]),
+  ),
+  demoProfile: "custom",
 };
 
 export function saveSettings() {
@@ -73,4 +99,82 @@ export function applySettings() {
   root.style.setProperty("--right-width", `${s.rightWidth}px`);
   root.classList.toggle("reduced-motion", Boolean(s.reducedMotion));
   root.classList.toggle("wrap-code", Boolean(s.wrapCode));
+}
+
+const MODULE_KEY = "ai-lokai-desktop-demo-modules-v01";
+const moduleIds = Object.keys(initialModuleState());
+export function saveDemoModules() {
+  try {
+    localStorage.setItem(
+      MODULE_KEY,
+      JSON.stringify({
+        demoModules: state.demoModules,
+        demoModuleStates: state.demoModuleStates,
+        demoProjects: state.demoProjects,
+        demoProject: state.demoProject,
+        demoPermissions: state.demoPermissions,
+        demoProfile: state.demoProfile,
+        modulePreview: state.modulePreview,
+      }),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+export function loadDemoModules() {
+  try {
+    const data = JSON.parse(localStorage.getItem(MODULE_KEY) || "{}");
+    if (Array.isArray(data.demoModules))
+      state.demoModules = data.demoModules.filter((id) =>
+        moduleIds.includes(id),
+      );
+    for (const id of moduleIds) {
+      if (
+        ["absent", "disabled", "active"].includes(data.demoModuleStates?.[id])
+      )
+        state.demoModuleStates[id] = data.demoModuleStates[id];
+      if (["ask", "allow", "deny"].includes(data.demoPermissions?.[id]))
+        state.demoPermissions[id] = data.demoPermissions[id];
+      for (const project of Object.keys(state.demoProjects)) {
+        if (typeof data.demoProjects?.[project]?.[id] === "boolean")
+          state.demoProjects[project][id] = data.demoProjects[project][id];
+      }
+    }
+    if (data.demoProject in state.demoProjects)
+      state.demoProject = data.demoProject;
+    if (
+      [
+        "ordinary",
+        "local",
+        "coding",
+        "artist",
+        "images",
+        "full",
+        "custom",
+      ].includes(data.demoProfile)
+    )
+      state.demoProfile = data.demoProfile;
+    if (typeof data.modulePreview === "boolean")
+      state.modulePreview = data.modulePreview;
+  } catch {
+    /* Invalid storage is ignored. */
+  }
+}
+export function resetDemoModules() {
+  state.demoModules = [...moduleIds];
+  state.demoModuleStates = initialModuleState();
+  state.demoProjects = initialProjectModules();
+  state.demoProject = "project-a";
+  state.demoPermissions = Object.fromEntries(
+    moduleIds.map((id) => [id, "ask"]),
+  );
+  state.demoProfile = "custom";
+  state.modulePreview = false;
+  try {
+    localStorage.removeItem(MODULE_KEY);
+  } catch {
+    return false;
+  }
+  return true;
 }

@@ -61,6 +61,82 @@ const chromiumBinary = process.env.CHROMIUM_PATH
     await page.locator(`.desktop-nav [data-page="${section}"]`).click();
     assert(await page.locator("#content").isVisible());
   }
+  await page.locator('.desktop-nav [data-page="modules"]').click();
+  await page.locator("#module-profile").selectOption("ordinary");
+  assert(await page.locator('[data-demo-module="cloud"]').isChecked());
+  assert.equal(
+    await page.locator('[data-demo-module="blender"]').isChecked(),
+    false,
+  );
+  assert(
+    await page
+      .getByText("Размер загрузки: неизвестен", { exact: false })
+      .isVisible(),
+  );
+  await page.locator('[data-action="preview-modules"]').click();
+  assert.equal(
+    await page.locator('.desktop-nav [data-page="blender"]').count(),
+    0,
+  );
+  assert.equal(
+    await page.locator('.desktop-nav [data-page="cloud"]').count(),
+    1,
+  );
+  const cloudCard = page.locator('[data-module-card="cloud"]');
+  await cloudCard
+    .locator('[data-module-status="cloud"]')
+    .selectOption("disabled");
+  assert.equal(
+    await page.locator('.desktop-nav [data-page="cloud"]').count(),
+    0,
+  );
+  assert(await cloudCard.locator('[data-project-module="cloud"]').isDisabled());
+  await cloudCard
+    .locator('[data-module-permission="cloud"]')
+    .selectOption("allow");
+  assert.equal(
+    await cloudCard.locator('[data-module-status="cloud"]').inputValue(),
+    "disabled",
+  );
+  assert.equal(
+    await page.locator('.desktop-nav [data-page="cloud"]').count(),
+    0,
+  );
+  await cloudCard
+    .locator('[data-module-status="cloud"]')
+    .selectOption("active");
+  assert.equal(
+    await page.locator('.desktop-nav [data-page="cloud"]').count(),
+    1,
+  );
+  await cloudCard.locator('[data-project-module="cloud"]').uncheck();
+  assert.equal(
+    await page.locator('.desktop-nav [data-page="cloud"]').count(),
+    0,
+  );
+  await page.locator("#module-project").selectOption("project-b");
+  assert.equal(
+    await page.locator('.desktop-nav [data-page="cloud"]').count(),
+    1,
+  );
+  assert.equal(
+    await cloudCard.locator('[data-module-permission="cloud"]').inputValue(),
+    "allow",
+  );
+  await cloudCard
+    .locator('[data-module-status="cloud"]')
+    .selectOption("absent");
+  assert.equal(
+    await page.locator('.desktop-nav [data-page="cloud"]').count(),
+    0,
+  );
+  assert(await cloudCard.locator('[data-project-module="cloud"]').isDisabled());
+  await page.locator('[data-action="reset-module-preview"]').click();
+  assert.equal(
+    await page.locator('.desktop-nav [data-page="blender"]').count(),
+    1,
+  );
+  await page.locator('.desktop-nav [data-page="chat"]').click();
   await page.locator('[data-action="wizard"]').click();
   assert(await page.getByRole("dialog").isVisible());
   for (let i = 0; i < 8; i++)

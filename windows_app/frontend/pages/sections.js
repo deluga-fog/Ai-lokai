@@ -1,6 +1,7 @@
 import { state } from "../state/store.js";
 import { escapeHtml, icon } from "../components/ui.js";
 import { demoModels } from "../services/demo-data.js";
+import { modulePicker, moduleManager } from "../services/modules-demo.js";
 
 const metadata = {
   history: [
@@ -48,6 +49,11 @@ const metadata = {
     "ПОДДЕРЖКА",
     "Проверка компонентов и журналов приложения.",
   ],
+  modules: [
+    "Модули",
+    "СОСТАВ ПРИЛОЖЕНИЯ",
+    "Предварительный выбор компонентов и профилей · демонстрация",
+  ],
   settings: [
     "Настройки",
     "ПРИЛОЖЕНИЕ",
@@ -63,13 +69,15 @@ const card = (ico, title, text) =>
 
 function settings() {
   const s = state.settings;
-  return `<div class="settings-grid"><section class="settings-card"><h2>Интерфейс</h2><label>Масштаб интерфейса <output id="scale-value">${s.scale}%</output><input type="range" data-setting="scale" min="80" max="150" step="5" value="${s.scale}"></label><label>Размер текста сообщений <output id="textSize-value">${s.textSize} px</output><input type="range" data-setting="textSize" min="11" max="24" value="${s.textSize}"></label><label class="check-row"><input data-setting="wrapCode" type="checkbox" ${s.wrapCode ? "checked" : ""}> Переносить длинные строки кода</label><label class="check-row"><input data-setting="reducedMotion" type="checkbox" ${s.reducedMotion ? "checked" : ""}> Уменьшить анимацию</label><label class="check-row"><input data-setting="enterSends" type="checkbox" ${s.enterSends ? "checked" : ""}> Enter добавляет сообщение в демо-чат</label><label>Режим интерфейса <select data-setting="mode"><option value="simple" ${s.mode === "simple" ? "selected" : ""}>Обычный</option><option value="advanced" ${s.mode === "advanced" ? "selected" : ""}>Расширенный</option></select></label></section><section class="settings-card"><h2>Хранение настроек</h2><p>Настройки макета и черновики хранятся в localStorage этого браузера. Они не влияют на существующую установку и не синхронизируются с ядром.</p><button class="button-quiet" data-action="reset-settings">Сбросить настройки макета</button><div class="notice-box"><strong>Безопасность</strong><p>Ключи API и реальные конфигурации здесь не вводятся.</p></div></section></div>`;
+  return `<div class="settings-grid"><section class="settings-card"><h2>Интерфейс</h2><label>Масштаб интерфейса <output id="scale-value">${s.scale}%</output><input type="range" data-setting="scale" min="80" max="150" step="5" value="${s.scale}"></label><label>Размер текста сообщений <output id="textSize-value">${s.textSize} px</output><input type="range" data-setting="textSize" min="11" max="24" value="${s.textSize}"></label><label class="check-row"><input data-setting="wrapCode" type="checkbox" ${s.wrapCode ? "checked" : ""}> Переносить длинные строки кода</label><label class="check-row"><input data-setting="reducedMotion" type="checkbox" ${s.reducedMotion ? "checked" : ""}> Уменьшить анимацию</label><label class="check-row"><input data-setting="enterSends" type="checkbox" ${s.enterSends ? "checked" : ""}> Enter добавляет сообщение в демо-чат</label><label>Режим интерфейса <select data-setting="mode"><option value="simple" ${s.mode === "simple" ? "selected" : ""}>Обычный</option><option value="advanced" ${s.mode === "advanced" ? "selected" : ""}>Расширенный</option></select></label></section><section class="settings-card"><h2>Хранение настроек</h2><p>Настройки, черновики и выбранные состояния демо-модулей хранятся в localStorage этого браузера. Они не влияют на существующую установку и не синхронизируются с ядром.</p><button class="button-quiet" data-action="reset-settings">Полный сброс настроек и демо-модулей</button><div class="notice-box"><strong>Безопасность</strong><p>Ключи API и реальные конфигурации здесь не вводятся.</p></div></section></div>`;
 }
 
 export function sectionPage(page) {
   const [title, kicker, description] = metadata[page] || metadata.diagnostics;
   let body = "";
   if (page === "settings") body = settings();
+  if (page === "modules")
+    body = `<div class="notice-box"><strong>Только макет · ничего не установлено и не проверялось</strong><p>Выбор показывает будущий состав и не устанавливает, не отключает и не удаляет компоненты. Текстовый чат может обсуждать код без инструментов разработки.</p></div><div class="settings-card"><h2>Состав · пример</h2>${modulePicker(state.demoModules, state.demoProfile)}<button class="button-primary" data-action="preview-modules">Применить выбор к модели и показать меню</button> <button class="button-secondary" data-action="reset-module-preview">Показать все разделы</button></div>${moduleManager(state.demoModuleStates, state.demoProjects, state.demoProject, state.demoPermissions)}<div class="notice-box"><strong>Менеджер пакетов ещё не реализован</strong><p>Установка, обновление, проверка версий, поиск программ и удаление зависимостей недоступны. Пользовательские данные не затрагиваются.</p></div>`;
   if (page === "history")
     body = `<div class="section-toolbar"><input class="field" id="history-search" placeholder="Поиск в примерах" aria-label="Поиск в истории"><button class="button-quiet" data-action="new-chat">Новый демо-чат</button></div>${table(
       ["Диалог", "Последнее изменение", "Источник"],
@@ -99,14 +107,7 @@ export function sectionPage(page) {
       ],
     )}<button class="button-quiet section-action" data-action="permission-demo">Посмотреть пример запроса разрешения</button>${unavailable("Правила инструментов не изменяются; диалог является демонстрацией.")}`;
   if (page === "tasks")
-    body = `${table(
-      ["Задача · пример", "Состояние", "Время"],
-      [
-        ["Проверка проекта", "Завершено · демо", "00:00:12"],
-        ["Рендер Blender", "В очереди · демо", "—"],
-        ["Загрузка модели", "Ожидание · демо", "—"],
-      ],
-    )}${unavailable("Реальные процессы не запущены и не отслеживаются.")}`;
+    body = `<div class="settings-card"><h2>Длительная задача · демонстрация</h2><p>Таймер в браузере показывает пример прогресса, процессы и команды не запускаются.</p><div role="status">${escapeHtml(state.demoTask.status)} · ${state.demoTask.progress}%</div><progress max="100" value="${state.demoTask.progress}" aria-label="Прогресс демонстрационной задачи"></progress><div class="task-actions"><button class="button-primary" data-action="start-demo-task">Запустить пример</button> <button class="button-secondary" data-action="stop-demo-task">Остановить</button></div></div>${unavailable("Реальные фоновые процессы не запущены и не отслеживаются.")}`;
   if (page === "cost")
     body = `<div class="feature-grid">${card("chart", "Текущий запрос", "Стоимость неизвестна")}${card("chart", "За всё время", "Данные недоступны")}</div>${unavailable("Учёт расходов и бюджетные ограничения не подключены. Данные здесь не являются балансом Arena.")}`;
   if (page === "diagnostics")

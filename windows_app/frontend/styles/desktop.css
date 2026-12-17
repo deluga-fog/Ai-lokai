@@ -762,3 +762,138 @@ body {
   resize: vertical;
   font: inherit;
 }
+.module-choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+.module-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.module-choice input {
+  flex: 0 0 auto;
+  margin-top: 4px;
+}
+.module-choice span,
+.module-choice small {
+  display: block;
+}
+.module-choice small,
+.module-note {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 4px;
+}
+.modal .module-choices {
+  max-height: 260px;
+  overflow-y: auto;
+}
+@media (max-width: 700px) {
+  .module-choices {
+    grid-template-columns: 1fr;
+  }
+}
+.module-manager {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+.module-card {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: grid;
+  gap: 10px;
+}
+.module-card small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+}
+.module-card label:not(.check-row) {
+  display: grid;
+  gap: 5px;
+}
+.module-card .module-effective {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.message-text {
+  overflow-wrap: anywhere;
+}
+.message-text pre {
+  overflow: auto;
+}
+.message-text table {
+  border-collapse: collapse;
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
+}
+.message-text th,
+.message-text td {
+  border: 1px solid #394a43;
+  padding: 6px 10px;
+}
+.message-text blockquote {
+  border-left: 3px solid #8fbda6;
+  margin-left: 0;
+  padding-left: 14px;
+  color: #b5c5bd;
+}
+.message-text :not(pre) > code {
+  background: #25322c;
+  border-radius: 3px;
+  padding: 1px 4px;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal {
+  color: #d3a5dc;
+}
+.hljs-string,
+.hljs-attr {
+  color: #a7d4b0;
+}
+.hljs-number,
+.hljs-built_in,
+.hljs-title {
+  color: #e8c48f;
+}
+.hljs-comment {
+  color: #81958b;
+}
+.stream-controls {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: #aac8b7;
+  font-size: 12px;
+}
+.stream-controls button {
+  padding: 4px 8px;
+  border: 1px solid #42584c;
+  border-radius: 5px;
+}
+.demo-status {
+  color: #9fc9ae;
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+.task-actions {
+  margin-top: 12px;
+}
+.settings-card progress {
+  width: 100%;
+  accent-color: #a2d1b7;
+}

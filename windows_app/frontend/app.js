@@ -4,15 +4,31 @@ import {
   saveSettings,
   applySettings,
   clamp,
+  saveDemoModules,
+  loadDemoModules,
+  resetDemoModules,
 } from "./state/store.js";
 import { shell } from "./components/layout.js";
 import { workPanel } from "./components/work-panel.js";
 import { chatPage } from "./pages/chat.js";
 import { sectionPage, titleFor } from "./pages/sections.js";
 import { wizard, wizardCount } from "./components/wizard.js";
+import {
+  profiles,
+  modules,
+  moduleStates,
+  demoProjects,
+} from "./services/modules-demo.js";
 import { demoMessages, demoFiles } from "./services/demo-data.js";
-import { closeModal, modal, notice, escapeHtml } from "./components/ui.js";
+import {
+  closeModal,
+  modal,
+  notice,
+  escapeHtml,
+  renderMessageText,
+} from "./components/ui.js";
 
+loadDemoModules();
 state.messages = structuredClone(demoMessages);
 applySettings();
 const app = document.getElementById("app");
@@ -98,6 +114,84 @@ function setupResizers() {
     });
   }
 }
+// Timers simulate UI states only; no model, tools, or operating-system process is invoked.
+let streamTimer = null;
+let taskTimer = null;
+let activeStream = null;
+const streamSample =
+  'Это **демонстрационный поток**, а не ответ модели.\n\n- Данные вымышлены\n- Никакие команды не выполнялись\n\n```python\ndef example():\n    return "Демонстрация"\n```\n\nПотоковый пример завершён.';
+function finishStream(status) {
+  if (!state.demoStreamRunning) return;
+  clearInterval(streamTimer);
+  streamTimer = null;
+  state.demoStreamRunning = false;
+  if (activeStream) activeStream.status = status;
+  activeStream = null;
+  if (state.page === "chat") renderContent();
+}
+function startStream() {
+  if (state.demoStreamRunning)
+    finishStream("Остановлено перед новой попыткой · демо");
+  state.search = "";
+  state.demoAttempt++;
+  const item = {
+    role: "assistant",
+    text: "",
+    thinking: "Вымышленный пример размышления. Никакая модель не запускалась.",
+    activity: [
+      {
+        title: "Пример вызова инструмента",
+        time: "демо",
+        items: [
+          "Прочитать demo/example.py · не выполнялось",
+          "Подтверждение · пример",
+        ],
+      },
+    ],
+    status: "Генерация · демо",
+    attempt: state.demoAttempt,
+  };
+  state.messages.push(item);
+  activeStream = item;
+  state.demoStreamRunning = true;
+  navigate("chat");
+  document.getElementById("message-list")?.scrollTo({ top: 1e9 });
+  let position = 0;
+  streamTimer = setInterval(() => {
+    position = Math.min(position + 5, streamSample.length);
+    item.text = streamSample.slice(0, position);
+    const index = state.messages.indexOf(item);
+    if (index < 0) {
+      finishStream("Остановлено · демо");
+      return;
+    }
+    const target = document.querySelector(
+      `[data-message="${index}"] .message-text`,
+    );
+    if (target) target.innerHTML = renderMessageText(item.text);
+    if (position >= streamSample.length) finishStream("Завершено · демо");
+  }, 70);
+}
+function startTask() {
+  clearInterval(taskTimer);
+  state.demoTask = { status: "Выполняется · демо", progress: 0 };
+  if (state.page === "tasks") renderContent();
+  taskTimer = setInterval(() => {
+    state.demoTask.progress = Math.min(100, state.demoTask.progress + 2);
+    if (state.demoTask.progress === 100) {
+      clearInterval(taskTimer);
+      taskTimer = null;
+      state.demoTask.status = "Завершена · демо";
+    }
+    if (state.page === "tasks") {
+      const progress = document.querySelector("#content progress");
+      const status = document.querySelector('#content [role="status"]');
+      if (progress) progress.value = state.demoTask.progress;
+      if (status)
+        status.textContent = `${state.demoTask.status} · ${state.demoTask.progress}%`;
+    }
+  }, 500);
+}
 function showWizard() {
   document.getElementById("modal-root").innerHTML = wizard();
   document.querySelector('[data-action="close-modal"]')?.focus();
@@ -152,7 +246,36 @@ document.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-action]");
   if (!button) return;
   const action = button.dataset.action;
-  if (action === "toggle-left") togglePanel("left");
+  if (action === "start-demo-stream" || action === "retry-demo") startStream();
+  else if (action === "stop-demo-stream")
+    finishStream("Остановлено пользователем · демо");
+  else if (action === "break-demo-stream")
+    finishStream("Соединение оборвано · демо, повтор только вручную");
+  else if (action === "start-demo-task") startTask();
+  else if (action === "stop-demo-task") {
+    if (taskTimer) {
+      clearInterval(taskTimer);
+      taskTimer = null;
+      state.demoTask.status = "Остановлена · демо";
+      renderContent();
+    }
+  } else if (action === "preview-modules") {
+    state.demoModuleStates = Object.fromEntries(
+      modules.map((m) => [
+        m.id,
+        state.demoModules.includes(m.id) ? "active" : "absent",
+      ]),
+    );
+    state.modulePreview = true;
+    if (!saveDemoModules())
+      notice("Браузер не разрешил сохранить состояние модулей");
+    renderShell();
+    notice("Предпросмотр меню: установка модулей не выполнялась");
+  } else if (action === "reset-module-preview") {
+    state.modulePreview = false;
+    saveDemoModules();
+    renderShell();
+  } else if (action === "toggle-left") togglePanel("left");
   else if (action === "toggle-right") togglePanel("right");
   else if (action === "wizard") {
     state.wizardStep = 0;
@@ -170,11 +293,13 @@ document.addEventListener("click", async (event) => {
       showWizard();
     }
   } else if (action === "load-demo") {
+    finishStream("Остановлено · демо");
     state.messages = structuredClone(demoMessages);
     state.chatId = "demo";
     state.search = "";
     navigate("chat");
   } else if (action === "new-chat") {
+    finishStream("Остановлено · демо");
     state.chatId = "new-demo";
     state.messages = [];
     state.search = "";
@@ -189,6 +314,7 @@ document.addEventListener("click", async (event) => {
     });
   else if (action === "reset-settings") {
     state.settings = { ...defaults, drafts: {} };
+    resetDemoModules();
     applySettings();
     saveSettings();
     renderShell();
@@ -295,6 +421,63 @@ document.addEventListener("input", (event) => {
       );
 });
 document.addEventListener("change", (event) => {
+  if (event.target.id === "module-project") {
+    if (demoProjects.some((project) => project.id === event.target.value))
+      state.demoProject = event.target.value;
+    saveDemoModules();
+    renderShell();
+    return;
+  }
+  if (event.target.dataset.moduleStatus) {
+    const id = event.target.dataset.moduleStatus;
+    if (
+      modules.some((m) => m.id === id) &&
+      moduleStates.includes(event.target.value)
+    )
+      state.demoModuleStates[id] = event.target.value;
+    saveDemoModules();
+    renderShell();
+    return;
+  }
+  if (event.target.dataset.projectModule) {
+    const id = event.target.dataset.projectModule;
+    if (state.demoModuleStates[id] === "active")
+      state.demoProjects[state.demoProject][id] = event.target.checked;
+    saveDemoModules();
+    renderShell();
+    return;
+  }
+  if (event.target.dataset.modulePermission) {
+    const id = event.target.dataset.modulePermission;
+    if (
+      modules.some((m) => m.id === id) &&
+      ["ask", "allow", "deny"].includes(event.target.value)
+    )
+      state.demoPermissions[id] = event.target.value;
+    saveDemoModules();
+    renderContent();
+    return;
+  }
+  if (event.target.id === "module-profile") {
+    const profile = profiles[event.target.value];
+    state.demoProfile = event.target.value;
+    if (profile?.ids) state.demoModules = [...profile.ids];
+    saveDemoModules();
+    if (state.page === "modules") renderContent();
+    if (document.getElementById("wizard-title")) showWizard();
+    return;
+  }
+  if (event.target.dataset.demoModule) {
+    state.demoProfile = "custom";
+    const profileSelect = document.getElementById("module-profile");
+    if (profileSelect) profileSelect.value = "custom";
+    const id = event.target.dataset.demoModule;
+    if (!modules.some((m) => m.id === id)) return;
+    state.demoModules = state.demoModules.filter((value) => value !== id);
+    if (event.target.checked) state.demoModules.push(id);
+    saveDemoModules();
+    return;
+  }
   if (event.target.dataset.setting) updateSetting(event.target);
   if (event.target.id === "file-input") addAttachments(event.target.files);
 });
@@ -302,6 +485,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") closeModal();
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "n") {
     event.preventDefault();
+    finishStream("Остановлено · демо");
     state.messages = [];
     state.chatId = "new-demo";
     navigate("chat");
