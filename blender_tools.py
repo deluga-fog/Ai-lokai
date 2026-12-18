@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import workspace_ops
+import arena_security
 
 VIEWS = {'front', 'back', 'left', 'right', 'top', 'bottom',
          'front_left', 'front_right', 'back_left', 'back_right'}
@@ -212,7 +213,7 @@ def execute(plan, workspace: Path, executable: Path, cancel, kill_tree, timeout=
         with log_path.open('w+b') as log:
             try:
                 proc = subprocess.Popen(args, cwd=str(workspace), stdout=log, stderr=subprocess.STDOUT,
-                                        start_new_session=(os.name != 'nt'))
+                                        env=arena_security.scrub_child_env(os.environ), start_new_session=(os.name != 'nt'))
             except OSError as exc:
                 return prefix + f'Blender не запущен: {exc}'
             started = time.monotonic()

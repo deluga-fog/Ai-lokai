@@ -71,7 +71,7 @@ class SmartCacheToolCallGuardTests(unittest.TestCase):
     def test_tool_tag_mentioned_in_prose_is_not_misclassified(self):
         self.assertIsNone(agent.parse_tool_call("Тег </tool> иногда виден в логах KoboldCpp."))
 
-    def test_repeated_empty_model_responses_end_with_a_clear_nonempty_error(self):
+    def test_empty_model_response_does_not_retry_and_saves_error(self):
         messages = [
             {"role": "system", "content": "test"},
             {"role": "user", "content": "do the task"},
@@ -79,9 +79,9 @@ class SmartCacheToolCallGuardTests(unittest.TestCase):
 
         inputs, run_tool = self._run_chat(["", ""], messages)
 
-        self.assertEqual(len(inputs), 2)
+        self.assertEqual(len(inputs), 1)
         self.assertEqual(messages[-1]["role"], "assistant")
-        self.assertIn("дважды вернул пустой ответ", messages[-1]["content"])
+        self.assertIn("автоматический повтор отключён", messages[-1]["content"])
         self.assertNotEqual(messages[-1]["content"], "")
         run_tool.assert_not_called()
 

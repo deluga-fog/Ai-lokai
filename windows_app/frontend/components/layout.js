@@ -1,0 +1,59 @@
+import { icon } from "./ui.js";
+import { state } from "../state/store.js";
+import { effectiveModule } from "../services/modules-demo.js";
+
+const items = [
+  ["chat", "chat", "Чат"],
+  ["history", "history", "История чатов"],
+  ["memory", "history", "Память и контекст"],
+  ["projects", "folder", "Проекты"],
+  ["local", "chip", "Локальные модели"],
+  ["translator", "chat", "Переводчик"],
+  ["voice", "activity", "Голос"],
+  ["cloud", "cloud", "Облачные модели"],
+  ["blender", "cube", "Blender"],
+  ["tools", "tool", "Инструменты"],
+  ["skills", "tool", "Навыки"],
+  ["tasks", "task", "Фоновые задачи"],
+  ["agents", "tool", "Субагенты"],
+  ["cost", "chart", "Расходы"],
+  ["diagnostics", "activity", "Диагностика"],
+  ["modules", "tool", "Модули"],
+  ["settings", "settings", "Настройки"],
+];
+
+export function shell() {
+  return `<div class="desktop-shell ${state.settings.sidebarOpen ? "" : "left-collapsed"} ${state.settings.rightOpen ? "" : "right-collapsed"}">
+    <aside class="desktop-sidebar" aria-label="Основная навигация">
+      <div class="brand"><div class="brand-mark"><span></span><span></span><span></span><span></span></div><div><strong>Ai-lokai</strong><small>DESKTOP</small></div><span class="brand-version">v0.2 · A</span></div>
+      <button class="new-chat" data-action="new-chat">${icon("plus")} Новый чат</button>
+      <div class="nav-title">РАБОЧЕЕ ПРОСТРАНСТВО</div>
+      <nav class="desktop-nav" aria-label="Разделы">${items
+        .filter(
+          ([id]) =>
+            !state.modulePreview ||
+            !{ local: "local", cloud: "cloud", blender: "blender" }[id] ||
+            effectiveModule(
+              state.demoModuleStates,
+              state.demoProjects,
+              state.demoProject,
+              { local: "local", cloud: "cloud", blender: "blender" }[id],
+            ),
+        )
+        .map(
+          ([id, ico, label]) =>
+            `${id === "local" ? '<div class="nav-title nav-title-inner">ВОЗМОЖНОСТИ</div>' : ""}<button data-page="${id}" class="nav-item ${state.page === id ? "active" : ""}">${icon(ico)}<span>${label}</span></button>`,
+        )
+        .join("")}</nav>
+      <div class="side-status"><span class="status-dot"></span><div><strong>Нет подключения к модели</strong><small>Локальный деморежим</small></div></div>
+    </aside>
+    <div class="resize-handle left-resize" role="separator" aria-label="Изменить ширину левой панели" tabindex="0"></div>
+    <section class="desktop-main">
+      <header class="topbar"><div class="top-left"><button class="icon-button" data-action="toggle-left" title="Свернуть или открыть меню" aria-label="Переключить левую панель">${icon("menu")}</button><span class="breadcrumb">Рабочее пространство</span><span class="crumb-sep">/</span><strong id="page-title">Чат</strong></div><div class="top-right"><span class="preview-badge"><span></span> ДЕМО · ЭТАП A</span><button class="help-button" data-action="wizard">Первый запуск ${icon("arrow")}</button><button class="icon-button" data-action="fullscreen" title="Полный экран" aria-label="Полный экран">${icon("cube")}</button><button class="icon-button" data-action="toggle-right" title="Рабочая панель" aria-label="Переключить правую панель">${icon("folder")}</button></div></header>
+      <main id="content" tabindex="-1"></main>
+      <footer class="footer"><span><span class="status-dot"></span> Модель не подключена</span><span>CPU — &nbsp; RAM — &nbsp; GPU — &nbsp; VRAM —</span><span class="footer-right">Демо · данные модели и файлов не используются</span></footer>
+    </section>
+    <div class="resize-handle right-resize" role="separator" aria-label="Изменить ширину правой панели" tabindex="0"></div>
+    <aside id="work-panel" class="work-panel" aria-label="Рабочая панель"></aside>
+  </div>`;
+}

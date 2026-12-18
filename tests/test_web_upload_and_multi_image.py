@@ -1,5 +1,7 @@
 import base64
 import json
+import os
+import urllib.error
 import tempfile
 import threading
 import unittest
@@ -112,6 +114,17 @@ class WebUploadAndMultiImageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "multipart/form-data"):
             web_app._parse_multipart_uploads("application/json", b"{}")
 
+    def test_desktop_upload_rejects_stale_session_before_writing(self):
+        manager = manager_for_test(self.workspace)
+        with mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace), \
+             mock.patch.object(agent, "save_session", return_value=True):
+            with self.assertRaisesRegex(ValueError, "сессия изменилась"):
+                manager.upload_files([{"name": "stale.txt", "data": b"no"}], expected_session_id="another")
+            self.assertFalse((self.workspace / "stale.txt").exists())
+            result = manager.upload_files([{"name": "ok.txt", "data": b"ok"}], expected_session_id="web-upload-test")
+            self.assertEqual(result["session_id"], "web-upload-test")
+            self.assertEqual((self.workspace / "ok.txt").read_bytes(), b"ok")
+
     def test_uploads_are_saved_to_active_workspace_without_overwriting_existing_files(self):
         manager = manager_for_test(self.workspace)
         existing = self.workspace / "notes.txt"
@@ -188,6 +201,32 @@ class WebUploadAndMultiImageTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(2)
+
+    def test_desktop_http_upload_rejects_stale_identity_and_keeps_old_web(self):
+        manager = manager_for_test(self.workspace)
+        server = web_app.LocalHTTPServer(("127.0.0.1", 0), web_app.RequestHandler)
+        server.manager, server.csrf_token = manager, "desktop-upload-csrf"
+        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+        boundary = "----DesktopBoundary"
+        body = multipart_body(boundary, [("picture.png", PNG_A, "image/png")])
+        def request(sid):
+            return urllib.request.Request(f"http://127.0.0.1:{server.server_port}/api/b1-upload", data=body,
+                headers={"Content-Type": f"multipart/form-data; boundary={boundary}",
+                         "X-CSRF-Token": server.csrf_token, "X-Desktop-Session": sid,
+                         "Origin": f"http://127.0.0.1:{server.server_port}"}, method="POST")
+        try:
+            with mock.patch.dict(os.environ, {"AI_DESKTOP_B1":"1"}), \
+                 mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace), \
+                 mock.patch.object(agent, "save_session", return_value=True):
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    urllib.request.urlopen(request('stale'), timeout=3)
+                self.assertEqual(caught.exception.code, 400)
+                self.assertFalse((self.workspace / 'picture.png').exists())
+                with urllib.request.urlopen(request('web-upload-test'), timeout=3) as response:
+                    self.assertEqual(json.load(response)['session_id'], 'web-upload-test')
+                self.assertEqual((self.workspace / 'picture.png').read_bytes(), PNG_A)
+        finally:
+            server.shutdown(); server.server_close(); thread.join(2)
 
     def test_send_accepts_multiple_images_with_verified_full_paths_in_model_context(self):
         manager = manager_for_test(self.workspace)

@@ -1,0 +1,176 @@
+:root {
+  color-scheme: dark;
+  font:
+    14px "Segoe UI",
+    Arial,
+    sans-serif;
+  background: #101114;
+  color: #e9edeb;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  display: flex;
+  margin: 0;
+  min-height: 100vh;
+}
+aside {
+  width: 238px;
+  background: #131519;
+  border-right: 1px solid #292d32;
+  padding: 24px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: none;
+}
+.brand {
+  font-weight: 700;
+  font-size: 18px;
+}
+.brand small {
+  display: block;
+  font-size: 9px;
+  letter-spacing: 2px;
+  color: #8faaa0;
+}
+aside p {
+  font-size: 10px;
+  letter-spacing: 1px;
+  color: #89938f;
+}
+nav {
+  display: grid;
+  gap: 6px;
+}
+button {
+  font: inherit;
+  cursor: pointer;
+  color: inherit;
+  background: #1d2923;
+  border: 1px solid #395247;
+  border-radius: 6px;
+  padding: 10px;
+}
+button:hover {
+  background: #30473a;
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+#new,
+#send {
+  background: #9bcbb2;
+  color: #172a21;
+  font-weight: 700;
+}
+nav button {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.foot {
+  margin-top: auto;
+  color: #89938f;
+  font-size: 11px;
+}
+main {
+  min-width: 0;
+  flex: 1;
+}
+header {
+  height: 65px;
+  border-bottom: 1px solid #292d32;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 35px;
+  color: #b2bcb7;
+}
+header span {
+  color: #acd5bd;
+  font-size: 11px;
+}
+section {
+  max-width: 1000px;
+  margin: auto;
+  padding: 30px 35px;
+}
+.banner {
+  border: 1px solid #475a47;
+  background: #1b2920;
+  padding: 12px;
+  border-radius: 6px;
+  color: #b7cbbd;
+}
+#status {
+  color: #9db7a7;
+}
+#history {
+  max-height: 48vh;
+  overflow: auto;
+}
+article {
+  border-bottom: 1px solid #2b3330;
+  padding: 14px 0;
+}
+article strong {
+  color: #acd5bd;
+}
+article pre,
+#thought pre,
+#command {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+#thought,
+#activity {
+  color: #a2b7ac;
+  font-size: 12px;
+}
+form {
+  background: #181e1b;
+  border: 1px solid #3a4940;
+  border-radius: 8px;
+  padding: 12px;
+  margin-top: 15px;
+}
+form label {
+  display: block;
+  color: #a8b8af;
+  font-size: 12px;
+}
+textarea {
+  width: 100%;
+  height: 90px;
+  resize: vertical;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 8px 0;
+  font: inherit;
+}
+dialog {
+  background: #171c19;
+  color: #e9edeb;
+  border: 1px solid #526c5a;
+  border-radius: 8px;
+  max-width: min(680px, 95vw);
+}
+dialog::backdrop {
+  background: #000a;
+}
+button:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #a2d4bd;
+}
+@media (max-width: 800px) {
+  aside {
+    width: 150px;
+  }
+  section {
+    padding: 20px;
+  }
+}

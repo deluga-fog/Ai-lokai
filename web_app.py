@@ -6,6 +6,7 @@ import base64
 import copy
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -444,6 +445,19 @@ def _history_for_ui(session: dict) -> list[dict]:
             recorded_tools = record.get("tools") if isinstance(record.get("tools"), list) else []
             if recorded_tools:
                 details["tools"] = _merge_tools(details.get("tools", []), recorded_tools)
+            usage = record.get("usage")
+            if isinstance(usage, dict):
+                details["usage"] = {key: value for key, value in usage.items()
+                                    if key in {"prompt_tokens", "completion_tokens", "total_tokens", "reasoning_tokens"}
+                                    and isinstance(value, int) and not isinstance(value, bool) and value >= 0}
+            metrics = record.get("metrics")
+            if isinstance(metrics, dict):
+                details["metrics"] = {key: value for key, value in metrics.items()
+                                     if key in {"elapsed_seconds", "first_chunk_seconds", "approx_generation_tps", "completion_tokens"}
+                                     and isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0}
+            finish = record.get("finish_reason")
+            if finish in {"stop", "length", "tool_calls", "cancelled", "connection_error", "provider_error", "unknown"}:
+                details["finish_reason"] = finish
             review = str(record.get("review") or "")
             if review:
                 details["review"] = review
@@ -483,14 +497,40 @@ class EventHub:
             return [(seq, event) for seq, event in self.events if seq > sequence]
 
 
+# The legacy core has process-global hooks, cancellation and runtime settings.
+# Reject a second owner rather than silently redirecting an active turn's events.
+_CORE_OWNER_LOCK = threading.Lock()
+_CORE_OWNER = None
+
+
+def _history_prefix_digest(messages: list, end: int) -> str:
+    """Detect history rewriting, not only removed rows, without retaining content."""
+    digest = hashlib.sha256()
+    for chunk in json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(',', ':')).iterencode(messages[1:end]):
+        digest.update(chunk.encode('utf-8'))
+    return digest.hexdigest()
+
+
 class WebManager:
     def __init__(self):
         self.lock = threading.RLock()
         self.hub = EventHub()
-        self.session = self._initial_session()
+        self.workspace_settings_file = agent_core.RUNTIME_PATHS.data / "desktop_workspace.json"
+        self.default_workspace_root = None
+        if os.environ.get("AI_DESKTOP_B1") == "1" and self.workspace_settings_file.exists():
+            try:
+                saved_workspace = json.loads(self.workspace_settings_file.read_text(encoding="utf-8"))
+                self.default_workspace_root = (self._validate_workspace_root(saved_workspace["root"])
+                                               if saved_workspace["root"] else None)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise RuntimeError("Сохранённая папка рабочих пространств недоступна; данные не изменены.") from exc
+        self.session = self._initial_session(self.default_workspace_root)
+        self._session_runtime = {}
+        self._attach_session_runtime()
         self.busy = False
         self.translation_busy = False
         self.voice_busy = False
+        self.blender_busy = False
         self.closed = False
         self.shutdown_requested = False
         self.restart_exit = False
@@ -501,30 +541,84 @@ class WebManager:
         self.turn_user_index = 0
         self.turn_user_ref = None
         self.turn_user_hash = ""
+        self.turn_prefix_digest = ""
         self.turn_details: dict | None = None
+        # Immutable identity for the single active turn. No parallel turns are supported.
+        self.active_request: tuple[str, str] | None = None
         self.permission_condition = threading.Condition()
         self.pending_permissions: dict[str, dict] = {}
         self.base_url = os.environ.get("LLM_BASE_URL", "http://127.0.0.1:5001/v1")
         self.model = os.environ.get("LLM_MODEL", "local-model")
+        self.connection_file = agent_core.RUNTIME_PATHS.data / "desktop_connection.json"
+        if os.environ.get("AI_DESKTOP_B1") == "1":
+            try:
+                config = json.loads(self.connection_file.read_text(encoding="utf-8"))
+                self.base_url, self.model = self._validate_local_connection(config["base_url"], config["model"])
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+        self.generation_limit_file = agent_core.RUNTIME_PATHS.data / "desktop_generation.json"
+        self.generation_options = {"max_tokens": None, "temperature": 0.3, "top_p": 0.9,
+                                   "top_k": None, "repetition_penalty": None, "stream": True}
+        try:
+            raw_options = json.loads(self.generation_limit_file.read_text(encoding="utf-8"))
+            self.generation_options.update(self._validate_generation_options(raw_options, partial=True))
+            saved_limit = raw_options["max_tokens"]
+            if isinstance(saved_limit, int) and not isinstance(saved_limit, bool) and 1 <= saved_limit <= 131072:
+                agent_core.MAX_ANSWER_TOKENS = saved_limit
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
         self.yolo = False  # The browser UI always preserves the agent's command-confirmation flow.
-        agent_core.RUNTIME.update({"base_url": self.base_url, "model": self.model, "yolo": self.yolo})
-        agent_core.configure_web_ui(self.on_agent_event, self.ask_permission)
+        self.resource_sampler = None
+        global _CORE_OWNER
+        with _CORE_OWNER_LOCK:
+            if _CORE_OWNER is not None:
+                raise RuntimeError("Ядро уже используется другим WebManager; параллельные владельцы не поддерживаются.")
+            self._previous_hooks = (agent_core.WEB_MODE, agent_core.WEB_EVENT_HOOK, agent_core.WEB_PERMISSION_HANDLER)
+            self._previous_generation = (agent_core.DESKTOP_GENERATION_OPTIONS, agent_core.STREAM, agent_core.MAX_ANSWER_TOKENS)
+            if os.environ.get("AI_DESKTOP_B1") == "1":
+                agent_core.DESKTOP_GENERATION_OPTIONS = dict(self.generation_options)
+                agent_core.STREAM = self.generation_options["stream"]
+            agent_core.RUNTIME.update({"base_url": self.base_url, "model": self.model, "yolo": self.yolo})
+            agent_core.configure_web_ui(self.on_agent_event, self.ask_permission)
+            _CORE_OWNER = self
+        if os.environ.get("AI_RESOURCE_MONITOR") == "1":
+            try:
+                from desktop_telemetry import ResourceSampler
+                self.resource_sampler = ResourceSampler.optional().start()
+            except Exception:
+                self.resource_sampler = None
+
+    def _operation_busy(self) -> bool:
+        return bool(getattr(self, "busy", False) or getattr(self, "translation_busy", False)
+                    or getattr(self, "voice_busy", False) or getattr(self, "blender_busy", False))
 
     @staticmethod
-    def _initial_session() -> dict:
+    def _initial_session(workspace_root=None) -> dict:
         metas = agent_core.list_sessions()
         if metas:
             try:
                 session = agent_core.load_session(metas[0]["id"])
+            except agent_core.SessionWorkspaceUnavailable:
+                raise
             except Exception:
-                session = agent_core._new_session()
+                session = agent_core._new_session(workspace_root)
         else:
-            session = agent_core._new_session()
+            session = agent_core._new_session(workspace_root)
         session.setdefault("ui_details", [])
         return session
 
+    def _attach_session_runtime(self):
+        """Keep in-process safety latches when revisiting an existing chat."""
+        session_id = str(self.session.get("id", ""))
+        self.session["_b1_runtime"] = self._session_runtime.setdefault(session_id, {})
+
     def _publish(self, kind: str, **data):
-        self.hub.publish({"type": kind, **data})
+        event = {"type": kind, **data}
+        active = getattr(self, "active_request", None)
+        if active:
+            event.setdefault("session_id", active[0])
+            event.setdefault("request_id", active[1])
+        self.hub.publish(event)
 
     def start_restart_watcher(self, server):
         self.server = server
@@ -572,8 +666,17 @@ class WebManager:
     def on_agent_event(self, event: dict):
         kind = str(event.get("type", ""))
         with self.lock:
+            identity = event.get("_request_identity")
+            if not self.busy or not self.active_request or identity != self.active_request:
+                return  # late or unscoped helper event must never enter another turn
+            event = {key: value for key, value in event.items() if key != "_request_identity"}
             details = self.turn_details
             if details is not None:
+                if kind == "assistant_delta":
+                    current = details.get("live_answer", "") + str(event.get("text", ""))
+                    if len(current) > 1000000:
+                        details["live_answer_truncated"] = True
+                    details["live_answer"] = current[-1000000:]
                 now = time.monotonic()
                 if kind == "reasoning_delta":
                     chunk = str(event.get("text", ""))
@@ -647,6 +750,23 @@ class WebManager:
                 elif kind == "revision_start":
                     _close_activity_thought(details, now)
                     details["_phase_started"] = now
+                elif kind == "generation_usage":
+                    details.setdefault("usage", {}).update({key: value for key, value in event.items()
+                                        if key in {"prompt_tokens", "completion_tokens", "total_tokens", "reasoning_tokens"}
+                                        and isinstance(value, int) and not isinstance(value, bool) and value >= 0})
+                elif kind == "generation_live_metrics":
+                    details["live_metrics"] = {key: value for key, value in event.items()
+                                               if key in {"completion_tokens", "current_tps"}
+                                               and isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0}
+                elif kind == "generation_metrics":
+                    details["metrics"] = {key: value for key, value in event.items()
+                                          if key in {"elapsed_seconds", "first_chunk_seconds", "approx_generation_tps", "completion_tokens"}
+                                          and isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0}
+                elif kind == "generation_finished":
+                    reason = str(event.get("finish_reason") or "unknown")
+                    details["finish_reason"] = reason if reason in {
+                        "stop", "length", "tool_calls", "cancelled", "connection_error", "provider_error", "unknown"
+                    } else "unknown"
                 elif kind == "model_error":
                     details["model_error"] = str(event.get("error", "Ошибка модели"))[:1000]
                 elif kind == "review_result":
@@ -671,7 +791,10 @@ class WebManager:
                     else:
                         label = state or "статус неизвестен"
                     details.setdefault("reviews", []).append(label[:1000])
-        self.hub.publish(event)
+            active = getattr(self, "active_request", None)
+            if active:
+                event = {**event, "session_id": active[0], "request_id": active[1]}
+            self.hub.publish(event)
 
     def ask_permission(self, command: str, analysis: dict, why: str) -> str:
         permission_id = secrets.token_urlsafe(18)
@@ -682,30 +805,36 @@ class WebManager:
         else:
             allowed_choices = ["y", "a", "n", "d"] if klass in {"delete", "danger"} else ["y", "a", "b", "n", "d"]
         seconds = agent_core.PERMISSION_TIMEOUT_SECONDS
-        item = {"event": threading.Event(), "choice": None, "choices": allowed_choices,
-                "deadline": time.monotonic() + seconds}
-        with self.permission_condition:
-            if self.shutdown_requested or agent_core.WEB_CANCEL_EVENT.is_set():
+        identity = agent_core._WEB_REQUEST_IDENTITY.get()
+        with self.lock:
+            if not self.busy or not self.active_request or identity != self.active_request:
                 return "cancelled"
-            self.pending_permissions[permission_id] = item
-            # Publishing while holding the same lock preserves request/close ordering.
-            self._publish(
-                "permission_request",
-                id=permission_id,
-                command=str(command)[:8000],
-                why=str(why)[:1500],
-                timeout_seconds=seconds,
-                expires_at_ms=int((time.time() + seconds) * 1000),
-                analysis={
-                    "klass": klass,
-                    "parts": ", ".join(str(x[1]) for x in (analysis or {}).get("parts", [])[:8]),
-                    "sensitive": [str(x) for x in (analysis or {}).get("sensitive", [])[:8]],
-                    "danger": [str(x) for x in (analysis or {}).get("danger_reasons", [])[:8]],
-                    "external_once": once_only,
-                    "external_targets": [str(x)[:500] for x in (analysis or {}).get("external_write_targets", [])[:12]],
-                },
-                choices=allowed_choices,
-            )
+            item = {"event": threading.Event(), "choice": None, "choices": allowed_choices,
+                    "request": identity,
+                    "deadline": time.monotonic() + seconds}
+            with self.permission_condition:
+                if self.shutdown_requested or agent_core.WEB_CANCEL_EVENT.is_set():
+                    return "cancelled"
+                self.pending_permissions[permission_id] = item
+                # Publishing while holding the same lock preserves request/close ordering.
+                permission_payload = dict(
+                    id=permission_id, session_id=identity[0], request_id=identity[1],
+                    command=str(command)[:8000],
+                    why=str(why)[:1500],
+                    timeout_seconds=seconds,
+                    expires_at_ms=int((time.time() + seconds) * 1000),
+                    analysis={
+                        "klass": klass,
+                        "parts": ", ".join(str(x[1]) for x in (analysis or {}).get("parts", [])[:8]),
+                        "sensitive": [str(x) for x in (analysis or {}).get("sensitive", [])[:8]],
+                        "danger": [str(x) for x in (analysis or {}).get("danger_reasons", [])[:8]],
+                        "external_once": once_only,
+                        "external_targets": [str(x)[:500] for x in (analysis or {}).get("external_write_targets", [])[:12]],
+                    },
+                    choices=allowed_choices,
+                )
+                item["payload"] = permission_payload
+                self._publish("permission_request", **permission_payload)
         result = "cancelled"
         try:
             while True:
@@ -726,14 +855,17 @@ class WebManager:
                 self.pending_permissions.pop(permission_id, None)
                 reason = ("timed_out" if result == agent_core.PERMISSION_TIMEOUT_CHOICE else
                           "cancelled" if result == "cancelled" else "resolved")
-                self._publish("permission_closed", id=permission_id, reason=reason)
+                self._publish("permission_closed", id=permission_id, reason=reason,
+                              session_id=identity[0], request_id=identity[1])
 
-    def resolve_permission(self, permission_id: str, choice: str) -> bool:
+    def resolve_permission(self, permission_id: str, choice: str, request_id: str | None = None) -> bool:
         if choice not in PERMISSION_CHOICES:
             return False
         with self.permission_condition:
             item = self.pending_permissions.get(permission_id)
             if not item or item.get("choice") is not None:
+                return False
+            if request_id is not None and (not item.get("request") or item["request"][1] != request_id):
                 return False
             if agent_core.WEB_CANCEL_EVENT.is_set() or self.shutdown_requested:
                 item["choice"] = "cancelled"
@@ -751,27 +883,194 @@ class WebManager:
             item["event"].set()
             return True
 
+    @staticmethod
+    def _validate_workspace_root(value):
+        if not isinstance(value, str) or not value.strip() or len(value) > 2000:
+            raise ValueError("Укажите существующую абсолютную папку.")
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            raise ValueError("Укажите абсолютный путь.")
+        path = path.resolve(strict=True)
+        if not path.is_dir() or path == path.parent:
+            raise ValueError("Выберите существующую папку, не корень диска.")
+        program = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
+                   else agent_core.AGENT_DIR.resolve())
+        if path == program or program in path.parents:
+            raise ValueError("Папка программы не может быть рабочей папкой.")
+        if os.name == "nt":
+            old = Path(r"D:\AI").resolve()
+            if path == old or old in path.parents:
+                raise ValueError(r"Существующая установка D:\AI не используется.")
+        return path
+
+    def set_default_workspace_root(self, value):
+        root = None if value is None or value == "" else self._validate_workspace_root(value)
+        with self.lock:
+            if self._operation_busy():
+                raise RuntimeError("Дождитесь завершения запроса.")
+            path = self.workspace_settings_file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(path.name + "." + secrets.token_hex(8) + ".tmp")
+            try:
+                with temporary.open("x", encoding="utf-8") as stream:
+                    json.dump({"root": str(root) if root else ""}, stream)
+                os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+            self.default_workspace_root = root
+        return str(root or agent_core.AGENT_WORKSPACE_DIR)
+
+    @staticmethod
+    def _validate_local_connection(base_url, model):
+        if not isinstance(base_url, str) or len(base_url) > 200 or not isinstance(model, str) or len(model) > 300:
+            raise ValueError("Неверные параметры подключения.")
+        model = model.strip()
+        if not model or any(ord(ch) < 32 for ch in model):
+            raise ValueError("Неверное имя модели.")
+        try:
+            parsed = urlsplit(base_url.strip())
+            valid = (parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+                     and parsed.port is not None and 1 <= parsed.port <= 65535 and parsed.path.rstrip("/") == "/v1"
+                     and not parsed.username and not parsed.password and not parsed.query and not parsed.fragment)
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError("Допускается только локальный HTTP API с портом и путём /v1.")
+        return base_url.strip().rstrip("/"), model
+
+    def set_local_connection(self, base_url, model):
+        base_url, model = self._validate_local_connection(base_url, model)
+        with self.lock:
+            if self._operation_busy():
+                raise RuntimeError("Дождитесь завершения запроса.")
+            path = self.connection_file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(path.name + "." + secrets.token_hex(8) + ".tmp")
+            try:
+                with temporary.open("x", encoding="utf-8") as stream:
+                    json.dump({"base_url": base_url, "model": model}, stream)
+                os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+            self.base_url, self.model = base_url, model
+            agent_core.RUNTIME.update({"base_url": base_url, "model": model})
+        return {"base_url": base_url, "model": model}
+
+    @staticmethod
+    def _validate_generation_options(value, *, partial=False):
+        if not isinstance(value, dict):
+            raise ValueError("Ожидались параметры генерации.")
+        allowed = {"max_tokens", "temperature", "top_p", "top_k", "repetition_penalty", "stream"}
+        if set(value) - allowed:
+            raise ValueError("Неизвестный параметр генерации.")
+        result = {}
+        for key, item in value.items():
+            if key == "stream":
+                if not isinstance(item, bool): raise ValueError("Неверный режим потока.")
+            elif item is not None:
+                if isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item):
+                    raise ValueError("Неверное число.")
+                if key in {"max_tokens", "top_k"} and not isinstance(item, int):
+                    raise ValueError("Требуется целое число.")
+                bounds = {"max_tokens": (1, 131072), "temperature": (0, 2), "top_p": (0.001, 1),
+                          "top_k": (0, 1000), "repetition_penalty": (0.5, 2)}
+                low, high = bounds[key]
+                if not low <= item <= high: raise ValueError("Параметр вне диапазона.")
+            result[key] = item
+        return result
+
+    def set_generation_options(self, options):
+        checked = self._validate_generation_options(options)
+        with self.lock:
+            if self._operation_busy():
+                raise RuntimeError("Дождитесь завершения запроса.")
+            new = dict(self.generation_options)
+            new.update(checked)
+            path = self.generation_limit_file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(path.name + "." + secrets.token_hex(8) + ".tmp")
+            try:
+                with temporary.open("x", encoding="utf-8") as stream:
+                    json.dump(new, stream)
+                os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+            self.generation_options = new
+            agent_core.DESKTOP_GENERATION_OPTIONS = dict(new)
+            agent_core.STREAM = new["stream"]
+            agent_core.MAX_ANSWER_TOKENS = new["max_tokens"] if new["max_tokens"] is not None else -1
+        return dict(new)
+
+    def set_generation_limit(self, value):
+        """Change only the application's next request; never reconfigure KoboldCpp."""
+        if value is not None and (not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 131072):
+            raise ValueError("Лимит должен быть целым числом от 1 до 131072 или отсутствовать.")
+        if hasattr(self, "generation_options"):
+            self.set_generation_options({"max_tokens": value})
+            return value
+        with self.lock:
+            if self._operation_busy():
+                raise RuntimeError("Дождитесь завершения текущей операции.")
+            path = self.generation_limit_file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(path.name + "." + secrets.token_hex(8) + ".tmp")
+            try:
+                with temporary.open("x", encoding="utf-8") as stream:
+                    json.dump({"max_tokens": value}, stream)
+                os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+            agent_core.MAX_ANSWER_TOKENS = value if value is not None else -1
+        return value
+
     def model_readiness(self) -> dict:
         """Check that KoboldCpp's OpenAI-compatible API is accepting requests."""
         endpoint = self.base_url.rstrip("/") + "/models"
         request = urllib.request.Request(
             endpoint,
-            headers={"Accept": "application/json", **agent_core._auth_headers()},
+            headers={"Accept": "application/json", **agent_core._auth_headers(self.base_url)},
         )
         try:
             host = (urlsplit(endpoint).hostname or "").lower()
-            opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            opener = (urllib.request.build_opener(urllib.request.ProxyHandler({}), agent_core._NoArenaRedirect())
                       if host in {"127.0.0.1", "localhost", "::1"}
-                      else urllib.request.build_opener())
-            with opener.open(request, timeout=1.5) as response:
+                      else urllib.request.build_opener(agent_core._NoArenaRedirect()))
+            with opener.open(request, timeout=10 if agent_core._is_arena_api(self.base_url) else 1.5) as response:
                 if 200 <= response.status < 300:
-                    return {"ready": True, "message": "Модель готова к работе."}
+                    model_id = ""
+                    models = []
+                    try:
+                        body = json.loads(response.read(262145))
+                        data = body.get("data", []) if isinstance(body, dict) else []
+                        if isinstance(data, list):
+                            models = [item["id"][:300] for item in data[:100]
+                                      if isinstance(item, dict) and isinstance(item.get("id"), str)
+                                      and item["id"] and not any(ord(ch) < 32 for ch in item["id"])]
+                            model_id = models[0] if models else ""
+                    except (ValueError, TypeError, AttributeError, OSError):
+                        pass
+                    return {"ready": True, "message": "Модель готова к работе.", "model_id": model_id, "models": models}
         except (urllib.error.URLError, OSError, ValueError):
             pass
         return {
             "ready": False,
-            "message": "Жду загрузку модели и готовность KoboldCpp API (GET /v1/models)…",
+            "message": ("Arena API недоступен: проверь ключ, сеть и доступ к модели." if agent_core._is_arena_api(self.base_url) else "Жду загрузку модели и готовность KoboldCpp API (GET /v1/models)…"),
         }
+
+    def local_context_size(self):
+        """Read-only KoboldCpp context capability, only from the configured loopback."""
+        try:
+            parsed = urlsplit(self.base_url)
+            if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+                    or parsed.username or parsed.password or parsed.query or parsed.fragment):
+                return None
+            endpoint = f"{parsed.scheme}://{parsed.netloc}/api/extra/true_max_context_length"
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), agent_core._NoArenaRedirect())
+            with opener.open(endpoint, timeout=1.5) as response:
+                value = json.loads(response.read(4096)).get("value")
+            return value if isinstance(value, int) and not isinstance(value, bool) and 0 < value <= 16777216 else None
+        except (ValueError, TypeError, AttributeError, OSError):
+            return None
 
     def _voice_api_bases(self) -> tuple[str, str]:
         """Return the local KoboldCpp root and OpenAI-compatible /v1 base URLs.
@@ -922,8 +1221,7 @@ class WebManager:
         with self.lock:
             if getattr(self, "closed", False) or getattr(self, "shutdown_requested", False):
                 raise RuntimeError("Веб-чат закрывается.")
-            if (getattr(self, "busy", False) or getattr(self, "translation_busy", False)
-                    or getattr(self, "voice_busy", False)):
+            if self._operation_busy():
                 raise RuntimeError("Дождитесь завершения текущего запроса к локальной модели.")
             self.voice_busy = True
 
@@ -1060,7 +1358,7 @@ class WebManager:
         with self.lock:
             if self.closed or self.shutdown_requested:
                 raise RuntimeError("Веб-чат закрывается.")
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Дождитесь завершения текущего запроса к модели.")
             self.translation_busy = True
             model = self.model
@@ -1112,7 +1410,8 @@ class WebManager:
 
     def send(self, text: str, image: dict | None = None,
              images: list[dict] | None = None,
-             attachments: list[dict] | None = None) -> dict:
+             attachments: list[dict] | None = None,
+             expected_session_id: str | None = None) -> dict:
         text = str(text or "").strip()
         image_items = []
         if image is not None:
@@ -1136,6 +1435,10 @@ class WebManager:
                 if len(full_path) > 4096:
                     raise ValueError(f"Полный путь файла {index} слишком длинный.")
                 attachment_items.append({"name": name or "", "full_path": full_path})
+        if image_items:
+            with self.lock, agent_core.session_tool_scope(self.session):
+                if agent_core._component_disabled("vision"):
+                    raise ValueError("Vision отключён политикой чата или проекта; изображение не отправлено.")
         if image_items and agent_core.PROMPT_MODE:
             raise ValueError("В режиме Animagine prompt-only доступны только текстовые промты; прикрепление изображений отключено.")
         if len(image_items) > MAX_CHAT_IMAGES:
@@ -1192,6 +1495,11 @@ class WebManager:
         if len(text) > 30000:
             raise ValueError("Сообщение слишком длинное (лимит 30 000 символов).")
 
+        if expected_session_id is not None:
+            # Check before any model-readiness request; repeat under the turn lock below.
+            with self.lock:
+                if str(self.session.get("id", "")) != expected_session_id:
+                    raise ValueError("Активная сессия изменилась; запрос не отправлен.")
         readiness = self.model_readiness()
         if not readiness["ready"]:
             raise ModelNotReady(readiness["message"])
@@ -1199,8 +1507,15 @@ class WebManager:
         with self.lock:
             if self.closed or self.shutdown_requested:
                 raise RuntimeError("Веб-чат закрывается.")
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Дождись завершения текущего запроса к модели.")
+            if expected_session_id is not None and str(self.session.get("id", "")) != expected_session_id:
+                raise ValueError("Активная сессия изменилась; запрос не отправлен.")
+
+            if image_items:
+                with agent_core.session_tool_scope(self.session):
+                    if agent_core._component_disabled("vision"):
+                        raise ValueError("Vision отключён политикой чата или проекта; изображение не отправлено.")
 
             validated_attachments = []
             validated_paths: dict[str, Path] = {}
@@ -1260,9 +1575,10 @@ class WebManager:
             self.turn_user_ref = messages[-1]
             self.turn_user_hash = _hash_text(_ui_user_text(messages[-1]))
             self.turn_start_index = len(messages)
+            self.turn_prefix_digest = _history_prefix_digest(messages, old_len)
             self.turn_details = {
                 "reasoning": "", "tools": [], "reviews": [], "activity": [],
-                "_phase_started": time.monotonic(),
+                "_phase_started": time.monotonic(), "_turn_started": time.monotonic(),
                 "_active_thought_id": None, "_activity_counter": 0,
             }
             agent_core.WEB_CANCEL_EVENT.clear()
@@ -1276,7 +1592,16 @@ class WebManager:
                 self.turn_details = None
                 raise OSError("Не удалось сохранить сообщение; проверь доступ к папке chats.")
             self.busy = True
-            thread = threading.Thread(target=self._run_turn, name="local-agent-turn", daemon=False)
+            session_id = str(self.session.get("id", ""))
+            request_id = secrets.token_urlsafe(18)
+            hub = getattr(self, "hub", None)
+            if hub is not None:
+                with hub.condition:
+                    event_cursor = hub.sequence
+            else:
+                event_cursor = 0
+            self.active_request = (session_id, request_id)
+            thread = threading.Thread(target=self._run_turn, args=(self.active_request,), name="local-agent-turn", daemon=False)
             self.turn_thread = thread
             session_id = str(self.session.get("id", ""))
 
@@ -1287,15 +1612,16 @@ class WebManager:
         except Exception:
             with self.lock:
                 self.busy = False
+                self.active_request = None
                 self.turn_thread = None
                 del self.session["messages"][old_len:]
                 self.turn_details = None
                 agent_core._set_agent_activity("idle")
                 agent_core.save_session(self.session)
             raise
-        return {"ok": True, "session_id": session_id}
+        return {"ok": True, "session_id": session_id, "request_id": request_id, "event_cursor": event_cursor}
 
-    def upload_files(self, files: list[dict]) -> dict:
+    def upload_files(self, files: list[dict], expected_session_id: str | None = None) -> dict:
         """Save browser-selected files into the active chat workspace, never overwriting."""
         if not isinstance(files, list) or not files:
             raise ValueError("В запросе нет файлов для загрузки.")
@@ -1322,10 +1648,12 @@ class WebManager:
         with self.lock:
             if self.closed or self.shutdown_requested:
                 raise RuntimeError("Веб-чат закрывается.")
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Дождись завершения текущего ответа перед загрузкой файлов.")
-            workspace = agent_core._prepare_session_workspace(self.session)
             session_id = str(self.session.get("id", ""))
+            if expected_session_id is not None and session_id != expected_session_id:
+                raise ValueError("Активная сессия изменилась; загрузка не выполнена.")
+            workspace = agent_core._prepare_session_workspace(self.session)
             saved, failed, reserved = [], [], set()
             for item in prepared:
                 stem, suffix = os.path.splitext(item["name"])
@@ -1464,58 +1792,165 @@ class WebManager:
             "tools": tools[:40],
             "activity": activity,
             "review": review,
+            "usage": details.get("usage", {}),
+            "metrics": details.get("metrics", {}),
+            "finish_reason": details.get("finish_reason", "unknown"),
         }
         self.session.setdefault("ui_details", []).append(record)
         self.session["ui_details"] = self.session["ui_details"][-300:]
 
-    def _run_turn(self):
+    def _run_turn(self, identity):
+        with agent_core.web_request_scope(identity):
+            self._run_turn_owned()
+
+    def _run_turn_owned(self):
         error = ""
         try:
             workspace = agent_core._prepare_session_workspace(self.session)
             agent_core.chat_turn(self.base_url, self.model, self.session["messages"], self.yolo,
-                                 workspace_dir=workspace)
+                                 workspace_dir=workspace, session_context=self.session)
         except Exception as exc:
-            error = f"{type(exc).__name__}: {str(exc)[:700]}"
-            traceback.print_exc()
+            # Exception text can contain provider credentials or request data.
+            error = f"{type(exc).__name__}: внутренняя ошибка агента"
         finally:
             with self.lock:
-                if self.turn_details is not None:
-                    _close_activity_thought(self.turn_details, time.monotonic())
                 model_error = str((self.turn_details or {}).get("model_error") or "")
-                if (error or model_error) and not self._final_assistant(self.session.get("messages", [])):
-                    message = f"[ошибка агента: {error}]" if error else f"[ошибка модели: {model_error}]"
-                    self.session["messages"].append({"role": "assistant", "content": message})
-                self._commit_turn_details()
-                saved = agent_core.save_session(self.session)
-                self.busy = False
-                self.turn_thread = None
-                self.turn_details = None
+                finish_reason = str((self.turn_details or {}).get("finish_reason") or "unknown")
+                saved = False
+                try:
+                    if self.turn_details is not None:
+                        _close_activity_thought(self.turn_details, time.monotonic())
+                    if (error or model_error) and not self._final_assistant(self.session.get("messages", [])):
+                        message = f"[ошибка агента: {error}]" if error else f"[ошибка модели: {model_error}]"
+                        self.session["messages"].append({"role": "assistant", "content": message})
+                    self._commit_turn_details()
+                    saved = agent_core.save_session(self.session)
+                except Exception as exc:
+                    error = error or f"{type(exc).__name__}: ошибка завершения хода"
                 session_id = str(self.session.get("id", ""))
-            agent_core._set_agent_activity("idle")
-            if not saved:
-                self._publish("notice", text="Не удалось сохранить чат после ответа; проверь свободное место и права на папку chats.")
-            if error:
-                self._publish("turn_error", error=error)
-            self._publish("turn_done", session_id=session_id, message="Ответ остановлен." if agent_core.WEB_CANCEL_EVENT.is_set() else "Готово")
+                cancelled = agent_core.WEB_CANCEL_EVENT.is_set()
+                try:
+                    try:
+                        agent_core._set_agent_activity("idle")
+                    except Exception:
+                        error = error or "Не удалось обновить состояние агента"
+                    if not saved:
+                        self._publish("notice", text="Не удалось сохранить чат после ответа; проверь свободное место и права на папку chats.")
+                    if error:
+                        self._publish("turn_error", error=error)
+                    # Terminal event must retain the current identity and cancellation state.
+                    # Supply only this turn's visible messages for incremental clients.
+                    # If history was compacted or cannot be reconciled, clients must
+                    # recover from a full checkpoint instead of guessing.
+                    turn_messages, history_recovery = None, True
+                    try:
+                        turn_index = self._turn_user_index_for(self.session.get("messages", []))
+                        history_recovery = (turn_index != self.turn_start_index - 1 or
+                                            _history_prefix_digest(self.session.get("messages", []), turn_index) != self.turn_prefix_digest)
+                        turn_session = dict(self.session)
+                        turn_session["messages"] = [{"role": "system", "content": ""}] + list(self.session.get("messages", [])[turn_index:])
+                        turn_messages = _history_for_ui(turn_session)
+                        if not turn_messages or turn_messages[0].get("role") != "user":
+                            history_recovery = True
+                    except Exception:
+                        history_recovery = True
+                    terminal = dict(session_id=session_id, request_id=self.active_request[1] if self.active_request else "",
+                                    turn_messages=turn_messages, history_recovery=history_recovery,
+                                    status="cancelled" if cancelled else "failed" if error or model_error or not saved or finish_reason == "connection_error" else "incomplete" if finish_reason == "length" else "completed",
+                                    finish_reason="cancelled" if cancelled else finish_reason,
+                                    message=("Ответ остановлен." if cancelled else
+                                             "Ход завершился с ошибкой." if error or model_error or not saved or finish_reason == "connection_error" else
+                                             "Достигнут лимит генерации; ответ может быть неполным." if finish_reason == "length" else "Готово"))
+                    self.last_b1_terminal = terminal
+                    self._publish("turn_done", **terminal)
+                finally:
+                    self.busy = False
+                    self.turn_thread = None
+                    self.turn_details = None
+                    self.active_request = None
 
-    def request_stop(self, reason: str = "user"):
+    def set_session_disabled_components(self, session_id: str, disabled: list[str]):
+        return self._set_disabled_components(session_id, disabled, "disabled_components")
+
+    def set_project_disabled_components(self, session_id: str, disabled: list[str]):
+        return self._set_disabled_components(session_id, disabled, "project_disabled_components")
+
+    def _set_disabled_components(self, session_id: str, disabled: list[str], field: str):
+        """Trusted adapter only: restrictions never grant a capability."""
+        if not isinstance(disabled, list) or any(not isinstance(x, str) or x not in agent_core._SCOPED_COMPONENTS for x in disabled):
+            raise ValueError("Неизвестный компонент.")
         with self.lock:
-            if not self.busy:
+            if self._operation_busy():
+                raise RuntimeError("Нельзя изменять компоненты во время операции.")
+            if str(self.session.get("id", "")) != session_id:
+                raise ValueError("Сначала выберите нужную сессию.")
+            previous = self.session.get(field)
+            was_present = field in self.session
+            self.session[field] = sorted(set(disabled))
+            if not agent_core.save_session(self.session):
+                if was_present:
+                    self.session[field] = previous
+                else:
+                    self.session.pop(field, None)
+                raise OSError("Не удалось сохранить конфигурацию сессии.")
+            return list(self.session[field])
+
+    def create_project(self, disabled: list[str]):
+        with self.lock:
+            if self._operation_busy():
+                raise RuntimeError("Операция занята.")
+            return agent_core.project_policy.create_policy(agent_core.project_data_root(), disabled)
+
+    def update_project(self, project_id: str, disabled: list[str]):
+        with self.lock:
+            if self._operation_busy():
+                raise RuntimeError("Операция занята.")
+            return agent_core.project_policy.write_policy(agent_core.project_data_root(), project_id, disabled)
+
+    def assign_project(self, session_id: str, project_id: str | None):
+        with self.lock:
+            if self._operation_busy():
+                raise RuntimeError("Операция занята.")
+            if str(self.session.get("id", "")) != session_id:
+                raise ValueError("Сначала выберите нужный чат.")
+            if project_id is not None:
+                agent_core.project_policy.validate_id(project_id)
+            present = "project_id" in self.session
+            previous = self.session.get("project_id")
+            if project_id is None:
+                self.session.pop("project_id", None)
+            else:
+                self.session["project_id"] = project_id
+            if not agent_core.save_session(self.session):
+                if present:
+                    self.session["project_id"] = previous
+                else:
+                    self.session.pop("project_id", None)
+                raise OSError("Не удалось сохранить чат.")
+            return project_id
+
+    def request_stop(self, reason: str = "user", request_id: str | None = None):
+        with self.lock:
+            active = getattr(self, "active_request", None)
+            if not self.busy or (request_id is not None and (not active or active[1] != request_id)):
                 return False
-        agent_core.request_web_stop(reason=reason)
-        self._publish("progress", text=("Прерываю ход для безопасного переключения моделей…" if reason == "restart"
-                                         else "Останавливаю генерацию и сохраняю частичный ответ…"))
-        with self.permission_condition:
-            for item in self.pending_permissions.values():
-                item["choice"] = "n"
-                item["event"].set()
-        return True
+            # Keep identity validation and signalling atomic with completion/start.
+            agent_core.request_web_stop(reason=reason)
+            self._publish("progress", text=("Прерываю ход для безопасного переключения моделей…" if reason == "restart"
+                                             else "Останавливаю генерацию и сохраняю частичный ответ…"))
+            with self.permission_condition:
+                for item in self.pending_permissions.values():
+                    if request_id is None or (item.get("request") and item["request"][1] == request_id):
+                        item["choice"] = "n"
+                        item["event"].set()
+            return True
 
     def new_session(self):
         with self.lock:
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Сначала дождись завершения текущей операции.")
-            self.session = agent_core._start_new_chat(self.session)
+            self.session = agent_core._start_new_chat(self.session, getattr(self, "default_workspace_root", None))
+            self._attach_session_runtime()
             self.session.setdefault("ui_details", [])
         return self.state_payload()
 
@@ -1523,18 +1958,76 @@ class WebManager:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id):
             raise ValueError("Чат не найден.")
         with self.lock:
-            if session_id == str(self.session.get("id", "")):
-                return self.state_payload()
+            already_selected = session_id == str(self.session.get("id", ""))
+        if already_selected:
+            return self.state_payload()
         allowed = {str(meta.get("id")) for meta in agent_core.list_sessions()}
         if session_id not in allowed:
             raise ValueError("Чат не найден.")
         with self.lock:
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Нельзя переключать чаты во время текущей операции.")
             if not agent_core.save_session(self.session):
                 raise OSError("Не удалось сохранить текущий чат.")
             self.session = agent_core.load_session(session_id)
+            self._attach_session_runtime()
             self.session.setdefault("ui_details", [])
+        return self.state_payload()
+
+    def create_history_session(self):
+        with self.lock:
+            if self._operation_busy():
+                raise RuntimeError("Дождитесь завершения операции.")
+            if not agent_core.save_session(self.session):
+                raise OSError("Не удалось сохранить текущий чат.")
+            new = agent_core._new_session(getattr(self, "default_workspace_root", None))
+            new["title"] = "Новый чат"
+            if not agent_core.save_session(new):
+                raise OSError("Не удалось создать запись чата.")
+            self.session = new
+            self._attach_session_runtime()
+            self.session.setdefault("ui_details", [])
+        return self.state_payload()
+
+    def rename_session(self, session_id: str, title: str):
+        if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id):
+            raise ValueError("Чат не найден.")
+        if not isinstance(title, str) or not title.strip() or len(title.strip()) > 120 or any(ord(ch) < 32 for ch in title):
+            raise ValueError("Недопустимое название чата.")
+        with self.lock:
+            if self._operation_busy():
+                raise RuntimeError("Дождитесь завершения операции.")
+            current = session_id == str(self.session.get("id", ""))
+            if not current and session_id not in {str(m.get("id")) for m in agent_core.list_sessions()}:
+                raise ValueError("Чат не найден.")
+            session = self.session if current else agent_core.load_session(session_id)
+            old = session.get("title")
+            session["title"] = title.strip()
+            if not agent_core.save_session(session):
+                if old is None: session.pop("title", None)
+                else: session["title"] = old
+                raise OSError("Не удалось сохранить название.")
+        return self.state_payload()
+
+    def delete_history_session(self, session_id: str):
+        if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id):
+            raise ValueError("Чат не найден.")
+        with self.lock:
+            if self._operation_busy():
+                raise RuntimeError("Дождитесь завершения операции.")
+            current = session_id == str(self.session.get("id", ""))
+            allowed = {str(m.get("id")) for m in agent_core.list_sessions()}
+            if session_id not in allowed and not current:
+                raise ValueError("Чат не найден.")
+            # Delete only the chat record, never its workspace or uploads. A selected
+            # session is replaced only after successful unlink, without saving it again.
+            replacement = agent_core._new_session(getattr(self, "default_workspace_root", None)) if current else None
+            if session_id in allowed:
+                (agent_core.chat_dir() / (session_id + ".json")).unlink()
+            if current:
+                self.session = replacement
+                self._attach_session_runtime()
+                self.session.setdefault("ui_details", [])
         return self.state_payload()
 
     def _workspace_size_cached(self, workspace: str, *, refresh: bool = False) -> int:
@@ -1552,6 +2045,48 @@ class WebManager:
             self._workspace_size_cache = (workspace, time.monotonic(), size)
             return size
 
+    def b1_snapshot(self) -> dict:
+        """Read-only recovery checkpoint; never starts or repeats a turn.
+
+        Lock order is manager -> permission -> hub, matching stop and event updates.
+        The cursor and accumulated deltas describe the same checkpoint.
+        """
+        with self.lock:
+            session = dict(self.session)
+            session["messages"] = [m.copy() if isinstance(m, dict) else m for m in self.session.get("messages", [])]
+            session["ui_details"] = copy.deepcopy(self.session.get("ui_details", []))
+            session["uploaded_files"] = copy.deepcopy(self.session.get("uploaded_files", []))
+            busy = self.busy
+            translation_busy = bool(getattr(self, "translation_busy", False))
+            voice_busy = bool(getattr(self, "voice_busy", False))
+            blender_busy = bool(getattr(self, "blender_busy", False))
+            active = self.active_request if busy else None
+            details = self.turn_details or {}
+            if active:
+                session["messages"] = session["messages"][:self.turn_start_index]
+            active_snapshot = ({"session_id": active[0], "request_id": active[1],
+                                "answer": str(details.get("live_answer", "")),
+                                "answer_truncated": bool(details.get("live_answer_truncated")),
+                                "reasoning": str(details.get("reasoning", "")),
+                                "tools": copy.deepcopy(details.get("tools", [])),
+                                "usage": copy.deepcopy(details.get("usage", {})),
+                                "metrics": copy.deepcopy(details.get("metrics", {})),
+                                "live_metrics": copy.deepcopy(details.get("live_metrics", {})),
+                                "elapsed_seconds": max(0.0, time.monotonic() - details.get("_turn_started", time.monotonic()))} if active else None)
+            terminal = copy.deepcopy(getattr(self, "last_b1_terminal", None))
+            with self.permission_condition:
+                pending = next((copy.deepcopy(item.get("payload")) for item in self.pending_permissions.values()
+                                if active and item.get("request") == active and item.get("choice") is None
+                                and time.monotonic() < item["deadline"]), None)
+                with self.hub.condition:
+                    cursor = self.hub.sequence
+        if active_snapshot:
+            active_snapshot["permission"] = pending
+        # Directory traversal, JSON parsing and workspace inspection happen after
+        # the checkpoint is copied; the generation lock is not held for I/O.
+        return {"state": self._state_payload_for_session(session, busy, translation_busy, voice_busy, blender_busy), "cursor": cursor,
+                "active": active_snapshot, "terminal": terminal}
+
     def state_payload(self) -> dict:
         with self.lock:
             session = dict(self.session)
@@ -1559,7 +2094,15 @@ class WebManager:
             session["ui_details"] = copy.deepcopy(self.session.get("ui_details", []))
             session["uploaded_files"] = copy.deepcopy(self.session.get("uploaded_files", []))
             busy = self.busy
-            session_id = str(session.get("id", ""))
+            translation_busy = bool(getattr(self, "translation_busy", False))
+            voice_busy = bool(getattr(self, "voice_busy", False))
+            blender_busy = bool(getattr(self, "blender_busy", False))
+        return self._state_payload_for_session(session, busy, translation_busy, voice_busy, blender_busy)
+
+    def _state_payload_for_session(self, session: dict, busy: bool,
+                                   translation_busy: bool = False, voice_busy: bool = False,
+                                   blender_busy: bool = False) -> dict:
+        session_id = str(session.get("id", ""))
         session_list = agent_core.list_sessions()
         if not any(str(item.get("id")) == session_id for item in session_list):
             session_list.append({
@@ -1570,7 +2113,7 @@ class WebManager:
                 "preview": agent_core._session_preview(session.get("messages", [])),
             })
         session_list.sort(key=lambda x: str(x.get("updated", "")), reverse=True)
-        state_path = ROOT / "primary_server.conf"
+        state_path = agent_core.RUNTIME_PATHS.legacy_file("primary_server.conf")
         model_label = self.model
         try:
             for line in state_path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -1581,7 +2124,7 @@ class WebManager:
                     break
         except OSError:
             try:
-                model_label = (ROOT / "last_model.txt").read_text(encoding="utf-8", errors="replace").strip() or model_label
+                model_label = (agent_core.RUNTIME_PATHS.legacy_file("last_model.txt")).read_text(encoding="utf-8", errors="replace").strip() or model_label
             except OSError:
                 pass
         reviewer = agent_core._reviewer_config()
@@ -1591,17 +2134,27 @@ class WebManager:
         return {
             "session_id": session_id,
             "workspace_dir": workspace_dir,
+            "default_workspace_root": str(getattr(self, "default_workspace_root", None) or agent_core.AGENT_WORKSPACE_DIR),
             "workspace_size_bytes": workspace_size,
             "workspace_limit_bytes": agent_core.WORKSPACE_LIMIT_BYTES,
             "workspace_warning_bytes": agent_core.WORKSPACE_WARNING_BYTES,
             "workspace_size_level": agent_core.workspace_size_level(workspace_size),
-            "vision_enabled": agent_core.is_vision_enabled(),
+            "vision_enabled": (agent_core.is_vision_enabled() and "vision" not in agent_core._session_disabled_components(session)),
             "messages": _history_for_ui(session),
             "uploaded_files": session.get("uploaded_files", []),
             "sessions": session_list[:100],
             "busy": busy,
-            "voice_busy": bool(getattr(self, "voice_busy", False)),
+            "translation_busy": bool(translation_busy),
+            "voice_busy": bool(voice_busy),
+            "blender_busy": bool(blender_busy),
             "primary_model": model_label,
+            "connection": {"provider": "koboldcpp", "base_url": getattr(self, "base_url", ""), "model": getattr(self, "model", "")},
+            "disabled_components": sorted(agent_core._disabled_component_field(session, "disabled_components")),
+            "effective_disabled_components": sorted(agent_core._session_disabled_components(session)),
+            "permission_summary": agent_core._perm_summary(),
+            "permission_policy": agent_core._load_policy(),
+            "generation_limit": agent_core.MAX_ANSWER_TOKENS if agent_core.MAX_ANSWER_TOKENS > 0 else None,
+            "generation_options": dict(getattr(self, "generation_options", {})),
             "primary_port": 5001,
             "reviewer_enabled": bool(reviewer.get("enabled")),
             "reviewer_model": str(reviewer.get("model", "")),
@@ -1613,7 +2166,7 @@ class WebManager:
     def log_payload(self, port: int) -> dict:
         if port not in LOG_PORTS:
             raise ValueError("Разрешены только логи портов 5001 и 5002.")
-        path = ROOT / "server_logs" / f"koboldcpp_{port}.log"
+        path = agent_core.RUNTIME_PATHS.logs / f"koboldcpp_{port}.log"
         try:
             stat = path.stat()
             with path.open("rb") as stream:
@@ -1652,6 +2205,14 @@ class WebManager:
             busy = self.busy
             thread = self.turn_thread
             restart_exit = self.restart_exit
+        blender_lifecycle = getattr(self, 'desktop_blender_lifecycle', None)
+        if blender_lifecycle is not None:
+            try:
+                blender_lifecycle.close()  # cancel and join only this manager's Blender job
+            except Exception as exc:
+                print(f"Предупреждение: не удалось корректно завершить задачу Blender ({type(exc).__name__}).", flush=True)
+        if getattr(self, "resource_sampler", None) is not None:
+            self.resource_sampler.close()
         if busy:
             self.request_stop()
         with self.permission_condition:
@@ -1665,8 +2226,21 @@ class WebManager:
                 thread.join()
         with self.lock:
             agent_core.save_session(self.session)
+        lifecycle = getattr(self, 'local_model_lifecycle', None)
+        if lifecycle is not None:
+            try:
+                lifecycle.close()  # terminates only its still-owned direct Popen child
+            except Exception:
+                pass
         if not restart_exit:
             agent_core._set_agent_activity("idle")
+        global _CORE_OWNER
+        with _CORE_OWNER_LOCK:
+            if _CORE_OWNER is self:
+                agent_core.WEB_MODE, agent_core.WEB_EVENT_HOOK, agent_core.WEB_PERMISSION_HANDLER = self._previous_hooks
+                if hasattr(self, "_previous_generation"):
+                    agent_core.DESKTOP_GENERATION_OPTIONS, agent_core.STREAM, agent_core.MAX_ANSWER_TOKENS = self._previous_generation
+                _CORE_OWNER = None
 
 
 class LocalHTTPServer(ThreadingHTTPServer):
@@ -1767,6 +2341,63 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(403, {"error": "Доступ разрешён только через localhost."})
             return
         parsed = urlsplit(self.path)
+        # The approved Desktop shell is served only from this explicit static list.
+        # No arbitrary path, Python bridge, uploaded content or dynamic plugins.
+        desktop_files = {
+            "": "index.html", "app.js": "app.js",
+            "components/layout.js": "components/layout.js", "components/ui.js": "components/ui.js",
+            "components/wizard.js": "components/wizard.js", "components/work-panel.js": "components/work-panel.js",
+            "pages/chat.js": "pages/chat.js", "pages/sections.js": "pages/sections.js",
+            "services/demo-data.js": "services/demo-data.js", "services/modules-demo.js": "services/modules-demo.js",
+            "services/desktop-live.js": "services/desktop-live.js", "state/store.js": "state/store.js",
+            "styles/base.css": "styles/base.css", "styles/desktop.css": "styles/desktop.css",
+            "styles/main-live.css": "styles/main-live.css", "vendor/markdown.js": "vendor/markdown.js",
+        }
+        if os.environ.get("AI_DESKTOP_B1") == "1" and parsed.path.startswith("/desktop/"):
+            if not self._origin_is_local():
+                self._send_json(403, {"error": "Недопустимый источник запроса."})
+                return
+            name = desktop_files.get(parsed.path[len("/desktop/"):])
+            if name is None:
+                self._send_json(404, {"error": "Файл интерфейса не найден."})
+                return
+            root = (ROOT / "windows_app/frontend").resolve()
+            path = root / name
+            try:
+                resolved = path.resolve(strict=True)
+                if not resolved.is_relative_to(root) or not resolved.is_file():
+                    raise OSError("invalid static path")
+                content = resolved.read_bytes()
+            except OSError:
+                self._send_json(404, {"error": "Файл интерфейса недоступен."})
+                return
+            if name == "index.html":
+                content = content.replace(b"<head>", b'<head><meta name="app-version" content="' + agent_core.DESKTOP_VERSION.encode("ascii") + b'"><meta name="b1-csrf" content="' + self.csrf_token.encode("ascii") + b'">', 1)
+            content_type = ("text/html" if name.endswith(".html") else
+                            "text/css" if name.endswith(".css") else "application/javascript") + "; charset=utf-8"
+            self._send_bytes(200, content, content_type)
+            return
+        if os.environ.get("AI_DESKTOP_B1") == "1" and parsed.path in {
+                "/desktop-b1/", "/desktop-b1/live.js", "/desktop-b1/live.css"}:
+            if not self._origin_is_local():
+                self._send_json(403, {"error": "Недопустимый источник запроса."})
+                return
+            files = {
+                "/desktop-b1/": (ROOT / "windows_app/frontend/live.html", "text/html; charset=utf-8"),
+                "/desktop-b1/live.js": (ROOT / "windows_app/frontend/live.js", "application/javascript; charset=utf-8"),
+                "/desktop-b1/live.css": (ROOT / "windows_app/frontend/live.css", "text/css; charset=utf-8"),
+            }
+            path, content_type = files[parsed.path]
+            try:
+                content = path.read_bytes()
+            except OSError:
+                self._send_json(404, {"error": "Файл интерфейса недоступен."})
+                return
+            if parsed.path == "/desktop-b1/":
+                content = content.replace(b"__B1_CSRF__", self.csrf_token.encode("ascii"))
+                content = content.replace(b"__APP_VERSION__", agent_core.DESKTOP_VERSION.encode("ascii"))
+            self._send_bytes(200, content, content_type)
+            return
         if parsed.path == "/":
             try:
                 page = HTML_FILE.read_text(encoding="utf-8")
@@ -1787,6 +2418,13 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/state":
             self._send_json(200, self.manager.state_payload())
+            return
+        if parsed.path == "/api/local-context":
+            self._send_json(200, {"context_size": self.manager.local_context_size()})
+            return
+        if parsed.path == "/api/resources":
+            sampler = getattr(self.manager, "resource_sampler", None)
+            self._send_json(200, sampler.snapshot() if sampler else {"scope": "system", "samples": []})
             return
         if parsed.path == "/api/ready":
             self._send_json(200, self.manager.model_readiness())
@@ -1855,7 +2493,13 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
 
         route = urlsplit(self.path).path
-        if route == "/api/upload":
+        if route == "/api/upload" or (route == "/api/b1-upload" and os.environ.get("AI_DESKTOP_B1") == "1"):
+            session_id = None
+            if route == "/api/b1-upload":
+                session_id = self.headers.get("X-Desktop-Session", "")
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id):
+                    self._send_json(400, {"error": "Некорректная сессия загрузки."}, close=True)
+                    return
             try:
                 body = self._read_body(MAX_UPLOAD_REQUEST_BYTES)
                 files = _parse_multipart_uploads(self.headers.get("Content-Type", ""), body)
@@ -1863,7 +2507,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": str(exc)[:1000]}, close=self.close_connection)
                 return
             try:
-                self._send_json(200, self.manager.upload_files(files))
+                self._send_json(200, self.manager.upload_files(files, expected_session_id=session_id))
             except RuntimeError as exc:
                 self._send_json(409, {"error": str(exc)[:1000]})
             except (ValueError, OSError) as exc:
@@ -1874,7 +2518,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            if route == "/api/send":
+            if route == "/api/send" or (route == "/api/b1" and os.environ.get("AI_DESKTOP_B1") == "1"):
                 max_bytes = MAX_SEND_REQUEST_BYTES
             elif route == "/api/voice/transcribe":
                 max_bytes = MAX_VOICE_REQUEST_BYTES
@@ -1887,7 +2531,118 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": str(exc)}, close=True)
             return
         try:
-            if route == "/api/send":
+            if route == "/api/b1" and os.environ.get("AI_DESKTOP_B1") == "1":
+                # This experimental surface is deliberately local-provider-only.
+                try:
+                    provider = urlsplit(self.manager.base_url)
+                    provider_port = provider.port
+                    local_provider = (provider.scheme == "http" and provider.hostname in {"127.0.0.1", "localhost", "::1"}
+                                      and provider_port is not None and not provider.username and not provider.password
+                                      and not provider.query and not provider.fragment)
+                except ValueError:
+                    local_provider = False
+                if not local_provider:
+                    self._send_json(403, {"error": "B1 допускает только локальный тестовый или KoboldCpp HTTP API."})
+                    return
+                from windows_app.backend.adapter import BackendAdapter
+                adapter = BackendAdapter(self.manager)
+                action = data.get("action")
+                if action == "state":
+                    result = adapter.state()
+                elif action == "snapshot":
+                    result = adapter.snapshot()
+                elif action == "watch":
+                    result = adapter.watch()
+                elif action == "capabilities":
+                    result = adapter.capabilities()
+                elif action == "context":
+                    result = adapter.context(data.get("session_id", ""))
+                elif action == "compact":
+                    result = adapter.compact(data.get("session_id", ""))
+                elif action == "search_diagnostics":
+                    result = adapter.search_diagnostics(data.get("session_id", ""))
+                elif action == "skills":
+                    result = adapter.skills()
+                elif action == "skill_document":
+                    result = adapter.skill_document(data.get("skill_id", ""))
+                elif action == "translate":
+                    result = adapter.translate(data.get("text", ""), data.get("context", ""))
+                elif action == "local_models":
+                    result = adapter.local_models()
+                elif action == "plan_local_model":
+                    result = adapter.plan_local_model(data.get("name"), data.get("context_tokens"))
+                elif action == "set_local_models_directory":
+                    result = adapter.set_local_models_directory(data.get("path"))
+                elif action == "local_model_server_status":
+                    result = adapter.local_model_server_status()
+                elif action == "start_local_model":
+                    result = adapter.start_local_model(data.get("name"), data.get("options"))
+                elif action == "stop_local_model":
+                    result = adapter.stop_local_model()
+                elif action == "blender_status":
+                    result = adapter.blender_status(data.get("session_id", ""))
+                elif action == "set_blender_executable":
+                    result = adapter.set_blender_executable(data.get("session_id", ""), data.get("path", ""))
+                elif action == "blender_start":
+                    result = adapter.start_blender_action(data.get("session_id", ""),
+                                                          data.get("args", {}), data.get("confirmed", False))
+                elif action == "blender_stop":
+                    result = adapter.stop_blender_action(data.get("session_id", ""), data.get("job_id", ""),
+                                                         data.get("confirmed", False))
+                elif action == "workspace_files":
+                    result = adapter.workspace_files(data.get("session_id", ""))
+                elif action == "workspace_file":
+                    result = adapter.workspace_file(data.get("session_id", ""), data.get("path", ""))
+                elif action == "set_workspace_root":
+                    result = {"api_version": "1.0-experimental", "ok": True,
+                              "root": self.manager.set_default_workspace_root(data.get("root"))}
+                elif action == "set_session_components":
+                    result = adapter.set_session_disabled_components(data.get("session_id", ""), data.get("disabled"))
+                elif action == "update_permission_policy":
+                    result = adapter.update_permission_policy(data.get("operation", ""),
+                                                              data.get("effect", ""), data.get("rule", ""))
+                elif action == "set_connection":
+                    result = {"api_version": "1.0-experimental", "ok": True,
+                              "connection": self.manager.set_local_connection(data.get("base_url"), data.get("model"))}
+                elif action == "set_generation_options":
+                    result = {"api_version": "1.0-experimental", "ok": True,
+                              "generation_options": self.manager.set_generation_options(data.get("options"))}
+                elif action == "set_generation_limit":
+                    value = self.manager.set_generation_limit(data.get("max_tokens"))
+                    result = {"api_version": "1.0-experimental", "ok": True, "max_tokens": value}
+                elif action == "projects":
+                    result = adapter.projects()
+                elif action == "create_project":
+                    result = adapter.create_project(data.get("disabled"))
+                elif action == "update_project":
+                    result = adapter.update_project(data.get("project_id"), data.get("disabled"))
+                elif action == "assign_project":
+                    result = adapter.assign_project(data.get("session_id"), data.get("project_id"))
+                elif action == "create_history":
+                    result = adapter.create_history_session()
+                elif action == "sessions":
+                    result = adapter.sessions()
+                elif action == "rename":
+                    result = adapter.rename_session(data.get("session_id", ""), data.get("title"))
+                elif action == "delete":
+                    result = adapter.delete_session(data.get("session_id", ""))
+                elif action == "create":
+                    result = adapter.create_session()
+                elif action == "select":
+                    result = adapter.select_session(data.get("session_id", ""))
+                elif action == "send":
+                    result = adapter.send(data.get("session_id", ""), data.get("text", ""), images=data.get("images"), attachments=data.get("attachments"))
+                elif action == "events":
+                    result = adapter.events(data.get("session_id", ""), data.get("request_id", ""), data.get("after", 0))
+                elif action == "stop":
+                    result = adapter.stop(data.get("request_id", ""))
+                elif action == "permission":
+                    result = adapter.resolve_permission(data.get("request_id", ""), data.get("permission_id", ""), data.get("choice", ""))
+                else:
+                    self._send_json(400, {"error": "Неизвестное действие B1."})
+                    return
+                self._send_json(200, result)
+            elif route == "/api/send":
                 result = self.manager.send(data.get("text", ""), data.get("image"),
                                            images=data.get("images"), attachments=data.get("attachments"))
                 self._send_json(202, result)
@@ -1936,8 +2691,8 @@ class RequestHandler(BaseHTTPRequestHandler):
 
 
 def _create_server(manager: WebManager) -> LocalHTTPServer:
-    if DEFAULT_PORT == 0:
-        ports = [0]
+    if DEFAULT_PORT == 0 or os.environ.get("AI_WEB_EXACT_PORT") == "1":
+        ports = [DEFAULT_PORT]
     else:
         ports = list(range(DEFAULT_PORT, DEFAULT_PORT + 21))
     last_error = None
@@ -1971,7 +2726,7 @@ def main() -> int:
         return 1
     manager.start_restart_watcher(server)
     port = server.server_address[1]
-    url = f"http://127.0.0.1:{port}/"
+    url = f"http://127.0.0.1:{port}/" + ("desktop/" if os.environ.get("AI_DESKTOP_B1") == "1" else "")
     print("Локальный браузерный чат запущен (доступ только с этого компьютера).", flush=True)
     print(f"Адрес: {url}", flush=True)
     print("Терминальный чат отдельно не запускается; при необходимости открой 2_START_AGENT.bat вручную. "
