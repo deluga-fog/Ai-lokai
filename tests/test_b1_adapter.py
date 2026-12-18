@@ -1,5 +1,6 @@
 """Sequential adapter tests. The real agent loop runs with synthetic model replies."""
 import os
+import copy
 import base64
 import json
 import tempfile
@@ -632,6 +633,35 @@ class AdapterTests(unittest.TestCase):
             self.assertFalse(self.adapter.plan_local_model(model.name, 1000)['ok'])
             self.assertEqual(planner.call_count, 1, 'invalid selections must not reach the planner')
 
+    def test_blender_render_settings_are_session_scoped_and_blocked_when_disabled_or_busy(self):
+        from windows_app.backend.blender_lifecycle import LocalBlenderLifecycle
+        sid = self.adapter.state()['state']['session_id']
+        lifecycle = LocalBlenderLifecycle(Path(self.tmp.name) / 'desktop-data', self.manager)
+        self.manager.desktop_blender_lifecycle = lifecycle
+        history_before = copy.deepcopy(self.manager.session['messages'])
+        settings = {'preview':{'width':640}, 'final':{'samples':96}}
+        saved = self.adapter.set_blender_render_settings(sid, settings)
+        self.assertTrue(saved['ok'], saved)
+        self.assertEqual(saved['render_settings']['preview']['width'], 640)
+        self.assertEqual(saved['render_settings']['final']['samples'], 96)
+        self.assertEqual(self.adapter.blender_status(sid)['blender']['render_settings'], saved['render_settings'])
+        self.assertEqual(self.manager.session['messages'], history_before, 'module settings must not change chat history')
+        self.assertFalse(self.adapter.set_blender_render_settings('other-chat', settings)['ok'])
+        self.assertFalse(self.adapter.set_blender_render_settings(sid, {'preview':{'device':['GPU']}})['ok'])
+
+        self.assertTrue(self.adapter.set_session_disabled_components(sid, ['blender'])['ok'])
+        disabled = self.adapter.set_blender_render_settings(sid, settings)
+        self.assertFalse(disabled['ok'])
+        self.assertEqual(disabled['error']['code'], 'component_disabled')
+        self.assertTrue(self.adapter.set_session_disabled_components(sid, [])['ok'])
+        self.manager.voice_busy = True
+        try:
+            busy = self.adapter.set_blender_render_settings(sid, settings)
+            self.assertFalse(busy['ok'])
+        finally:
+            self.manager.voice_busy = False
+        self.assertEqual(lifecycle.render_settings(), saved['render_settings'])
+
     def test_blender_requires_per_action_confirmation_session_scope_and_component_policy(self):
         from windows_app.backend.blender_lifecycle import LocalBlenderLifecycle
         sid = self.adapter.state()['state']['session_id']
@@ -739,9 +769,11 @@ class AdapterTests(unittest.TestCase):
         self.assertFalse(worker.is_alive())
         self.assertFalse(self.manager.blender_busy)
 
-    def test_b1_http_blender_status_and_start_confirmation_dispatch(self):
+    def test_b1_http_blender_status_and_settings_dispatch_rejects_manual_actions(self):
         import http.client
+        from windows_app.backend.blender_lifecycle import LocalBlenderLifecycle
         sid = self.adapter.state()['state']['session_id']
+        self.manager.desktop_blender_lifecycle = LocalBlenderLifecycle(Path(self.tmp.name) / 'desktop-data', self.manager)
         server = web_app.LocalHTTPServer(('127.0.0.1', 0), web_app.RequestHandler)
         server.manager = self.manager
         server.csrf_token = 'synthetic-csrf'
@@ -755,21 +787,29 @@ class AdapterTests(unittest.TestCase):
                     connection.request('POST', '/api/b1', body=json.dumps(body), headers={
                         'Content-Type':'application/json', 'X-CSRF-Token':'synthetic-csrf'})
                     response = connection.getresponse()
-                    result = json.loads(response.read())
+                    code, result = response.status, json.loads(response.read())
                     connection.close()
-                    return result
-                status = post({'action':'blender_status', 'session_id':sid})
-                rejected = post({'action':'blender_start', 'session_id':sid,
-                                 'args':{'action':'versions'}, 'confirmed':False})
-                rejected_stop = post({'action':'blender_stop', 'session_id':sid,
-                                      'job_id':'synthetic-stale-job', 'confirmed':False})
+                    return code, result
+                status_code, status = post({'action':'blender_status', 'session_id':sid})
+                settings_code, settings = post({'action':'set_blender_render_settings', 'session_id':sid,
+                                                 'settings':{'preview':{'width':640}, 'final':{'samples':96}}})
+                start_code, rejected_start = post({'action':'blender_start', 'session_id':sid,
+                                                   'args':{'action':'versions'}, 'confirmed':True})
+                stop_code, rejected_stop = post({'action':'blender_stop', 'session_id':sid,
+                                                 'job_id':'synthetic-stale-job', 'confirmed':True})
+            self.assertEqual(status_code, 200)
             self.assertTrue(status['ok'], status)
             self.assertIn('blender', status)
-            self.assertFalse(rejected['ok'])
-            self.assertEqual(rejected['error']['code'], 'confirmation_required')
-            self.assertFalse(rejected_stop['ok'])
-            self.assertEqual(rejected_stop['error']['code'], 'confirmation_required')
+            self.assertEqual(settings_code, 200)
+            self.assertTrue(settings['ok'], settings)
+            self.assertEqual(settings['render_settings']['preview']['width'], 640)
+            self.assertEqual(settings['render_settings']['final']['samples'], 96)
+            self.assertEqual(start_code, 400)
+            self.assertEqual(stop_code, 400)
+            self.assertIn('Неизвестное действие B1', rejected_start['error'])
+            self.assertIn('Неизвестное действие B1', rejected_stop['error'])
             self.assertFalse(self.manager.blender_busy)
+            self.assertTrue(self.manager.desktop_blender_lifecycle.settings_file.is_file())
         finally:
             server.shutdown()
             server.server_close()
@@ -1048,14 +1088,20 @@ class AdapterTests(unittest.TestCase):
                     {'choices':[{'delta': {'content':'synthetic streamed answer'}, 'finish_reason':None}]},
                     {'choices':[{'delta': {}, 'finish_reason':'stop'}]},
                 ]
-                body = ''.join('data: ' + json.dumps(c) + '\n\n' for c in chunks).encode() + b'data: [DONE]\n\n'
+                encoded = [('data: ' + json.dumps(chunk) + '\n\n').encode() for chunk in chunks]
+                body = b''.join(encoded) + b'data: [DONE]\n\n'
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/event-stream')
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
-                self.wfile.write(body)
+                self.wfile.write(encoded[0]); self.wfile.flush()
+                self.server.reasoning_sent.set()
+                self.server.reasoning_release.wait(5)
+                self.wfile.write(b''.join(encoded[1:]) + b'data: [DONE]\n\n'); self.wfile.flush()
             def log_message(self, *_args): pass
         server = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
+        server.reasoning_sent = threading.Event()
+        server.reasoning_release = threading.Event()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -1064,17 +1110,37 @@ class AdapterTests(unittest.TestCase):
             session = self.adapter.state()['state']['session_id']
             result = self.adapter.send(session, 'synthetic hello')
             self.assertTrue(result['ok'], result)
+            self.assertTrue(server.reasoning_sent.wait(3), 'provider did not send the private reasoning fixture')
+            for _ in range(100):
+                with self.manager.hub.condition:
+                    raw_reasoning = any(event.get('type') == 'reasoning_delta' and event.get('request_id') == result['request_id']
+                                        for _seq, event in self.manager.hub.events)
+                if raw_reasoning:
+                    break
+                time.sleep(.01)
+            self.assertTrue(raw_reasoning, 'the core should receive the fixture before B1 redaction')
+            active_snapshot = self.adapter.snapshot()['active']
+            self.assertIsNotNone(active_snapshot)
+            self.assertNotIn('reasoning', active_snapshot)
+            self.assertNotIn('synthetic thought', json.dumps(active_snapshot))
+            interim_events = self.adapter.events(session, result['request_id'], result['event_cursor'])['events']
+            self.assertFalse(any(event['type'].startswith('reasoning_') for event in interim_events))
+            server.reasoning_release.set()
             self.wait_turn()
             events = self.adapter.events(session, result['request_id'])['events']
             self.assertTrue(any(e['type'] == 'assistant_delta' and 'synthetic' in e['text'] for e in events))
-            self.assertTrue(any(e['type'] == 'reasoning_delta' and 'synthetic' in e['text'] for e in events))
+            self.assertFalse(any(e['type'].startswith('reasoning_') for e in events), 'B1 must not return hidden reasoning events')
             self.assertEqual(sum(e['type'] == 'turn_done' for e in events), 1)
             self.assertTrue(any(e['type'] == 'generation_finished' and e['finish_reason'] == 'stop' for e in events))
             self.assertEqual(next(e for e in events if e['type'] == 'turn_done')['finish_reason'], 'stop')
             self.assertEqual(len(calls), 1)
             self.assertEqual(calls[0]['stream'], True)
-            self.assertIn('synthetic streamed answer', str(self.adapter.history(session)['messages']))
+            history = self.adapter.history(session)['messages']
+            self.assertIn('synthetic streamed answer', str(history))
+            self.assertNotIn('synthetic thought', str(history))
+            self.assertNotIn('reasoning', json.dumps(history))
         finally:
+            server.reasoning_release.set()
             server.shutdown()
             server.server_close()
             thread.join(5)

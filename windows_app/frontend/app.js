@@ -878,19 +878,45 @@ function liveDictionaryCard() {
   ${controls}<p id="dictionary-action-status" role="status">${escapeHtml(dictionaryUiMessage)}</p>
   <details><summary>Атрибуция, лицензия и приватность</summary><p>Данные upstream и текст MIT License сохраняются рядом с базой. Версия источника: ${escapeHtml(module?.upstream_commit || 'cfc90b26428a735ce616abf189a505cf077e14db')}. Установка обращается только к GitHub после явного согласия. Поиск использует локальный файл установленного модуля; выделенный текст не попадает в чат.</p></details></section>`;
 }
+function liveBuiltinModulesCard(capabilities) {
+  const labels = {coding:'Код и файлы', web:'Сеть и поиск', vision:'Изображения', blender:'Интеграция Blender'};
+  const unavailable = {disabled_for_session:'выключен для текущего чата', disabled_for_project:'выключен политикой проекта',
+    disabled_in_mode:'недоступен в режиме Chat', vision_not_configured:'Vision не настроен', not_installed:'отсутствует в поставке'};
+  const groups = new Map();
+  for (const item of Array.isArray(capabilities) ? capabilities : []) {
+    if (!labels[item.component]) continue;
+    if (!groups.has(item.component)) groups.set(item.component, []);
+    groups.get(item.component).push(item);
+  }
+  const cards = Array.from(groups, ([id, tools]) => {
+    const available = tools.filter(item => item.available === true);
+    const installed = tools.some(item => item.unavailable_reason !== 'not_installed');
+    const reasons = Array.from(new Set(tools.filter(item => !item.available).map(item => unavailable[item.unavailable_reason] || 'недоступен по текущей политике')));
+    const stateText = !installed ? 'отсутствует в этой поставке'
+      : available.length ? `доступен сейчас · ${available.length}/${tools.length} инструментов`
+      : reasons.join(' · ') || 'временно недоступен';
+    return `<article class="settings-card module-inventory-card" data-module-component="${escapeHtml(id)}"><h3>${escapeHtml(labels[id])}</h3><p role="status">${escapeHtml(stateText)}</p><p>${escapeHtml(tools.map(item => item.id).join(', '))}</p></article>`;
+  }).join('');
+  return `<section class="settings-card module-inventory"><h2>Встроенные компоненты</h2><p>Список получен из статического Python-реестра текущего чата. Эти интеграции не загружают плагины и не устанавливаются как произвольный код; доступность и запуск повторно проверяются ядром.</p><div class="module-inventory-grid">${cards || '<p>В текущей поставке нет встроенных модулей реестра.</p>'}</div><p>Опциональные локальные данные устанавливаются только по явному согласию и управляются отдельно ниже. Менеджер не меняет чаты, workspace и пользовательские файлы.</p></section>`;
+}
 function liveModulesPage() {
-  return `<section class="section-screen live-modules"><h1>Модули</h1><p>Управление опциональными модулями и данными. Установка не запускается автоматически.</p><div id="live-modules-manager" role="status">Проверяем локальный статус…</div><section class="settings-card"><h2>Компоненты Desktop</h2><p>Инструменты и Skills ядра показывают фактическую доступность отдельно от временного состояния сервера. Сессионные ограничения настраиваются в параметрах чата и повторно проверяются ядром. Этот экран пока управляет только словарным модулем; он не устанавливает сторонний исполняемый код и не меняет историю или файлы пользователя.</p></section></section>`;
+  return `<section class="section-screen live-modules"><h1>Модули</h1><p>Менеджер показывает встроенные компоненты и управляет закреплёнными опциональными данными. Сторонний исполняемый код автоматически не устанавливается.</p><div id="live-built-in-modules" role="status">Загрузка реестра компонентов…</div><div id="live-modules-manager" role="status">Проверяем локальный статус…</div></section>`;
 }
 async function mountLiveModules() {
   const target = document.getElementById('live-modules-manager');
   if (!target) return;
   const request = ++dictionaryMountRequest;
   try {
-    const status = await getLiveDictionaryStatus();
+    const [status, capabilities] = await Promise.all([getLiveDictionaryStatus(), listLiveCapabilities()]);
     if (request !== dictionaryMountRequest || !target.isConnected) return;
     liveDictionaryStatus = status;
     target.removeAttribute('role');
     target.innerHTML = liveDictionaryCard();
+    const inventory = document.getElementById('live-built-in-modules');
+    if (inventory?.isConnected) {
+      inventory.removeAttribute('role');
+      inventory.innerHTML = liveBuiltinModulesCard(capabilities);
+    }
   } catch (_) {
     if (request === dictionaryMountRequest && target.isConnected)
       target.textContent = 'Не удалось проверить локальное состояние модуля. Ничего не устанавливалось.';

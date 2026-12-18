@@ -75,7 +75,7 @@ class PermissionTimeoutTests(unittest.TestCase):
             self.assertFalse(manager.resolve_permission(request["id"], "y"))
             self.assertEqual(manager.pending_permissions, {})
         closed = [item for item in manager.collected if item["type"] == "permission_closed"]
-        self.assertEqual(closed, [{"type": "permission_closed", "id": request["id"], "reason": "timed_out", "session_id": "test-session", "request_id": "test-request"}])
+        self.assertEqual(closed, [{"type": "permission_closed", "id": request["id"], "reason": "timed_out", "approved": False, "session_id": "test-session", "request_id": "test-request"}])
 
     def test_late_click_is_rejected_even_before_waiting_worker_cleans_up(self):
         manager = manager_for_test()

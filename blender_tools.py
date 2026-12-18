@@ -58,7 +58,7 @@ def normalize_render_settings(value=None):
                 raise ValueError(f'{mode}.{key} должен быть целым числом от {low} до {high}.')
         if not isinstance(settings['denoise'], bool):
             raise ValueError(f'{mode}.denoise должен быть логическим значением.')
-        if settings['device'] not in {'CPU', 'GPU'}:
+        if not isinstance(settings['device'], str) or settings['device'] not in {'CPU', 'GPU'}:
             raise ValueError(f'{mode}.device должен быть CPU или GPU.')
         normalized[mode] = settings
     return normalized

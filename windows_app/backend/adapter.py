@@ -878,6 +878,10 @@ class BackendAdapter:
                 for seq, event in hub.events:
                     if seq <= after or event.get('session_id') != session_id or event.get('request_id') != request_id:
                         continue
+                    if event.get('type') in {'reasoning_delta', 'reasoning_full'}:
+                        # Private model reasoning stays inside the core; Desktop receives
+                        # answer text, tool state, and provider-supplied usage only.
+                        continue
                     clean = dict(event)
                     if clean.get('type') in ('turn_error', 'model_error'):
                         # Provider exception text is not a safe place for credentials.

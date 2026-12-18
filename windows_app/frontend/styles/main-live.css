@@ -165,3 +165,58 @@
 .is-live .chat-resource-details > summary { cursor:pointer; color:#c4d6c9; }
 .is-live .chat-resource-details .panel-row { padding:6px 0; }
 .is-live #live-chat-path-status { min-height:1.2em; color:#b8d9c0; }
+
+/* Event-driven chat activity: animations exist only while the core reports work. */
+.is-live .b1-private-thinking { margin:10px 0; padding:10px 12px; border:1px solid #34483a; border-radius:7px; background:#151d18; color:#c8d6cc; }
+.is-live .b1-private-thinking > summary { display:flex; align-items:center; gap:9px; min-height:28px; list-style:none; cursor:pointer; font-size:14px; }
+.is-live .b1-private-thinking > summary::-webkit-details-marker { display:none; }
+.is-live .b1-private-thinking > summary > svg { width:20px; height:20px; flex:none; color:#9fcaae; shape-rendering:geometricPrecision; }
+.is-live #b1-activity-status { margin-left:auto; color:#aabbb0; font-size:12px; }
+.is-live #b1-activity-marker { color:#aabbb0; font-size:16px; font-weight:700; }
+.is-live .b1-private-thinking.is-success #b1-activity-marker { color:#82d2a0; }
+.is-live .b1-private-thinking.is-error #b1-activity-marker,
+.is-live .b1-private-thinking.is-error #b1-activity-status { color:#e6948c; }
+.is-live .b1-private-thinking.is-stopped #b1-activity-status,
+.is-live .b1-private-thinking.is-stopped #b1-activity-marker { color:#c4b895; }
+.is-live .b1-private-thinking.is-incomplete #b1-activity-status,
+.is-live .b1-private-thinking.is-incomplete #b1-activity-marker,
+.is-live .b1-private-thinking.is-waiting #b1-activity-status { color:#e0c58e; }
+.is-live .b1-private-thinking.is-active #b1-activity-status { background:linear-gradient(105deg,#a6c0af 35%,#f0fff4 50%,#a6c0af 65%); background-size:250% 100%; background-position:100% 0; background-clip:text; color:transparent; animation:b1-activity-shine 2.1s linear infinite; }
+.is-live #b1-activity-spinner { width:14px; height:14px; flex:none; border:2px solid #405348; border-top-color:#b6e5d0; border-right-color:#88c3a3; border-radius:50%; animation:b1-activity-spin .9s linear infinite; }
+.is-live #b1-activity-spinner[hidden] { display:none; }
+.is-live .b1-activity-disclaimer { margin:8px 0; color:#aebcb1; font-size:12px; }
+.is-live .b1-activity-items { display:grid; gap:6px; }
+.is-live .b1-activity-tool, .is-live .b1-activity-group { margin:4px 0; padding:7px 9px; border:1px solid #303d34; border-radius:6px; background:#111813; }
+.is-live .b1-activity-tool > summary, .is-live .b1-activity-group > summary { display:flex; align-items:center; gap:8px; min-height:24px; cursor:pointer; list-style:none; color:#cbd9ce; }
+.is-live .b1-activity-tool > summary::-webkit-details-marker, .is-live .b1-activity-group > summary::-webkit-details-marker { display:none; }
+.is-live .b1-activity-icon { width:18px; height:18px; flex:none; color:#a9ceb5; shape-rendering:geometricPrecision; }
+.is-live .b1-activity-result { display:inline-flex; align-items:center; gap:5px; margin-left:auto; font-size:12px; color:#acbbb0; }
+.is-live .b1-activity-result--done { color:#82d2a0; }
+.is-live .b1-activity-result--error { color:#e6948c; }
+.is-live .b1-activity-result--blocked, .is-live .b1-activity-result--unknown { color:#e0c58e; }
+.is-live .b1-activity-result--stopped { color:#c4b895; }
+.is-live .b1-activity-result--running { color:#a9d8bc; }
+.is-live .b1-activity-result--running::before { content:""; width:8px; height:8px; border:1px solid #779685; border-top-color:#c4ecd5; border-radius:50%; animation:b1-activity-spin .9s linear infinite; }
+.is-live .b1-activity-time, .is-live .b1-activity-confirmed { color:#aebbb1; font-size:12px; white-space:nowrap; }
+.is-live .b1-activity-tool .b1-live-pre { max-height:280px; overflow:auto; margin:8px 0 0; padding:9px; border-radius:5px; background:#0d130f; color:#d5e0d8; user-select:text; }
+.is-live .b1-activity-group .b1-activity-tool { margin:7px 0 0 20px; }
+.is-live .b1-activity-approval { color:#e0c58e; }
+.is-live .b1-activity-error { color:#e6948c; }
+.is-live .b1-activity-stopped { color:#c4b895; }
+.is-live .b1-message-streaming .message-text::after { content:"▏"; display:inline-block; margin-left:2px; color:#9ee0bb; animation:b1-activity-cursor .85s steps(2,end) infinite; }
+@keyframes b1-activity-spin { to { transform:rotate(1turn); } }
+@keyframes b1-activity-shine { from { background-position:100% 0; } to { background-position:0 0; } }
+@keyframes b1-activity-cursor { 50% { opacity:0; } }
+@media (prefers-reduced-motion:reduce) {
+  .is-live #b1-activity-spinner,
+  .is-live .b1-activity-result--running::before,
+  .is-live .b1-private-thinking.is-active #b1-activity-status,
+  .is-live .b1-message-streaming .message-text::after { animation:none !important; }
+  .is-live .b1-private-thinking.is-active #b1-activity-status { color:#c4dfcd; background:none; }
+  .is-live .b1-message-streaming .message-text::after { opacity:1; }
+}
+.is-live .module-inventory-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:10px; margin-top:12px; }
+.is-live .module-inventory-card { margin:0; }
+.is-live .module-inventory-card h3 { margin:0 0 6px; color:#d2e2d7; }
+.is-live .module-inventory-card p { overflow-wrap:anywhere; }
+.is-live .module-inventory-card p:last-child { color:#aebbb1; font-size:12px; }

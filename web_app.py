@@ -419,29 +419,8 @@ def _history_for_ui(session: dict) -> list[dict]:
         matching = details_by_answer.get(answer_hash)
         if matching:
             record = matching.popleft()
-            reasoning = str(record.get("reasoning") or "")
-            if reasoning:
-                details["reasoning"] = reasoning
-            recorded_activity = record.get("activity") if isinstance(record.get("activity"), list) else []
-            clean_activity = []
-            for item in recorded_activity[-300:]:
-                if not isinstance(item, dict):
-                    continue
-                if item.get("kind") == "thought":
-                    clean_activity.append({
-                        "kind": "thought",
-                        "id": str(item.get("id") or secrets.token_hex(5)),
-                        "text": str(item.get("text") or "")[-24000:],
-                        "elapsed": item.get("elapsed"),
-                        "status": str(item.get("status") or "done"),
-                    })
-                elif item.get("kind") == "tool":
-                    clean_activity.append({
-                        "kind": "tool",
-                        "tool_id": str(item.get("tool_id") or ""),
-                    })
-            if clean_activity:
-                details["activity"] = clean_activity
+            # Provider-private reasoning remains in the legacy data record for compatibility,
+            # but is deliberately excluded from every B1 Desktop response.
             recorded_tools = record.get("tools") if isinstance(record.get("tools"), list) else []
             if recorded_tools:
                 details["tools"] = _merge_tools(details.get("tools", []), recorded_tools)
@@ -704,12 +683,27 @@ class WebManager:
                         "status": "running",
                         "result": "",
                         "streamText": "",
+                        "activity_segment": max(0, int(details.get("_activity_segment", 0) or 0)),
                     }
                     details.setdefault("tools", []).append(tool)
                     details.setdefault("activity", []).append({
                         "kind": "tool", "tool_id": tool["id"],
                     })
                     details["activity"] = details["activity"][-300:]
+                elif kind == "permission_request":
+                    tools = details.get("tools") or []
+                    pending = tools[-1] if tools and tools[-1].get("status") == "running" else None
+                    if pending is not None:
+                        pending["approval_required"] = True
+                    details["_activity_segment"] = max(0, int(details.get("_activity_segment", 0) or 0)) + 1
+                    details.setdefault("activity", []).append({"kind": "permission"})
+                    details["activity"] = details["activity"][-300:]
+                elif kind == "permission_closed":
+                    tools = details.get("tools") or []
+                    pending = tools[-1] if tools and tools[-1].get("approval_required") else None
+                    if pending is not None:
+                        pending["confirmed"] = event.get("approved") is True
+                        pending["approval_required"] = False
                 elif kind == "command_line":
                     tools = details.get("tools") or []
                     if tools:
@@ -857,6 +851,7 @@ class WebManager:
                 reason = ("timed_out" if result == agent_core.PERMISSION_TIMEOUT_CHOICE else
                           "cancelled" if result == "cancelled" else "resolved")
                 self._publish("permission_closed", id=permission_id, reason=reason,
+                              approved=result in {"y", "a", "b"},
                               session_id=identity[0], request_id=identity[1])
 
     def resolve_permission(self, permission_id: str, choice: str, request_id: str | None = None) -> bool:
@@ -1609,7 +1604,7 @@ class WebManager:
                 "interaction_mode": request_mode,
                 "reasoning": "", "tools": [], "reviews": [], "activity": [],
                 "_phase_started": time.monotonic(), "_turn_started": time.monotonic(),
-                "_active_thought_id": None, "_activity_counter": 0,
+                "_active_thought_id": None, "_activity_counter": 0, "_activity_segment": 0,
             }
             agent_core.WEB_CANCEL_EVENT.clear()
             agent_core._INTERRUPTED["flag"] = False
@@ -2124,7 +2119,8 @@ class WebManager:
             active_snapshot = ({"session_id": active[0], "request_id": active[1],
                                 "answer": str(details.get("live_answer", "")),
                                 "answer_truncated": bool(details.get("live_answer_truncated")),
-                                "reasoning": str(details.get("reasoning", "")),
+                                "model_error": str(details.get("model_error", ""))[:1000],
+                                "interrupted": bool(agent_core.WEB_CANCEL_EVENT.is_set()),
                                 "tools": copy.deepcopy(details.get("tools", [])),
                                 "usage": copy.deepcopy(details.get("usage", {})),
                                 "metrics": copy.deepcopy(details.get("metrics", {})),

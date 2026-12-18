@@ -80,6 +80,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal(dictionaryStatus.dictionary.installed, false);
    assert.equal(dictionaryStatus.dictionary.enabled, false);
    await nav('modules');
+   await page.locator('[data-module-component=coding]').waitFor();
+   await page.locator('[data-module-component=blender]').waitFor();
    await page.locator('.dictionary-card .dictionary-badge').getByText('НЕ УСТАНОВЛЕН', {exact:true}).waitFor();
    const uninstalledContextMenu = await page.evaluate(() => {
     const target = document.querySelector('#live-modules-manager .dictionary-card p');
@@ -94,6 +96,93 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal(uninstalledContextMenu.defaultAllowed, true, 'without the optional module, the normal context menu must remain available');
    assert.equal(uninstalledContextMenu.menuCreated, false, 'an uninstalled dictionary must not expose its context action');
    await nav('chat');
+   // Contract fixture through the actual Desktop snapshot renderer: no model thought
+   // text, accurate terminal states, success-only grouping, and credential redaction.
+   let activityFixtureMode = 'running';
+   await page.route('**/api/b1', async route => {
+    const request = route.request().postDataJSON();
+    if (request.action !== 'snapshot') { await route.continue(); return; }
+    const response = await route.fetch();
+    const data = await response.json();
+    data.active = {
+     session_id:data.state.session_id, request_id:'synthetic-activity-fixture', answer:'streamed synthetic answer',
+     reasoning:'PRIVATE-THOUGHT-SENTINEL', elapsed_seconds:2.5, model_error:'', interrupted:false,
+     tools:[
+      {id:'write-a',name:'write_file',status:'done',activity_segment:0,elapsed:0.02,
+       args:{path:'one.txt',content:'"api_key":"SYNTHETIC-ARG-SECRET"'},
+       fileChanges:[{action:'create',path:'one.txt',content:'client_secret = SYNTHETIC-FILE-SECRET'}],
+       result:'Authorization: Bearer SYNTHETIC-BEARER-SECRET'},
+      {id:'write-b',name:'write_file',status:'done',activity_segment:0,elapsed:1.25,
+       args:{path:'two.txt'},result:'sk-SYNTHETIC-KEY-SECRET-123456'},
+      {id:'write-confirmed',name:'write_file',status:'done',confirmed:true,activity_segment:0,elapsed:0.1,
+       args:{path:'confirmed.txt'},result:'synthetic confirmed result'},
+      {id:'write-after',name:'write_file',status:'done',activity_segment:1,elapsed:0.3,
+       args:{path:'after-confirm.txt'},result:'synthetic result'},
+      {id:'command-error',name:'run_command',status:'error',activity_segment:1,elapsed:0.4,
+       args:{command:'echo API_TOKEN=SYNTHETIC-ENV-SECRET'},result:'Ошибка: password=SYNTHETIC-RESULT-SECRET'},
+      {id:'command-stopped',name:'run_command',status:'stopped',activity_segment:1,
+       args:{command:'synthetic stopped'},result:'Ход остановлен.'},
+      {id:'search-blocked',name:'web_search',status:'blocked',activity_segment:1,
+       args:{query:'synthetic blocked'},result:'Заблокировано политикой'},
+      {id:'tests-running',name:'run_tests',status:'running',activity_segment:1,
+       args:{path:'synthetic project'}},
+     ],
+     permission:activityFixtureMode === 'permission' ? {
+      id:'synthetic-permission',session_id:data.state.session_id,request_id:'synthetic-activity-fixture',
+      command:'curl -H "Authorization: Bearer SYNTHETIC-PERMISSION-SECRET" --api-key SYNTHETIC-API-KEY',
+      why:'Подтвердите операцию token=SYNTHETIC-WHY-SECRET',
+      analysis:{klass:'net',sensitive:['secret=SYNTHETIC-RISK-SECRET'],danger:[],external_targets:[]},choices:['y','n'],
+     } : null,
+    };
+    data.terminal = null;
+    await route.fulfill({response,json:data});
+   });
+   await page.emulateMedia({reducedMotion:'no-preference'});
+   await page.reload({waitUntil:'load'});
+   await page.locator('#b1-activity-status').getByText('Проверка выполняется', {exact:true}).waitFor();
+   assert.equal(await page.locator('#b1-thought').evaluate(node => node.hidden), false);
+   const activeMotion = await page.evaluate(() => ({
+    spinner:getComputedStyle(document.querySelector('#b1-activity-spinner')).animationName,
+    shine:getComputedStyle(document.querySelector('#b1-activity-status')).animationName,
+    cursor:getComputedStyle(document.querySelector('#b1-history .b1-message-streaming .message-text'),'::after').animationName,
+   }));
+   assert.match(activeMotion.spinner, /b1-activity-spin/);
+   assert.match(activeMotion.shine, /b1-activity-shine/);
+   assert.match(activeMotion.cursor, /b1-activity-cursor/);
+   await page.locator('#b1-thought > summary').click();
+   const activity = page.locator('#b1-thought .b1-activity-items');
+   await activity.getByText('Записаны файлы: 2', {exact:true}).waitFor();
+   assert.equal(await activity.locator('.b1-activity-group').count(), 1,
+                'only adjacent successful unconfirmed tools should group');
+   assert.equal(await activity.locator('.b1-activity-tool').count(), 8);
+   assert.equal(await activity.locator('.b1-activity-tool[data-status=error]').count(), 1);
+   assert.equal(await activity.locator('.b1-activity-tool[data-status=stopped]').count(), 1);
+   assert.equal(await activity.locator('.b1-activity-tool[data-status=blocked]').count(), 1);
+   assert.equal(await activity.locator('.b1-activity-tool[data-status=running]').count(), 1);
+   assert.ok(await activity.locator('use[href="#i-terminal"]').count() >= 1);
+   assert.ok(await activity.locator('use[href="#i-file-view"]').count() >= 1);
+   const activityText = await page.locator('#b1-thought').evaluate(node => node.textContent);
+   for (const secret of ['PRIVATE-THOUGHT-SENTINEL','SYNTHETIC-ARG-SECRET','SYNTHETIC-FILE-SECRET',
+    'SYNTHETIC-BEARER-SECRET','SYNTHETIC-KEY-SECRET','SYNTHETIC-ENV-SECRET','SYNTHETIC-RESULT-SECRET'])
+    assert.ok(!activityText.includes(secret), `activity must redact ${secret}`);
+   assert.ok(activityText.includes('[СКРЫТО]') || activityText.includes('[СКРЫТЫЙ КЛЮЧ]'));
+   await page.emulateMedia({reducedMotion:'reduce'});
+   const reducedMotion = await page.evaluate(() => ({
+    spinner:getComputedStyle(document.querySelector('#b1-activity-spinner')).animationName,
+    shine:getComputedStyle(document.querySelector('#b1-activity-status')).animationName,
+    cursor:getComputedStyle(document.querySelector('#b1-history .b1-message-streaming .message-text'),'::after').animationName,
+   }));
+   assert.deepEqual(reducedMotion, {spinner:'none',shine:'none',cursor:'none'}, 'reduced-motion must stop all activity animations');
+   activityFixtureMode = 'permission';
+   await page.reload({waitUntil:'load'});
+   await page.locator('#b1-permission').waitFor({state:'visible'});
+   const permissionText = await page.locator('#b1-permission').evaluate(node => node.textContent);
+   for (const secret of ['SYNTHETIC-PERMISSION-SECRET','SYNTHETIC-API-KEY','SYNTHETIC-WHY-SECRET','SYNTHETIC-RISK-SECRET'])
+    assert.ok(!permissionText.includes(secret), `confirmation dialog must redact ${secret}`);
+   await page.unroute('**/api/b1');
+   await page.reload({waitUntil:'load'});
+   await page.waitForFunction(() => !document.querySelector('#b1-send').disabled);
+   await page.emulateMedia({reducedMotion:'no-preference'});
   }
   if (process.env.B21_PHASE === 'first') {
    // Independent widths and open state across sections, using actual keyboard resizers.
@@ -241,18 +330,47 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    const blenderStatus = await api('blender_status', {session_id:memorySession});
    assert.equal(blenderStatus.blender.component_available, true);
    assert.equal(blenderStatus.blender.executable_exists, false, 'no Blender binary is part of the synthetic test');
-   await page.locator('#live-blender-action').selectOption('versions');
-   await page.locator('#live-blender-action-form button[type=submit]').click();
-   await page.locator('#live-blender-confirm').waitFor({state:'visible'});
-   assert.match(await page.locator('#live-blender-confirm-details').textContent(), /\"action\": \"versions\"/);
-   assert.equal(await page.locator('#live-blender-confirm-accept').isDisabled(), true,
-                'each Blender action must remain blocked until its separate checkbox confirmation');
-   assert.equal((await api('blender_status', {session_id:memorySession})).blender.job, null,
-                'opening the confirmation dialog must not start the action');
-   await page.locator('#live-blender-confirm-ack').check();
-   await page.locator('#live-blender-confirm-accept').click();
-   await page.waitForFunction(() => document.querySelector('#live-blender-job')?.textContent.includes('completed'));
-   await page.locator('#live-blender-result').getByText('Сохранённых версий Blender в этом чате пока нет.', {exact:true}).waitFor();
+   assert.equal(await page.locator('#live-blender-action-form').count(), 0,
+                'manual Blender operations must not be exposed on the module settings page');
+   assert.equal(await page.locator('#live-blender-confirm').count(), 0,
+                'operation confirmation stays in the current chat, not in a second module UI');
+   const renderSettings = {
+    preview:{width:640,height:360,resolution_percentage:80,samples:24,denoise:true,device:'CPU',time_limit_seconds:345},
+    final:{width:1280,height:720,resolution_percentage:100,samples:80,denoise:false,device:'CPU',time_limit_seconds:900},
+   };
+   if (process.env.B21_PHASE === 'first') {
+    for (const mode of ['preview','final']) {
+     for (const key of ['width','height','resolution_percentage','samples','time_limit_seconds'])
+      await page.locator(`#live-blender-settings-form [name=\"${mode}.${key}\"]`).fill(String(renderSettings[mode][key]));
+     await page.locator(`#live-blender-settings-form [name=\"${mode}.device\"]`).selectOption(renderSettings[mode].device);
+     if (renderSettings[mode].denoise) await page.locator(`#live-blender-settings-form [name=\"${mode}.denoise\"]`).check();
+     else await page.locator(`#live-blender-settings-form [name=\"${mode}.denoise\"]`).uncheck();
+    }
+    await page.locator('#live-blender-settings-save').click();
+    await page.locator('#live-blender-settings-status').getByText('сохранены отдельно', {exact:false}).waitFor();
+   }
+   const savedBlenderSettings = (await api('blender_status', {session_id:memorySession})).blender;
+   assert.deepEqual(savedBlenderSettings.render_settings, renderSettings,
+                    'separate per-mode settings must persist in disposable Desktop data');
+   assert.equal(savedBlenderSettings.job, null, 'saving settings must never launch Blender');
+   for (const mode of ['preview','final']) {
+    for (const [key,value] of Object.entries(renderSettings[mode])) {
+     const field = page.locator(`#live-blender-settings-form [name=\"${mode}.${key}\"]`);
+     if (key === 'denoise') assert.equal(await field.isChecked(), value);
+     else assert.equal(await field.inputValue(), String(value));
+    }
+   }
+   const chatModeCapabilities = await api('capabilities');
+   assert.ok(!chatModeCapabilities.tools.includes('blender'), 'Chat mode must not expose Blender to the model');
+   await api('set_interaction_mode', {session_id:memorySession,mode:'Agent'});
+   const agentCapabilities = await api('capabilities');
+   const blenderCapability = agentCapabilities.capabilities.find(item => item.id === 'blender' && item.available);
+   assert.ok(blenderCapability, 'Desktop Agent mode should receive the installed Blender tool');
+   const blenderSchema = blenderCapability.schema.function.parameters.properties;
+   assert.ok(blenderSchema.action.enum.includes('final_render'));
+   for (const userSetting of ['width','height','resolution_percentage','samples','denoise','device','time_limit_seconds'])
+    assert.equal(Object.hasOwn(blenderSchema,userSetting), false, `${userSetting} is user-owned and must not enter the model schema`);
+   await api('set_interaction_mode', {session_id:memorySession,mode:'Chat'});
    const searchSnapshot = await api('search_diagnostics', {session_id:memorySession});
    assert.equal(searchSnapshot.probes_network, false, 'diagnostics snapshot must not make a network probe');
    assert.ok(!JSON.stringify(searchSnapshot).includes('PRIVATE-SEARCH-QUERY'));

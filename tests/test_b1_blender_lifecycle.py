@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import threading
 import time
@@ -63,6 +64,47 @@ class BlenderLifecycleTests(unittest.TestCase):
         self.assertFalse(self.lifecycle.set_executable("")["configured"])
         self.assertIsNone(self.lifecycle.executable(required=False))
         self.assertFalse(self.lifecycle.status("chat-a")["configured"])
+
+    def test_render_settings_are_separate_validated_and_persisted_atomically(self):
+        import blender_tools
+        defaults = blender_tools.normalize_render_settings(blender_tools.DEFAULT_RENDER_SETTINGS)
+        self.assertEqual(self.lifecycle.status('chat-a')['render_settings'], defaults)
+        custom = {
+            'preview': {'width':640, 'height':360, 'resolution_percentage':80,
+                        'samples':24, 'denoise':True, 'device':'CPU', 'time_limit_seconds':345},
+            'final': {'width':1280, 'height':720, 'resolution_percentage':100,
+                      'samples':96, 'denoise':False, 'device':'GPU', 'time_limit_seconds':900},
+        }
+        saved = self.lifecycle.set_render_settings(custom)
+        self.assertEqual(saved, custom)
+        self.assertEqual(json.loads(self.lifecycle.settings_file.read_text(encoding='utf-8')), custom)
+        restarted = LocalBlenderLifecycle(self.root / 'desktop-data', self.manager)
+        status = restarted.status('chat-a')
+        self.assertEqual(status['render_settings'], custom)
+        self.assertFalse(status['render_settings_invalid'])
+        self.assertFalse(status['executable_exists'])
+
+        for invalid in (
+            {'preview': {'width':8192}},
+            {'final': {'width':8192, 'height':8192}},
+            {'final': {'device':'accelerator'}},
+            {'final': {'samples':True}},
+            {'preview': {'time_limit_seconds':14}},
+            {'preview': {'unknown_setting':1}},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                restarted.set_render_settings(invalid)
+        self.assertEqual(restarted.render_settings(), custom, 'invalid input must not overwrite saved settings')
+
+    @unittest.skipIf(os.name == 'nt', 'symlink test')
+    def test_render_settings_refuse_symlink_destination(self):
+        outside = self.root / 'outside.json'
+        outside.write_text('{"sentinel":true}', encoding='utf-8')
+        self.lifecycle.data_dir.mkdir(parents=True)
+        self.lifecycle.settings_file.symlink_to(outside)
+        with self.assertRaises(OSError):
+            self.lifecycle.set_render_settings({'preview':{'width':640}})
+        self.assertEqual(outside.read_text(encoding='utf-8'), '{"sentinel":true}')
 
     def test_optional_operations_remain_available_if_saved_executable_is_invalid(self):
         self.lifecycle.config_file.parent.mkdir(parents=True)

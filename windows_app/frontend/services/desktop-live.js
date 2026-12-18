@@ -271,7 +271,7 @@ export function liveChatPage() {
     <nav class="b1-live-history" id="b1-sessions" aria-label="История чатов"></nav>
     <div class="message-list" id="b1-history" aria-live="polite"></div>
     <div id="b1-active-details"></div>
-    <details class="thinking b1-private-thinking" id="b1-thought" hidden><summary><svg aria-hidden="true"><use href="#i-thinking-brain"></use></svg>Обработка запроса</summary><p>Внутренние рассуждения модели не отображаются.</p></details>
+    <details class="thinking b1-private-thinking" id="b1-thought" hidden data-activity-status="idle"><summary><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-thinking-brain"></use></svg><span>Активность запроса</span><span id="b1-activity-status" role="status" aria-live="polite"></span><span id="b1-activity-marker" aria-hidden="true"></span><span id="b1-activity-spinner" aria-hidden="true"></span></summary><p class="b1-activity-disclaimer">Внутренние рассуждения модели не отображаются. Статус и действия показываются только по событиям текущего хода.</p><div class="b1-activity-items"></div></details>
     <div class="composer-wrap"><form id="b1-composer" class="interactive-composer">
       <textarea id="b1-prompt" rows="2" maxlength="30000" placeholder="Напишите сообщение…" aria-label="Текст сообщения"></textarea>
       <div class="b1-file-controls">
@@ -294,32 +294,163 @@ function setPlainText(node, text) {
   node.textContent = text;
 }
 
+function activityIconId(name) {
+  if (['run_command', 'run_tests'].includes(name)) return '#i-terminal';
+  if (['read_image', 'read_file', 'workspace_file', 'inspect'].includes(name)) return '#i-file-view';
+  if (['web_search', 'web_fetch', 'download_file'].includes(name)) return '#i-search';
+  return '#i-spark';
+}
+function activityToolLabel(name) {
+  const labels = {
+    run_command:'Команда', run_tests:'Проверка', read_image:'Просмотр изображения',
+    read_file:'Чтение файла', workspace_file:'Чтение файла', inspect:'Просмотр сцены',
+    web_search:'Поиск', web_fetch:'Чтение страницы', download_file:'Загрузка файла',
+    write_file:'Запись файла', blender:'Blender', run_agent:'Архивный вызов субагента',
+  };
+  return labels[name] || String(name || 'Инструмент');
+}
+function redactActivityText(value) {
+  let text = String(value || '');
+  // Tool traces are useful diagnostics, but never print likely credential values.
+  text = text
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi, '$1 [СКРЫТО]')
+    .replace(/(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|passwd|authorization|cookie|private[_-]?key|credential|token)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi, '$1"[СКРЫТО]"')
+    .replace(/(--(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|secret|password|passwd|token)(?:\s+|=))(?:"[^"]*"|'[^']*'|[^\s]+)/gi, '$1[СКРЫТО]')
+    .replace(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\b/g, '[СКРЫТО: JWT]')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|AKIA[A-Z0-9]{16}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{12,})\b/g, '[СКРЫТЫЙ КЛЮЧ]')
+    .replace(/-----BEGIN [A-Z ]*(?:PRIVATE KEY|SECRET)[A-Z ]*-----[\s\S]*?-----END [A-Z ]*(?:PRIVATE KEY|SECRET)[A-Z ]*-----/g, '[СКРЫТЫЙ СЕКРЕТНЫЙ КЛЮЧ]');
+  return text;
+}
+function activityStatus(raw) {
+  const value = String(raw || '').toLowerCase();
+  if (['done','completed','success'].includes(value)) return 'done';
+  if (['error','failed'].includes(value)) return 'error';
+  if (['blocked','denied'].includes(value)) return 'blocked';
+  if (['stopped','cancelled','canceled','owner-cancelled'].includes(value)) return 'stopped';
+  if (value === 'running') return 'running';
+  return 'unknown';
+}
+function activityStatusLabel(status) {
+  return ({done:'Успешно', error:'Ошибка', blocked:'Заблокировано',
+           stopped:'Остановлено', running:'Выполняется', unknown:'Статус неизвестен'})[status] || 'Статус неизвестен';
+}
+function activityElapsed(tool) {
+  const raw = tool?.elapsed ?? tool?.elapsed_seconds;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return '';
+  return raw < 1 ? `${Math.round(raw * 1000)} мс` : `${raw.toFixed(2)} с`;
+}
+function activityGroups(tools) {
+  const groups = [];
+  for (const tool of Array.isArray(tools) ? tools : []) {
+    const name = String(tool?.name || 'Инструмент');
+    const status = activityStatus(tool?.status);
+    const segment = Number.isInteger(tool?.activity_segment) ? tool.activity_segment
+      : Number.isInteger(tool?.group_segment) ? tool.group_segment : 0;
+    const groupable = status === 'done' && tool?.confirmed !== true && tool?.approval_required !== true;
+    const previous = groups.at(-1);
+    if (groupable && previous?.groupable && previous.name === name && previous.segment === segment) {
+      previous.items.push(tool);
+    } else {
+      groups.push({name, segment, groupable, items:[tool]});
+    }
+  }
+  return groups;
+}
+function createActivityIcon(name) {
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const href = activityIconId(name);
+  icon.classList.add('b1-activity-icon'); icon.setAttribute('aria-hidden', 'true');
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.setAttribute('fill', 'none'); icon.setAttribute('stroke', 'currentColor');
+  icon.setAttribute('stroke-width', href === '#i-terminal' ? '1.9' : href === '#i-file-view' ? '1.75' : '1.55');
+  icon.setAttribute('stroke-linecap', 'round'); icon.setAttribute('stroke-linejoin', 'round');
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  use.setAttribute('href', href); icon.append(use);
+  return icon;
+}
+function createActivityStatus(status) {
+  const badge = document.createElement('span');
+  badge.className = `b1-activity-result b1-activity-result--${status}`;
+  badge.dataset.status = status;
+  const marker = status === 'done' ? '✓ ' : status === 'error' ? '! '
+    : status === 'blocked' ? '⊘ ' : status === 'stopped' ? '— ' : '';
+  badge.textContent = marker + activityStatusLabel(status);
+  return badge;
+}
+function createActivityTool(tool, key, opened = new Set()) {
+  const name = String(tool?.name || 'Инструмент');
+  const status = activityStatus(tool?.status);
+  const detail = document.createElement('details');
+  detail.className = 'b1-activity-tool'; detail.dataset.key = key; detail.dataset.status = status;
+  detail.open = opened.has(key);
+  const summary = document.createElement('summary');
+  summary.append(createActivityIcon(name), document.createTextNode(activityToolLabel(name)));
+  summary.append(createActivityStatus(status));
+  if (tool?.approval_required === true || tool?.confirmed === true) {
+    const confirmed = document.createElement('small'); confirmed.className = 'b1-activity-confirmed';
+    confirmed.textContent = tool.confirmed === true ? 'подтверждено в чате' : 'требуется подтверждение в чате';
+    summary.append(confirmed);
+  }
+  const elapsed = activityElapsed(tool);
+  if (elapsed) { const time = document.createElement('small'); time.className = 'b1-activity-time'; time.textContent = elapsed; summary.append(time); }
+  detail.append(summary);
+  const input = name === 'run_agent'
+    ? `ЗАДАЧА\n${String(tool?.args?.task || 'Не указана')}`
+    : tool?.args && Object.keys(tool.args).length ? JSON.stringify(tool.args, null, 2) : '';
+  const output = name === 'run_agent' && tool?.result
+    ? `ИСТОРИЧЕСКИЙ РЕЗУЛЬТАТ (не возобновляется)\n${String(tool.result)}` : String(tool?.result || '');
+  const changes = (Array.isArray(tool?.fileChanges) ? tool.fileChanges : []).map(change => {
+    const title = `${change.action === 'edit' ? 'Изменён' : 'Создан'}: ${String(change.path || 'файл')}`;
+    const body = change.action === 'edit' ? String(change.diff || '') : String(change.content || '');
+    return `${title}\n${body}${change.truncated ? '\n[содержимое сокращено]' : ''}`;
+  });
+  const parts = [input, ...changes, String(tool?.streamText || ''), output]
+    .filter(Boolean).map(redactActivityText);
+  if (parts.length) {
+    const pre = document.createElement('pre'); pre.className = 'b1-live-pre';
+    setPlainText(pre, parts.join('\n\n')); detail.append(pre);
+  }
+  return detail;
+}
+function createActivityGroup(group, groupIndex, opened = new Set()) {
+  if (group.items.length === 1) {
+    return createActivityTool(group.items[0], `tool-${group.items[0]?.id || groupIndex}`, opened);
+  }
+  const key = `group-${group.name}-${group.segment}-${groupIndex}`;
+  const box = document.createElement('details'); box.className = 'b1-activity-group';
+  box.dataset.key = key; box.open = opened.has(key);
+  const summary = document.createElement('summary');
+  summary.append(createActivityIcon(group.name));
+  const plural = group.name === 'run_command' ? 'Выполнены команды'
+    : group.name === 'run_tests' ? 'Выполнены проверки'
+    : group.name === 'read_file' || group.name === 'workspace_file' ? 'Прочитаны файлы'
+    : group.name === 'write_file' ? 'Записаны файлы'
+    : group.name === 'web_search' ? 'Выполнены поиски'
+    : group.name === 'web_fetch' ? 'Прочитаны страницы'
+    : group.name === 'download_file' ? 'Загружены файлы' : 'Выполнено действий';
+  summary.append(document.createTextNode(`${plural}: ${group.items.length}`));
+  summary.append(createActivityStatus('done'));
+  box.append(summary);
+  group.items.forEach((tool, index) => box.append(createActivityTool(tool,
+    `tool-${tool?.id || `${groupIndex}-${index}`}`, opened)));
+  return box;
+}
 function renderDetails(node, details = {}) {
   const key = JSON.stringify(details || {});
   if (node._detailKey === key) return;
   const opened = new Set(Array.from(node.querySelectorAll('details[open]'), d => d.dataset.key));
   node.replaceChildren(); node._detailKey = key;
-  const add = (id, title, text) => {
-    const box = document.createElement('details'); box.dataset.key = id; box.open = opened.has(id);
-    const summary = document.createElement('summary'); summary.textContent = title;
-    const pre = document.createElement('pre'); pre.className = 'b1-live-pre'; pre.textContent = text;
+  // Model-provided hidden reasoning is intentionally never rendered in Desktop.
+  if (details.review) {
+    const box = document.createElement('details'); box.dataset.key = 'review'; box.open = opened.has('review');
+    const summary = document.createElement('summary'); summary.textContent = 'Архивный результат Reviewer · миграция отменена';
+    const pre = document.createElement('pre'); pre.className = 'b1-live-pre'; pre.textContent = redactActivityText(details.review);
     box.append(summary, pre); node.append(box);
-  };
-  if (details.reasoning) add('reasoning', 'Размышление', details.reasoning);
-  if (details.review) add('review', 'Архивный результат Reviewer · миграция отменена', details.review);
-  (details.tools || []).forEach((tool, i) => {
-    const name = String(tool.name || 'инструмент');
-    const title = name === 'run_agent' ? 'Архивный вызов субагента · отменён владельцем' : `Инструмент: ${name}`;
-    const status = String(tool.status || '');
-    const input = name === 'run_agent'
-      ? `ЗАДАЧА\n${String(tool.args?.task || 'Не указана')}`
-      : JSON.stringify(tool.args || {}, null, 2);
-    const output = name === 'run_agent' && tool.result ? `ИСТОРИЧЕСКИЙ РЕЗУЛЬТАТ (не возобновляется)\n${tool.result}` : tool.result;
-    add(`tool-${i}`, `${title} · ${status}`, [input, tool.streamText, output].filter(Boolean).join('\n\n'));
-  });
+  }
+  activityGroups(details.tools || []).forEach((group, index) => node.append(createActivityGroup(group, index, opened)));
   const u = details.usage || {};
   const parts = [['prompt_tokens', 'промпт'], ['completion_tokens', 'ответ'], ['total_tokens', 'всего'], ['reasoning_tokens', 'thinking']]
-    .filter(([key]) => Number.isInteger(u[key]) && u[key] >= 0).map(([key, label]) => `${label}: ${u[key]}`);
+    .filter(([name]) => Number.isInteger(u[name]) && u[name] >= 0).map(([name, label]) => `${label}: ${u[name]}`);
   if (parts.length) {
     const stat = document.createElement('small'); stat.textContent = `Токены провайдера — ${parts.join(' · ')}`;
     node.append(stat);
@@ -393,8 +524,9 @@ function reconcileHistory(history, messages, active, sessionId) {
     if (active?.answer) {
       if (!history._stream) {
         history.querySelector('.b1-live-empty')?.remove();
-        history._stream = article('assistant', active.answer); history.append(history._stream);
+        history._stream = article('assistant', active.answer); history._stream.classList.add('b1-message-streaming'); history.append(history._stream);
       } else setMessageText(history._stream, active.answer);
+      history._stream?.classList.add('b1-message-streaming');
     } else if (history._stream) { history._stream.remove(); history._stream = null; }
     if (nearBottom) history.scrollTop = history.scrollHeight;
     return;
@@ -410,6 +542,7 @@ function reconcileHistory(history, messages, active, sessionId) {
       if (node) history.replaceChild(replacement, node); else history.append(replacement);
       node = replacement;
     } else setMessageText(node, message.content);
+    node.classList.toggle('b1-message-streaming', Boolean(active?.answer && i >= baseCount && message.role === 'assistant'));
     renderDetails(node.querySelector('.b1-message-details'), message.details || {});
   }
   while (history.children.length > visible.length) history.lastElementChild.remove();
@@ -501,48 +634,68 @@ function render() {
   } else if (!snapshot.active?.answer_truncated && warning) warning.remove();
   renderDetails(byId('b1-active-details'), {tools:snapshot.active?.tools || [], usage:snapshot.active?.usage || {}});
   const thought = byId('b1-thought');
-  thought.hidden = !(snapshot.active?.reasoning || snapshot.active?.tools?.length || snapshot.active?.permission || snapshot.active?.model_error);
-  const info = thought.querySelector('.b1-activity-items');
-  if (info) info.replaceChildren();
-  else {
-    const list = document.createElement('div'); list.className = 'b1-activity-items';
-    thought.append(list);
+  const active = snapshot.active;
+  const terminal = snapshot.terminal?.session_id === snapshot.state?.session_id ? snapshot.terminal : null;
+  const statusNode = byId('b1-activity-status');
+  const marker = byId('b1-activity-marker');
+  const spinner = byId('b1-activity-spinner');
+  let activityStatus = 'idle', activityText = '', markerText = '';
+  if (active) {
+    if (active.model_error) { activityStatus = 'error'; activityText = 'Ошибка запроса'; markerText = '!'; }
+    else if (active.interrupted) { activityStatus = 'stopped'; activityText = 'Ход остановлен'; markerText = '—'; }
+    else if (active.permission) { activityStatus = 'waiting'; activityText = 'Ожидается подтверждение в чате'; }
+    else {
+      activityStatus = 'running';
+      const current = (active.tools || []).at(-1);
+      if (current?.status === 'running') activityText = `${activityToolLabel(current.name)} выполняется`;
+      else if (active.answer) activityText = 'Формируется ответ';
+      else activityText = 'Модель обрабатывает запрос';
+    }
+  } else if (terminal) {
+    if (terminal.status === 'completed') { activityStatus = 'success'; activityText = 'Ход завершён успешно'; markerText = '✓'; }
+    else if (terminal.status === 'cancelled') { activityStatus = 'stopped'; activityText = 'Ход остановлен'; markerText = '—'; }
+    else if (terminal.status === 'failed') { activityStatus = 'error'; activityText = 'Ход завершился с ошибкой'; markerText = '!'; }
+    else if (terminal.status === 'incomplete') { activityStatus = 'incomplete'; activityText = 'Ответ завершён не полностью'; markerText = '!'; }
   }
+  thought.hidden = !active && !terminal;
+  thought.dataset.activityStatus = activityStatus;
+  thought.classList.toggle('is-active', activityStatus === 'running');
+  thought.classList.toggle('is-waiting', activityStatus === 'waiting');
+  thought.classList.toggle('is-success', activityStatus === 'success');
+  thought.classList.toggle('is-error', activityStatus === 'error');
+  thought.classList.toggle('is-stopped', activityStatus === 'stopped');
+  thought.classList.toggle('is-incomplete', activityStatus === 'incomplete');
+  if (statusNode) statusNode.textContent = activityText;
+  if (marker) { marker.textContent = markerText; marker.setAttribute('aria-label', activityText); }
+  if (spinner) spinner.hidden = activityStatus !== 'running';
   const entries = thought.querySelector('.b1-activity-items');
-  for (const tool of snapshot.active?.tools || []) {
-    const detail = document.createElement('details'); detail.className = 'b1-activity-tool';
-    const summary = document.createElement('summary');
-    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); icon.setAttribute('aria-hidden', 'true');
-    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-    use.setAttribute('href', tool.name === 'run_command' ? '#i-terminal' : '#i-file-view'); icon.append(use);
-    summary.append(icon, document.createTextNode(`${tool.name || 'Инструмент'} · ${tool.status || 'выполняется'}`));
-    detail.append(summary);
-    const pre = document.createElement('pre'); pre.className = 'b1-live-pre';
-    const parts = [tool.args && Object.keys(tool.args).length ? JSON.stringify(tool.args, null, 2) : '', tool.streamText || '', tool.result || ''].filter(Boolean);
-    setPlainText(pre, parts.join('\\n\\n'));
-    if (parts.length) detail.append(pre);
-    entries.append(detail);
-  }
-  if (snapshot.active?.permission) {
-    const approval = document.createElement('p'); approval.className = 'b1-activity-approval';
-    approval.textContent = `Ожидается ваше решение: ${snapshot.active.permission.why || 'требуется подтверждение операции.'}`;
-    entries.append(approval);
-  }
-  if (snapshot.active?.model_error) {
-    const error = document.createElement('p'); error.className = 'b1-activity-error'; error.textContent = snapshot.active.model_error; entries.append(error);
-  }
-  if (snapshot.active?.interrupted) {
-    const stopped = document.createElement('p'); stopped.textContent = 'Ход остановлен.'; entries.append(stopped);
+  if (entries) {
+    const opened = new Set(Array.from(entries.querySelectorAll('details[open]'), item => item.dataset.key));
+    entries.replaceChildren();
+    activityGroups(active?.tools || []).forEach((group, index) => entries.append(createActivityGroup(group, index, opened)));
+    if (active?.permission) {
+      const approval = document.createElement('p'); approval.className = 'b1-activity-approval';
+      approval.textContent = redactActivityText(`Ожидается ваше решение: ${active.permission.why || 'требуется подтверждение операции.'}`);
+      entries.append(approval);
+    }
+    if (active?.model_error) {
+      const error = document.createElement('p'); error.className = 'b1-activity-error';
+      error.textContent = redactActivityText(active.model_error); entries.append(error);
+    }
+    if (active?.interrupted) {
+      const stopped = document.createElement('p'); stopped.className = 'b1-activity-stopped';
+      stopped.textContent = 'Ход остановлен.'; entries.append(stopped);
+    }
   }
   const dialog = byId('b1-permission'), permission = snapshot.active?.permission;
   if (permission) {
-    setPlainText(byId('b1-why'), permission.why || '');
-    setPlainText(byId('b1-command'), permission.command || '');
+    setPlainText(byId('b1-why'), redactActivityText(permission.why || ''));
+    setPlainText(byId('b1-command'), redactActivityText(permission.command || ''));
     const analysis = permission.analysis || {};
-    setPlainText(byId('b1-risk'), [analysis.klass && `Тип: ${analysis.klass}`,
+    setPlainText(byId('b1-risk'), redactActivityText([analysis.klass && `Тип: ${analysis.klass}`,
       ...(analysis.danger || []).map(x => `Опасность: ${x}`),
       ...(analysis.sensitive || []).map(x => `Чувствительный путь: ${x}`),
-      ...(analysis.external_targets || []).map(x => `Внешний путь: ${x}`)].filter(Boolean).join('\n'));
+      ...(analysis.external_targets || []).map(x => `Внешний путь: ${x}`)].filter(Boolean).join('\n')));
     byId('b1-allow').disabled = permissionInFlight || !online || !(permission.choices || []).includes('y');
     byId('b1-deny').disabled = permissionInFlight || !online || !(permission.choices || []).includes('n');
     if (!dialog.open) dialog.showModal();
@@ -555,29 +708,31 @@ function applyEvents(events) {
       const answer = (active.answer || '') + (event.text || '');
       if (answer.length > 1000000) active.answer_truncated = true;
       active.answer = answer.slice(-1000000);
-    } else if (event.type === 'reasoning_delta') {
-      active.reasoning = ((active.reasoning || '') + (event.text || '')).slice(0, 24000);
-    } else if (event.type === 'reasoning_full') {
-      const full = String(event.text || ''), existing = active.reasoning || '';
-      const oldTrim = existing.trim(), fullTrim = full.trim();
-      if (full && (!existing || full.startsWith(existing) || fullTrim.startsWith(oldTrim))) {
-        active.reasoning = full.slice(-24000);
-      } else if (full && !(existing.trimEnd().endsWith(fullTrim) || existing.endsWith(full))) {
-        active.reasoning = (existing + (existing ? '\n\n--- следующий ответ модели ---\n\n' : '') + full).slice(-24000);
-      }
     } else if (event.type === 'generation_usage') {
       active.usage = {...(active.usage || {}), ...Object.fromEntries(['prompt_tokens','completion_tokens','total_tokens','reasoning_tokens']
         .filter(key => Number.isInteger(event[key]) && event[key] >= 0).map(key => [key,event[key]]))};
     } else if (event.type === 'generation_live_metrics') {
       active.live_metrics = {completion_tokens:event.completion_tokens, current_tps:event.current_tps, _receivedAt:performance.now()};
     } else if (event.type === 'tool_start') {
-      active.tools = [...(active.tools || []), {id:event.id, name:event.name, args:event.args, status:'running'}];
+      active.tools = [...(active.tools || []), {id:event.id, name:event.name, args:event.args, status:'running',
+        started_at:performance.now(), activity_segment:Number.isInteger(active.activity_segment) ? active.activity_segment : 0}];
     } else if (event.type === 'tool_end') {
       const tool = (active.tools || []).find(item => item.id === event.id);
-      if (tool) { tool.status = event.status || 'done'; tool.result = event.result || ''; }
+      if (tool) {
+        tool.status = event.status || 'unknown'; tool.result = event.result || '';
+        if (Number.isFinite(event.elapsed) && event.elapsed >= 0) tool.elapsed = event.elapsed;
+      }
     } else if (event.type === 'permission_request') {
+      const pending = (active.tools || []).at(-1);
+      if (pending?.status === 'running') pending.approval_required = true;
+      active.activity_segment = (Number.isInteger(active.activity_segment) ? active.activity_segment : 0) + 1;
       active.permission = event;
     } else if (event.type === 'permission_closed' && active.permission?.id === event.id) {
+      const pending = (active.tools || []).at(-1);
+      if (pending?.approval_required) {
+        pending.confirmed = event.approved === true;
+        pending.approval_required = false;
+      }
       active.permission = null;
     } else if (event.type === 'turn_done') {
       const messages = snapshot.state.messages || [];
