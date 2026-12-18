@@ -90,6 +90,26 @@ function notifyWorkspaceChanged(session_id) {
 }
 
 export async function listLiveProjects() { return api('projects'); }
+export async function getLiveContext() {
+  if (!online || !snapshot?.state?.session_id) throw new Error('Нет выбранного чата или связи с ядром.');
+  return (await api('context', {session_id:snapshot.state.session_id})).context;
+}
+export async function compactLiveContext() {
+  const session_id = snapshot?.state?.session_id;
+  if (!online || !session_id) throw new Error('Нет выбранного чата или связи с ядром.');
+  if (actionBusy || snapshot?.active || auxiliaryBusy() || uncertain())
+    throw new Error('Сжатие недоступно во время операции или пока не проверен неопределённый результат.');
+  actionBusy = true; mutation++; render();
+  try {
+    const result = await api('compact', {session_id});
+    await refreshSnapshot();
+    return result;
+  } finally { mutation++; actionBusy = false; render(); }
+}
+export async function getLiveSearchDiagnostics() {
+  if (!online || !snapshot?.state?.session_id) throw new Error('Нет выбранного чата или связи с ядром.');
+  return api('search_diagnostics', {session_id:snapshot.state.session_id});
+}
 export async function mutateLiveProject(action, fields = {}) {
   if (!online || actionBusy || snapshot?.active || auxiliaryBusy() || uncertain()) throw new Error('Операция сейчас недоступна.');
   actionBusy = true; mutation++; render();

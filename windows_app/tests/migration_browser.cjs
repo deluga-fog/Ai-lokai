@@ -218,9 +218,50 @@ function releaseSyntheticSubagent() {
    assert.deepEqual((await api('snapshot')).state.messages, beforeTranslation,
                     'translation must not enter the selected chat history');
    await nav('chat');
+   const memoryBefore = await api('snapshot');
+   const memorySession = memoryBefore.state.session_id;
+   const contextSnapshot = await api('context', {session_id:memorySession});
+   assert.equal(contextSnapshot.context.session_id, memorySession);
+   assert.equal(contextSnapshot.context.method, 'existing_core_character_estimate_with_usage_calibration');
+   const messagesBeforeCompaction = memoryBefore.state.messages.length;
+   await nav('memory');
+   await page.locator('#live-context-data').getByText('Использовано по оценке ядра', {exact:true}).waitFor();
+   await page.locator('#live-context-data').getByText('Порог автоматического compaction', {exact:true}).waitFor();
+   assert.equal(await page.locator('#live-context-data progress').count(), 1);
+   assert.ok((await page.locator('.live-memory').innerText()).includes('MY_NOTES.md'));
+   let compactRequests = 0;
+   await page.route('**/api/b1', async route => {
+    const request = route.request().postDataJSON();
+    if (request.action === 'compact') {
+     compactRequests++;
+     assert.equal(request.session_id, memorySession);
+     await route.fulfill({json:{api_version:'1.0-experimental',ok:true,session_id:memorySession,
+      status:'[synthetic UI compaction acknowledgement; no model call]',changed:true,
+      context:contextSnapshot.context,compaction:'existing_core_manual_auto_compact',automatic_retry:false}});
+    } else await route.continue();
+   });
+   page.once('dialog', dialog => dialog.accept());
+   await page.locator('#live-context-compact').click();
+   await page.locator('#live-context-status').getByText('synthetic UI compaction acknowledgement', {exact:false}).waitFor();
+   assert.equal(compactRequests, 1, 'the UI must send exactly one explicit compaction request');
+   assert.equal((await api('snapshot')).state.messages.length, messagesBeforeCompaction,
+                'the synthetic UI acknowledgement must not change history');
+   await page.unroute('**/api/b1');
+   const searchSnapshot = await api('search_diagnostics', {session_id:memorySession});
+   assert.equal(searchSnapshot.probes_network, false, 'diagnostics snapshot must not make a network probe');
+   assert.ok(!JSON.stringify(searchSnapshot).includes('PRIVATE-SEARCH-QUERY'));
+   let searchDiagnosticRequests = 0;
+   await page.route('**/api/b1', async route => {
+    const request = route.request().postDataJSON();
+    if (request.action === 'search_diagnostics') searchDiagnosticRequests++;
+    await route.continue();
+   });
    let logRequests = 0;
    await page.route(/\/api\/logs\?/, async route => { logRequests++; await route.continue(); });
    await nav('diagnostics');
+   await page.locator('#live-search-diagnostics-data').getByText('поиск ещё не выполнялся', {exact:false}).waitFor();
+   await page.locator('#live-search-diagnostics-refresh').click();
+   assert.ok(searchDiagnosticRequests >= 2, 'opening and refreshing diagnostics should only read the local snapshot');
    await page.locator('#live-reviewer-status').getByText('Включён в конфигурации', {exact:false}).waitFor();
    await page.locator('#live-reviewer-status').getByText('synthetic-reviewer', {exact:false}).waitFor();
    assert.equal(logRequests, 0, 'logs must not be loaded automatically');

@@ -2541,6 +2541,12 @@ class RequestHandler(BaseHTTPRequestHandler):
                     result = adapter.watch()
                 elif action == "capabilities":
                     result = adapter.capabilities()
+                elif action == "context":
+                    result = adapter.context(data.get("session_id", ""))
+                elif action == "compact":
+                    result = adapter.compact(data.get("session_id", ""))
+                elif action == "search_diagnostics":
+                    result = adapter.search_diagnostics(data.get("session_id", ""))
                 elif action == "skills":
                     result = adapter.skills()
                 elif action == "skill_document":

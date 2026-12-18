@@ -5,6 +5,7 @@ import { effectiveModule } from "../services/modules-demo.js";
 const items = [
   ["chat", "chat", "Чат"],
   ["history", "history", "История чатов"],
+  ["memory", "history", "Память и контекст"],
   ["projects", "folder", "Проекты"],
   ["local", "chip", "Локальные модели"],
   ["translator", "chat", "Переводчик"],
@@ -40,8 +41,8 @@ export function shell() {
             ),
         )
         .map(
-          ([id, ico, label], index) =>
-            `${index === 3 ? '<div class="nav-title nav-title-inner">ВОЗМОЖНОСТИ</div>' : ""}<button data-page="${id}" class="nav-item ${state.page === id ? "active" : ""}">${icon(ico)}<span>${label}</span></button>`,
+          ([id, ico, label]) =>
+            `${id === "local" ? '<div class="nav-title nav-title-inner">ВОЗМОЖНОСТИ</div>' : ""}<button data-page="${id}" class="nav-item ${state.page === id ? "active" : ""}">${icon(ico)}<span>${label}</span></button>`,
         )
         .join("")}</nav>
       <div class="side-status"><span class="status-dot"></span><div><strong>Нет подключения к модели</strong><small>Локальный деморежим</small></div></div>

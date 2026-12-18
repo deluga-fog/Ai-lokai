@@ -1,4 +1,4 @@
-import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, translateLive, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveLocalModels, planLiveLocalModel, setLiveModelDirectory, getLiveModelServerStatus, startLiveLocalModel, stopLiveLocalModel, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, listLiveWorkspaceFiles, readLiveWorkspaceFile, stopLiveTurn, getLiveVoiceStatus, transcribeLiveVoice, synthesizeLiveSpeech } from "./services/desktop-live.js";
+import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, translateLive, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveLocalModels, planLiveLocalModel, setLiveModelDirectory, getLiveModelServerStatus, startLiveLocalModel, stopLiveLocalModel, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, listLiveWorkspaceFiles, readLiveWorkspaceFile, stopLiveTurn, getLiveVoiceStatus, transcribeLiveVoice, synthesizeLiveSpeech, getLiveContext, compactLiveContext, getLiveSearchDiagnostics } from "./services/desktop-live.js";
 import {
   state,
   defaults,
@@ -564,10 +564,66 @@ function renderLocalModelPlan(target, response) {
   ];
   target.innerHTML = `<h3>Оценка для ${escapeHtml(response.model || '')}</h3><dl class="local-model-plan">${metrics.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join('')}</dl><p>${escapeHtml(response.note || '')}</p>`;
 }
+function liveMemoryPage() {
+  return `<section class="section-screen live-memory"><h1>Память и контекст</h1><p>Показывает оценку контекста текущего чата. Автоматический порог и правила сжатия задаются существующим Python-ядром и здесь не меняются.</p><section class="settings-card"><h2>Текущий чат</h2><div id="live-context-data" role="status" aria-live="polite">Загрузка оценки контекста…</div><div class="live-memory-actions"><button type="button" id="live-context-refresh">Обновить оценку</button> <button type="button" id="live-context-compact">Сжать контекст через ядро</button></div><p id="live-context-status" role="status" aria-live="polite"></p></section><section class="settings-card"><h2>Что именно считается памятью</h2><p>Здесь отображаются сообщения и compaction текущего чата. Оценка использует существующие функции ядра <code>_est_tokens</code>, usage-калибровку и <code>_ctx_used</code>, поэтому это ориентир, а не точный tokenizer-подсчёт.</p><p>Ручное сжатие вызывает тот же <code>_auto_compact</code>/<code>/compact</code>, сохраняет историю и не меняет автоматический порог. Оно отправит историю текущего чата на настроенный локальный OpenAI-совместимый endpoint; если endpoint проксирует внешний платный сервис, возможны передача данных и расходы. При неопределённом результате автоповтора нет.</p><p>Пользовательские <code>MY_NOTES.md</code> сейчас не загружаются в контекст; эта страница не читает и не редактирует их.</p></section></section>`;
+}
+function renderLiveContext(context) {
+  const target = document.getElementById('live-context-data');
+  if (!target?.isConnected) return;
+  const finite = value => Number.isFinite(Number(value)) ? Number(value) : null;
+  const used = finite(context?.used_tokens), limit = finite(context?.limit_tokens);
+  const percent = finite(context?.percent), trigger = finite(context?.compact_trigger_percent);
+  const bar = percent === null ? 0 : Math.max(0, Math.min(100, percent));
+  const details = [
+    ['Использовано по оценке ядра', `${used ?? '—'} / ${limit ?? '—'} токенов`],
+    ['Оценка бюджета', percent === null ? 'неизвестно' : `${percent.toFixed(1)}%`],
+    ['Порог автоматического compaction', trigger === null ? 'неизвестно' : `${trigger.toFixed(1)}%`],
+    ['Сообщений в текущей истории', finite(context?.message_count) ?? '—'],
+    ['Калибровка фактическим usage', context?.calibrated ? 'есть' : 'нет · отображается базовая оценка'],
+    ['Состояние безопасного повтора', context?.compact_blocked ? 'последняя попытка неопределённа; автоматический повтор заблокирован' : 'блокировки нет'],
+  ];
+  target.innerHTML = `<progress max="100" value="${bar}" aria-label="Оценка использования контекста"></progress><dl class="local-model-plan">${details.map(([label,value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join('')}</dl><p>Метод: ${escapeHtml(context?.method || 'не сообщён')}. Значение может отличаться от tokenizer модели.</p>`;
+  const button = document.getElementById('live-context-compact');
+  if (button) button.disabled = Boolean(context?.busy || !limit);
+}
+async function mountLiveMemory() {
+  const status = document.getElementById('live-context-status');
+  const target = document.getElementById('live-context-data');
+  if (status) status.textContent = 'Читаю оценку без изменения истории…';
+  try {
+    const context = await getLiveContext();
+    if (!target?.isConnected) return;
+    renderLiveContext(context);
+    if (status) status.textContent = 'Оценка обновлена; история не изменена.';
+  } catch (error) {
+    if (status) status.textContent = `Не удалось получить оценку: ${error.message}`;
+    if (target?.isConnected) target.textContent = 'Данные контекста недоступны.';
+  }
+}
+async function mountLiveSearchDiagnostics() {
+  const target = document.getElementById('live-search-diagnostics-data');
+  const statusNode = document.getElementById('live-search-diagnostics-status');
+  if (!target?.isConnected) return;
+  if (statusNode) statusNode.textContent = 'Читаю последний локальный снимок; сетевой запрос не выполняется…';
+  try {
+    const result = await getLiveSearchDiagnostics();
+    if (!target.isConnected) return;
+    const search = result.search || {};
+    const stateLabels = {not_checked:'поиск ещё не выполнялся', running:'поиск выполняется', results:'результаты получены', no_results:'результаты не получены', network_error:'сетевые ошибки у источников'};
+    const engineLabels = {results:'ответил', no_results:'ответ без результатов', network_error:'нет связи', error:'ошибка источника', irrelevant:'ответил; результаты отфильтрованы'};
+    const tools = (result.network_tools || []).map(item => `${item.id}: ${item.available ? 'доступен по текущим ограничениям' : 'недоступен (' + (item.unavailable_reason || 'неизвестно') + ')'}`);
+    const engines = (search.engines || []).map(item => `<li><strong>${escapeHtml(item.id)}</strong> — ${escapeHtml(engineLabels[item.status] || item.status)} · сырых: ${Number(item.raw_count) || 0}, релевантных: ${Number(item.relevant_count) || 0}</li>`).join('');
+    target.innerHTML = `<p>Статус: ${escapeHtml(stateLabels[search.status] || search.status || 'неизвестен')}</p><p>Последняя проверка: ${escapeHtml(search.completed_at || search.started_at || 'нет данных')} · длительность: ${search.elapsed_ms === null || search.elapsed_ms === undefined ? 'неизвестна' : `${Number(search.elapsed_ms) || 0} мс`}</p><p>Подобрано результатов: ${escapeHtml(search.result_count ?? 'неизвестно')} · источники: ${escapeHtml((search.selected_engines || []).join(', ') || 'нет')}</p><ul>${engines || '<li>Пока нет данных по источникам.</li>'}</ul><p>Доступность сетевых инструментов: ${escapeHtml(tools.join(' · ') || 'не сообщена')}</p>`;
+    if (statusNode) statusNode.textContent = 'Снимок обновлён. Запрос, URL, выдержки и детали сетевых ошибок не сохраняются в этой панели.';
+  } catch (_) {
+    if (statusNode) statusNode.textContent = 'Не удалось получить снимок диагностики.';
+    if (target.isConnected) target.textContent = 'Диагностика недоступна.';
+  }
+}
 function liveDiagnosticsPage() {
   const {provider, snapshot} = liveTelemetry();
   const reviewerEnabled = snapshot?.state?.reviewer_enabled === true;
-  return `<section class="section-screen live-diagnostics"><h1>Диагностика</h1><section class="settings-card"><h2>Локальное подключение</h2><p>Сервер: ${provider?.ready ? 'отвечает' : 'не готов или недоступен'}</p><p>Модель сервера: ${escapeHtml(provider?.model_id || 'не сообщена')}</p><p>Рабочая папка текущего чата: ${escapeHtml(snapshot?.state?.workspace_dir || 'неизвестна')}</p><button type="button" id="live-diagnostics-refresh">Проверить подключение</button></section><section class="settings-card" id="live-reviewer-status"><h2>Reviewer</h2><p>${reviewerEnabled ? 'Включён в конфигурации; доступность сервера отдельно не проверялась.' : 'Отключён в конфигурации.'}</p><p>Идентификатор модели: ${escapeHtml(snapshot?.state?.reviewer_model || 'не задан')}</p><p>Локальный порт: ${escapeHtml(snapshot?.state?.reviewer_port ?? 'не задан')}</p><p>Desktop не запускает и не останавливает Reviewer. Если он включён, ядро может проверять завершённые ответы; результат не является гарантией истинности.</p></section><section class="settings-card"><h2>Логи KoboldCpp</h2><p>Логи могут содержать личные данные или секреты. Они считываются только по запросу и никуда не отправляются. Внешние процессы приложением не запускаются и не останавливаются.</p><label>Порт <select id="live-log-port"><option value="5001">5001 · основная модель</option><option value="5002">5002 · reviewer</option></select></label> <button type="button" id="live-log-load">Показать хвост лога</button><p id="live-log-status" role="status">Лог не запрошен.</p><pre id="live-log-text" tabindex="0"></pre></section></section>`;
+  return `<section class="section-screen live-diagnostics"><h1>Диагностика</h1><section class="settings-card"><h2>Локальное подключение</h2><p>Сервер: ${provider?.ready ? 'отвечает' : 'не готов или недоступен'}</p><p>Модель сервера: ${escapeHtml(provider?.model_id || 'не сообщена')}</p><p>Рабочая папка текущего чата: ${escapeHtml(snapshot?.state?.workspace_dir || 'неизвестна')}</p><button type="button" id="live-diagnostics-refresh">Проверить подключение</button></section><section class="settings-card" id="live-search-diagnostics"><h2>Интернет-поиск</h2><p>Показывается последний агрегированный статус существующего web_search; обновление панели не проверяет интернет и не отправляет запрос. Запросы, URL, фрагменты страниц и подробности ошибок не раскрываются.</p><button type="button" id="live-search-diagnostics-refresh">Обновить снимок</button><p id="live-search-diagnostics-status" role="status">Снимок не загружен.</p><div id="live-search-diagnostics-data" aria-live="polite">Загрузка…</div></section><section class="settings-card" id="live-reviewer-status"><h2>Reviewer</h2><p>${reviewerEnabled ? 'Включён в конфигурации; доступность сервера отдельно не проверялась.' : 'Отключён в конфигурации.'}</p><p>Идентификатор модели: ${escapeHtml(snapshot?.state?.reviewer_model || 'не задан')}</p><p>Локальный порт: ${escapeHtml(snapshot?.state?.reviewer_port ?? 'не задан')}</p><p>Desktop не запускает и не останавливает Reviewer. Если он включён, ядро может проверять завершённые ответы; результат не является гарантией истинности.</p></section><section class="settings-card"><h2>Логи KoboldCpp</h2><p>Логи могут содержать личные данные или секреты. Они считываются только по запросу и никуда не отправляются. Внешние процессы приложением не запускаются и не останавливаются.</p><label>Порт <select id="live-log-port"><option value="5001">5001 · основная модель</option><option value="5002">5002 · reviewer</option></select></label> <button type="button" id="live-log-load">Показать хвост лога</button><p id="live-log-status" role="status">Лог не запрошен.</p><pre id="live-log-text" tabindex="0"></pre></section></section>`;
 }
 function liveProjectsPage() {
   return `<section class="section-screen live-projects"><h1>Политики проектов</h1><p>Политики только ограничивают возможности текущих чатов и не отменяют разрешения. Это не песочница ОС. Здесь нет группировки файлов или управления папками.</p><div id="live-projects-list" role="status">Загрузка…</div></section>`;
@@ -716,7 +772,7 @@ function renderContent() {
       state.page === "translator" ? (desktopLive ? liveTranslatorPage() : sectionPage("translator")) :
       state.page === "voice" ? (desktopLive ? liveVoicePage() : sectionPage("voice")) :
       state.page === "agents" ? (desktopLive ? liveSubagentsPage() : sectionPage("agents")) :
-      (desktopLive ? (state.page === "settings" ? liveSettings() : state.page === "tools" ? liveToolsPage() : state.page === "skills" ? liveSkillsPage() : state.page === "tasks" ? liveTasksPage() : state.page === "history" ? liveHistoryPage() : state.page === "projects" ? liveProjectsPage() : state.page === "diagnostics" ? liveDiagnosticsPage() : state.page === "local" ? liveLocalModelsPage() : state.page === "cost" ? liveCostPage() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
+      (desktopLive ? (state.page === "settings" ? liveSettings() : state.page === "tools" ? liveToolsPage() : state.page === "skills" ? liveSkillsPage() : state.page === "tasks" ? liveTasksPage() : state.page === "history" ? liveHistoryPage() : state.page === "projects" ? liveProjectsPage() : state.page === "diagnostics" ? liveDiagnosticsPage() : state.page === "memory" ? liveMemoryPage() : state.page === "local" ? liveLocalModelsPage() : state.page === "cost" ? liveCostPage() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
   if (desktopLive && state.page === "chat") mountLiveChat();
   if (desktopLive && state.page === "translator") syncLiveTranslatorUi();
   if (desktopLive && state.page === "voice") { syncLiveVoiceUi(); mountLiveVoice(); }
@@ -726,6 +782,8 @@ function renderContent() {
   if (desktopLive && state.page === "tasks") renderLiveTaskSnapshot();
   if (desktopLive && state.page === "history") mountLiveHistory();
   if (desktopLive && state.page === "projects") mountLiveProjects();
+  if (desktopLive && state.page === "diagnostics") mountLiveSearchDiagnostics();
+  if (desktopLive && state.page === "memory") mountLiveMemory();
   if (desktopLive && state.page === "local") mountLiveLocalModels();
   app
     .querySelectorAll("[data-page]")
@@ -1739,12 +1797,36 @@ document.addEventListener('click', async event => {
 });
 
 document.addEventListener('click', async event => {
-  const button = desktopLive && event.target.closest('#live-log-load,#live-diagnostics-refresh');
+  const button = desktopLive && event.target.closest('#live-log-load,#live-diagnostics-refresh,#live-search-diagnostics-refresh,#live-context-refresh,#live-context-compact');
   if (!button) return;
+  if (button.id === 'live-context-compact') {
+    if (!window.confirm('Сжать историю текущего чата существующим механизмом ядра? Она будет передана настроенному локальному endpoint; если он проксирует внешний сервис, возможны передача данных и расходы. Автоповтора при неопределённом результате не будет.')) return;
+    button.disabled = true;
+    const status = document.getElementById('live-context-status');
+    if (status) status.textContent = 'Выполняется одна явная попытка compaction…';
+    try {
+      const result = await compactLiveContext();
+      if (result.context) renderLiveContext(result.context);
+      if (status) status.textContent = result.changed ? result.status : 'Истории пока нечего сжимать; она не изменена.';
+    } catch (error) {
+      try {
+        const context = await getLiveContext();
+        renderLiveContext(context);
+        if (status) status.textContent = `Попытка не подтверждена (${error.message}). Оценка обновлена; автоповтора не было. Проверьте историю перед следующей явной попыткой.`;
+      } catch (_) {
+        if (status) status.textContent = `Попытка не подтверждена (${error.message}). Проверьте историю вручную; автоматически повторять запрос не будем.`;
+      }
+    } finally { if (button.isConnected) button.disabled = false; }
+    return;
+  }
   button.disabled = true;
   try {
     if (button.id === 'live-diagnostics-refresh') {
       await refreshLocalProvider(); if (state.page === 'diagnostics') renderContent();
+    } else if (button.id === 'live-search-diagnostics-refresh') {
+      await mountLiveSearchDiagnostics();
+    } else if (button.id === 'live-context-refresh') {
+      await mountLiveMemory();
     } else {
       const target = document.getElementById('live-log-text'), status = document.getElementById('live-log-status');
       const port = document.getElementById('live-log-port').value;
@@ -1756,7 +1838,7 @@ document.addEventListener('click', async event => {
       status.textContent = result.exists ? `Обновлён: ${result.updated || 'неизвестно'}${result.truncated ? ' · показан только хвост до 512 КБ' : ''}` : result.text ? 'Не удалось прочитать лог.' : 'Лог отсутствует.';
     }
   } catch (_) { if (state.page === 'diagnostics') notice('Не удалось получить диагностику.'); }
-  finally { button.disabled = false; }
+  finally { if (button.isConnected) button.disabled = false; }
 });
 
 document.addEventListener('click', async event => {

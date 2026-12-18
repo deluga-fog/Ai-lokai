@@ -3641,6 +3641,74 @@ def read_url(url, limit=20000, links=False):
 
 _LAST_FETCH_ERR = [""]
 _SEARCH_TRACE = []   # по каждому движку: что случилось (для честного ответа модели)
+# The Desktop can inspect only coarse, query-free network telemetry. The internal
+# trace above remains for the core's answer path and is never exposed by this API.
+_SEARCH_DIAGNOSTICS_LOCK = threading.Lock()
+_SEARCH_DIAGNOSTICS = {
+    "status": "not_checked", "started_at": None, "completed_at": None,
+    "elapsed_ms": None, "started_monotonic": None,
+    "engines": [], "result_count": None, "selected_engines": [],
+}
+
+
+def _search_diagnostics_begin() -> str:
+    diagnostic_id = uuid.uuid4().hex
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    started_monotonic = time.monotonic()
+    with _SEARCH_DIAGNOSTICS_LOCK:
+        _SEARCH_DIAGNOSTICS.clear()
+        _SEARCH_DIAGNOSTICS.update({
+            "id": diagnostic_id, "status": "running", "started_at": now,
+            "completed_at": None, "elapsed_ms": None,
+            "started_monotonic": started_monotonic,
+            "engines": [], "result_count": None, "selected_engines": [],
+        })
+    return diagnostic_id
+
+
+def _search_diagnostics_engine(diagnostic_id: str, name: str, status: str,
+                               raw_count: int = 0, relevant_count: int = 0) -> None:
+    allowed_statuses = {"results", "no_results", "network_error", "error", "irrelevant"}
+    if status not in allowed_statuses or name not in ENGINE_MAP and name != "generic-fallback":
+        return
+    entry = {"id": name, "status": status,
+             "raw_count": max(0, min(1000, int(raw_count))),
+             "relevant_count": max(0, min(1000, int(relevant_count)))}
+    with _SEARCH_DIAGNOSTICS_LOCK:
+        if _SEARCH_DIAGNOSTICS.get("id") == diagnostic_id:
+            _SEARCH_DIAGNOSTICS["engines"].append(entry)
+
+
+def _search_diagnostics_finish(diagnostic_id: str, results: list, engine_names: list[str]) -> None:
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    with _SEARCH_DIAGNOSTICS_LOCK:
+        if _SEARCH_DIAGNOSTICS.get("id") != diagnostic_id:
+            return
+        entries = _SEARCH_DIAGNOSTICS.get("engines", [])
+        started_monotonic = _SEARCH_DIAGNOSTICS.get("started_monotonic")
+        elapsed_ms = (max(0, min(3600000, int((time.monotonic() - started_monotonic) * 1000)))
+                      if isinstance(started_monotonic, (int, float)) else None)
+        has_errors = any(item.get("status") in {"network_error", "error"} for item in entries)
+        has_responses = any(item.get("status") in {"results", "no_results", "irrelevant"} for item in entries)
+        _SEARCH_DIAGNOSTICS.update({
+            "status": ("results" if results else "network_error" if has_errors and not has_responses
+                       else "no_results"),
+            "completed_at": now,
+            "elapsed_ms": elapsed_ms,
+            "result_count": max(0, min(20, len(results))),
+            "selected_engines": [name for name in engine_names if name in ENGINE_MAP or name == "generic-fallback"],
+        })
+
+
+def desktop_search_diagnostics() -> dict:
+    """Return coarse network status only; never expose query, URLs, snippets, or errors."""
+    with _SEARCH_DIAGNOSTICS_LOCK:
+        snapshot = copy.deepcopy(_SEARCH_DIAGNOSTICS)
+    snapshot.pop("id", None)
+    snapshot.pop("started_monotonic", None)
+    return snapshot
+
+
 _SEARCH_STOPWORDS = {
     "the", "and", "for", "with", "from", "into", "onto", "how", "what", "where", "when", "why", "who", "which",
     "best", "top", "recommended", "recommend", "guide", "guides", "review", "reviews", "official", "latest", "new",
@@ -3785,6 +3853,7 @@ _SEARCH_ROTATION_LOCK = threading.Lock()
 
 def search_web(q, n=8):
     """Ротирует движки, оценивает качество, фильтрует выдачу и добирает уникальные релевантные ссылки."""
+    diagnostic_id = _search_diagnostics_begin()
     base_order = list(load_order())
     _SEARCH_TRACE.clear()
     if not base_order:
@@ -3855,10 +3924,14 @@ def search_web(q, n=8):
         if not raw_results:
             if exc:
                 _SEARCH_TRACE.append(f"{name}: ошибка ({exc})")
+                diagnostic_status = "error"
             elif _LAST_FETCH_ERR[0]:
                 _SEARCH_TRACE.append(f"{name}: нет связи ({_LAST_FETCH_ERR[0]})")
+                diagnostic_status = "network_error"
             else:
                 _SEARCH_TRACE.append(f"{name}: ответ без результатов")
+                diagnostic_status = "no_results"
+            _search_diagnostics_engine(diagnostic_id, name, diagnostic_status)
             continue
 
         scored = merge(raw_results, name)
@@ -3866,7 +3939,9 @@ def search_web(q, n=8):
             _SEARCH_TRACE.append(f"{name}: отфильтровано нерелевантных результатов: {len(raw_results) - len(scored)}")
         if not scored:
             _SEARCH_TRACE.append(f"{name}: {len(raw_results)} результатов не совпадают с запросом; пробую следующий движок")
+            _search_diagnostics_engine(diagnostic_id, name, "irrelevant", len(raw_results), 0)
             continue
+        _search_diagnostics_engine(diagnostic_id, name, "results", len(raw_results), len(scored))
 
         quality = scored[0][0]
         if len(pool) >= enough and quality >= SEARCH_SOURCE_GOOD_SCORE:
@@ -3878,16 +3953,29 @@ def search_web(q, n=8):
 
     # Keep the existing generic fallback, but only add it when more sources may help.
     if len(pool) < enough or best_score < SEARCH_SOURCE_GOOD_SCORE:
+        fallback_error = False
+        _LAST_FETCH_ERR[0] = ""
         try:
             raw_results = srch_generic(q, fetch_n)
         except Exception:  # noqa: BLE001
             raw_results = []
+            fallback_error = True
         if raw_results:
             scored = merge(raw_results, "generic-fallback")
-            if not scored:
+            if scored:
+                _search_diagnostics_engine(diagnostic_id, "generic-fallback", "results",
+                                           len(raw_results), len(scored))
+            else:
+                _search_diagnostics_engine(diagnostic_id, "generic-fallback", "irrelevant",
+                                           len(raw_results), 0)
                 _SEARCH_TRACE.append(f"резервный поиск: {len(raw_results)} результатов не совпадают с запросом")
+        else:
+            fallback_status = ("error" if fallback_error else
+                               "network_error" if _LAST_FETCH_ERR[0] else "no_results")
+            _search_diagnostics_engine(diagnostic_id, "generic-fallback", fallback_status)
 
     if not pool:
+        _search_diagnostics_finish(diagnostic_id, [], [])
         return [], "generic-fallback"
 
     ranked = sorted(pool.values(), key=lambda row: row[0], reverse=True)
@@ -3924,7 +4012,9 @@ def search_web(q, n=8):
             save_order([best_engine] + [engine for engine in base_order if engine != best_engine])
         except OSError:
             pass
-    return [row[1] for row in ranked], ", ".join(engines) or best_engine or "generic-fallback"
+    results = [row[1] for row in ranked]
+    _search_diagnostics_finish(diagnostic_id, results, engines or ([best_engine] if best_engine else []))
+    return results, ", ".join(engines) or best_engine or "generic-fallback"
 
 
 # Защита от зацикливания: модель любит по кругу открывать одну и ту же

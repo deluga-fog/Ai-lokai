@@ -894,6 +894,117 @@ class AdapterTests(unittest.TestCase):
             self.wait_turn()
         self.assertFalse(self.adapter.resolve_permission(request['request_id'], permission, 'y')['ok'])
 
+    def test_context_api_is_session_scoped_and_reports_existing_core_rules(self):
+        session_id = self.adapter.state()['state']['session_id']
+        self.manager.session['messages'].extend([
+            {'role': 'user', 'content': 'A compact test message.'},
+            {'role': 'assistant', 'content': 'A short response.'},
+        ])
+        result = self.adapter.context(session_id)
+        self.assertTrue(result['ok'], result)
+        context = result['context']
+        self.assertEqual(context['session_id'], session_id)
+        self.assertGreaterEqual(context['used_tokens'], 0)
+        self.assertEqual(context['limit_tokens'], agent.CONTEXT_HINT)
+        self.assertEqual(context['compact_trigger_percent'], round(agent.COMPACT_TRIGGER * 100, 1))
+        self.assertEqual(context['method'], 'existing_core_character_estimate_with_usage_calibration')
+        self.assertTrue(context['read_only'])
+        self.assertFalse(self.adapter.context('another-session')['ok'])
+
+    def test_manual_compaction_calls_existing_core_path_and_persists(self):
+        session_id = self.adapter.state()['state']['session_id']
+        messages = self.manager.session['messages']
+        messages.extend([{'role': 'user', 'content': 'old prompt'},
+                         {'role': 'assistant', 'content': 'old answer'}])
+
+        def compact(existing, base_url, model, *, force, manual):
+            self.assertIs(existing, messages)
+            self.assertEqual((base_url, model), (self.manager.base_url, self.manager.model))
+            self.assertTrue(force)
+            self.assertTrue(manual)
+            existing[:] = [existing[0], {'role': 'user', 'content': '[КОНСПЕКТ test]'}]
+            return '[контекст сокращён]'
+
+        with mock.patch.object(agent, '_auto_compact', side_effect=compact) as core_compact:
+            result = self.adapter.compact(session_id)
+        self.assertTrue(result['ok'], result)
+        self.assertTrue(result['changed'])
+        self.assertEqual(result['compaction'], 'existing_core_manual_auto_compact')
+        core_compact.assert_called_once()
+        self.assertEqual(agent.load_session(session_id)['messages'][-1]['content'], '[КОНСПЕКТ test]')
+        self.assertFalse(self.adapter.compact('other-session')['ok'])
+
+    def test_compaction_uncertainty_is_not_retried_or_hidden_as_success(self):
+        session_id = self.adapter.state()['state']['session_id']
+        self.manager.session['messages'].extend([{'role': 'user', 'content': 'a sufficiently long user request'},
+                                                 {'role': 'assistant', 'content': 'a sufficiently long response'}])
+        before = json.dumps(self.manager.session['messages'], ensure_ascii=False)
+        with mock.patch.object(agent, '_auto_compact', side_effect=agent.ModelError('provider-sensitive text')) as core_compact:
+            result = self.adapter.compact(session_id)
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['error']['code'], 'compaction_uncertain')
+        self.assertNotIn('provider-sensitive text', result['error']['message'])
+        core_compact.assert_called_once()
+        self.assertEqual(json.dumps(self.manager.session['messages'], ensure_ascii=False), before)
+
+    def test_network_search_diagnostics_are_query_free_and_passive(self):
+        session_id = self.adapter.state()['state']['session_id']
+        secret_query = 'MYSTERY-SESSION-ALPHA 946372'
+        private_url = 'https://private.example/sentinel-path'
+        result_item = {'title': 'MYSTERY SESSION ALPHA 946372 guide', 'url': private_url,
+                       'snippet': 'A synthetic result with private fixture wording.'}
+        fake_engine = mock.Mock(return_value=[result_item])
+        with (mock.patch.object(agent, 'load_order', return_value=['bing']),
+              mock.patch.dict(agent.ENGINE_MAP, {'bing': fake_engine}),
+              mock.patch.object(agent, 'srch_generic', return_value=[])):
+            found, _engine = agent.search_web(secret_query)
+        self.assertEqual(found, [result_item])
+        diagnostics = self.adapter.search_diagnostics(session_id)
+        self.assertTrue(diagnostics['ok'], diagnostics)
+        self.assertFalse(diagnostics['probes_network'])
+        self.assertEqual(diagnostics['search']['status'], 'results')
+        self.assertEqual(diagnostics['search']['result_count'], 1)
+        self.assertIsInstance(diagnostics['search']['elapsed_ms'], int)
+        self.assertGreaterEqual(diagnostics['search']['elapsed_ms'], 0)
+        self.assertEqual(diagnostics['search']['engines'][0]['id'], 'bing')
+        serialized = json.dumps(diagnostics, ensure_ascii=False)
+        self.assertNotIn(secret_query, serialized)
+        self.assertNotIn(private_url, serialized)
+        self.assertNotIn('synthetic result with private fixture wording', serialized)
+        self.assertNotIn('"error_details":', serialized)
+        self.assertNotIn('"error":', serialized)
+        self.assertEqual(diagnostics['privacy'], 'query_urls_snippets_and_error_details_not_returned')
+
+    def test_b1_http_context_compact_and_search_diagnostics_dispatch(self):
+        import http.client
+        session_id = self.adapter.state()['state']['session_id']
+        self.manager.base_url = 'http://127.0.0.1:5001/v1'
+        server = web_app.LocalHTTPServer(('127.0.0.1', 0), web_app.RequestHandler)
+        server.manager = self.manager
+        server.csrf_token = 'synthetic-csrf'
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with mock.patch.dict(os.environ, {'AI_DESKTOP_B1':'1'}):
+                responses = []
+                for action in ('context', 'compact', 'search_diagnostics'):
+                    connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+                    body = json.dumps({'action': action, 'session_id': session_id}).encode()
+                    connection.request('POST', '/api/b1', body=body,
+                                       headers={'Content-Type':'application/json', 'X-CSRF-Token':'synthetic-csrf'})
+                    response = connection.getresponse()
+                    responses.append(json.loads(response.read()))
+                    connection.close()
+            self.assertTrue(all(result['ok'] for result in responses), responses)
+            self.assertIn('context', responses[0])
+            self.assertIn('compaction', responses[1])
+            self.assertFalse(responses[2]['probes_network'])
+            self.assertIn('network_tools', responses[2])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
+
 
 if __name__ == '__main__':
     unittest.main()

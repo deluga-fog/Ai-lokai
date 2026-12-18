@@ -7,6 +7,7 @@ parallel generations and trusted module configuration are not implemented.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import copy
 import math
 import os
 import re
@@ -105,6 +106,96 @@ class BackendAdapter:
                                     'preview': agent._session_preview(current.get('messages', [])),
                                     'count': max(0, len(current.get('messages', [])) - 1)})
             return _ok(sessions=sessions, session_id=sid)
+        return _call(read)
+
+    def context(self, session_id: str):
+        def read():
+            import agent
+            with self._manager.lock:
+                session = self._manager.session
+                current_id = str(session.get('id', ''))
+                if not isinstance(session_id, str) or not session_id or session_id != current_id:
+                    return _error('session_mismatch', 'Сначала выберите нужный чат.')
+                messages = session.get('messages', [])
+                used = max(0, int(agent._ctx_used(messages)))
+                estimate = max(0, int(agent._est_tokens(messages)))
+                limit = max(1, int(agent.CONTEXT_HINT))
+                trigger = float(agent.COMPACT_TRIGGER)
+                runtime = session.get('_b1_runtime')
+                runtime = runtime if isinstance(runtime, dict) else {}
+                busy = bool(self._manager.busy or self._manager.translation_busy
+                            or getattr(self._manager, 'voice_busy', False))
+                context = {
+                    'session_id': current_id,
+                    'used_tokens': used,
+                    'estimated_tokens': estimate,
+                    'limit_tokens': limit,
+                    'percent': round(used * 100 / limit, 1),
+                    'compact_trigger_percent': round(trigger * 100, 1),
+                    'compact_trigger_tokens': max(0, int(limit * trigger)),
+                    'message_count': len(messages),
+                    'calibrated': bool(agent.CTX_CAL.get('est', 0) and agent.CTX_CAL.get('real', 0)),
+                    'method': 'existing_core_character_estimate_with_usage_calibration',
+                    'compact_blocked': bool(runtime.get('compact_blocked')),
+                    'compact_failures': max(0, int(runtime.get('n', 0) or 0)),
+                    'busy': busy,
+                    'read_only': True,
+                }
+                return _ok(context=context)
+        return _call(read)
+
+    def compact(self, session_id: str):
+        def run():
+            import agent
+            with self._manager.lock:
+                session = self._manager.session
+                current_id = str(session.get('id', ''))
+                if not isinstance(session_id, str) or not session_id or session_id != current_id:
+                    return _error('session_mismatch', 'Сначала выберите нужный чат.')
+                if (self._manager.busy or self._manager.translation_busy
+                        or getattr(self._manager, 'voice_busy', False)):
+                    raise RuntimeError('compaction is unavailable during an active operation')
+                messages = session.get('messages', [])
+                old_messages = copy.deepcopy(messages)
+                agent.CTX_CAL['real'] = agent.LAST_STATS.get('prompt_tokens', 0)
+                try:
+                    with agent.turn_runtime_scope(session):
+                        status = agent._auto_compact(
+                            messages, self._manager.base_url, self._manager.model,
+                            force=True, manual=True)
+                except agent.ModelError:
+                    # The core marks uncertain model outcomes and deliberately refuses
+                    # automatic retry. Do not expose provider exception details here.
+                    return _error('compaction_uncertain',
+                                  'Сжатие не подтверждено; проверьте историю и состояние локального провайдера. Автоповтора не будет.')
+                if status:
+                    if not agent.save_session(session):
+                        messages[:] = old_messages
+                        return _error('storage_error', 'Не удалось сохранить историю; прежняя версия восстановлена в памяти.')
+                context = self.context(current_id)
+                if not context.get('ok'):
+                    return context
+                return _ok(session_id=current_id, status=status or 'Истории пока нечего сжимать.',
+                           changed=bool(status), context=context['context'],
+                           compaction='existing_core_manual_auto_compact', automatic_retry=False)
+        return _call(run)
+
+    def search_diagnostics(self, session_id: str):
+        def read():
+            import agent
+            with self._manager.lock:
+                current_id = str(self._manager.session.get('id', ''))
+                if not isinstance(session_id, str) or not session_id or session_id != current_id:
+                    return _error('session_mismatch', 'Сначала выберите нужный чат.')
+                with agent.session_tool_scope(self._manager.session):
+                    capabilities = {item['id']: item for item in agent.capability_report()
+                                    if item['id'] in {'web_search', 'web_fetch', 'download_file'}}
+                tools = [{key: item.get(key) for key in ('id', 'component', 'available', 'unavailable_reason')}
+                         for item in capabilities.values()]
+                return _ok(session_id=current_id, search=agent.desktop_search_diagnostics(),
+                           network_tools=tools,
+                           scope='passive_last_search_snapshot', probes_network=False,
+                           privacy='query_urls_snippets_and_error_details_not_returned')
         return _call(read)
 
     def capabilities(self):
