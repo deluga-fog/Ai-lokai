@@ -31,22 +31,19 @@ MODELS = RUNTIME_PATHS.models
 VOICE_MODELS_DIR = MODELS / "voice"
 VOICE_MODEL_CONFIG_FILE = RUNTIME_PATHS.legacy_file("voice_models.conf")
 LAST = RUNTIME_PATHS.legacy_file("last_model.txt")
-LAST_REVIEWER = RUNTIME_PATHS.legacy_file("last_reviewer_model.txt")
 WORK_MODE_FILE = RUNTIME_PATHS.legacy_file("agent_work_mode.txt")
 BLENDER_PATH_FILE = RUNTIME_PATHS.legacy_file("blender_path.txt")
 VISION_FILE = RUNTIME_PATHS.legacy_file("vision_mode.txt")
 PRIMARY_STATE_FILE = RUNTIME_PATHS.legacy_file("primary_server.conf")
-REVIEWER_CONFIG_FILE = RUNTIME_PATHS.legacy_file("agent_reviewer.conf")
 SERVER_LOG_DIR = RUNTIME_PATHS.logs
 PRIMARY_PID_FILE = RUNTIME_PATHS.legacy_file("primary_server.pid")
-REVIEWER_PID_FILE = RUNTIME_PATHS.legacy_file("reviewer_server.pid")
 PICKER_REQUEST_FILE = RUNTIME_PATHS.legacy_file("picker_setup.request")
 PICKER_STATUS_FILE = RUNTIME_PATHS.legacy_file("picker_setup.status")
 AGENT_PID_FILE = RUNTIME_PATHS.legacy_file("agent.pid")
 AGENT_ACTIVITY_FILE = RUNTIME_PATHS.legacy_file("agent_activity.txt")
 AGENT_RESTART_FILE = RUNTIME_PATHS.legacy_file("agent_restart.request")
 AGENT_RESTART_ACK_FILE = RUNTIME_PATHS.legacy_file("agent_restart.ack")
-PRIMARY_PORT, REVIEWER_PORT = 5001, 5002
+PRIMARY_PORT = 5001
 # Keep the established six-minute startup limit; the readiness probe below must
 # check loopback directly rather than extending this timeout when a proxy interferes.
 SERVER_START_TIMEOUT = 360
@@ -981,7 +978,7 @@ def voice_model_args(port: int = PRIMARY_PORT) -> tuple[list[str], list[str]]:
     The TTS engine is left on CPU by default to conserve a 6 GB GPU for chat.
     """
     if port != PRIMARY_PORT:
-        return [], []
+        raise ValueError("Допускается только сервер основной модели на порту 5001.")
     settings = _read_kv(VOICE_MODEL_CONFIG_FILE)
     if settings.get("enabled", "1").strip().lower() in {"0", "false", "no", "off"}:
         return [], ["голосовые модели отключены в voice_models.conf"]
@@ -1048,6 +1045,8 @@ def voice_model_args(port: int = PRIMARY_PORT) -> tuple[list[str], list[str]]:
 
 
 def build_args(model: Path, context: int, layers: int = 99, port: int = PRIMARY_PORT):
+    if port != PRIMARY_PORT:
+        raise ValueError("Допускается только сервер основной модели на порту 5001.")
     if (ROOT / "koboldcpp-oldpc.exe").exists():
         args = ["koboldcpp-oldpc.exe", "--usevulkan", "--failsafe"]
     else:
@@ -1108,15 +1107,6 @@ def _atomic_text(path: Path, text: str) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
-
-
-def _save_reviewer_config(enabled: bool, model: str = "", context: int = 4096,
-                          layers: int = 0) -> None:
-    if not enabled:
-        _atomic_text(REVIEWER_CONFIG_FILE, "enabled=0\n")
-        return
-    _atomic_text(REVIEWER_CONFIG_FILE,
-                 f"enabled=1\nport={REVIEWER_PORT}\nmodel={model}\ncontext={context}\ngpulayers={layers}\n")
 
 
 def _save_primary_state(model: Path, context: int, layers: int) -> None:
@@ -1229,7 +1219,9 @@ def _listener_pid(port: int) -> int:
 
 
 def _pid_file(port: int) -> Path:
-    return PRIMARY_PID_FILE if port == PRIMARY_PORT else REVIEWER_PID_FILE
+    if port != PRIMARY_PORT:
+        raise ValueError("Операции с дополнительными серверами модели отключены.")
+    return PRIMARY_PID_FILE
 
 
 def _windows_image_name(pid: int) -> str:
@@ -1244,7 +1236,10 @@ def _windows_image_name(pid: int) -> str:
 
 
 def _stop_server(port: int, timeout: int = 45) -> bool:
-    """Останавливает только процесс, связанный с локальным KoboldCpp endpoint."""
+    """Останавливает только принадлежащий приложению основной сервер модели."""
+    if port != PRIMARY_PORT:
+        print("Остановка дополнительного сервера модели отключена.")
+        return False
     if not _http_ready(port):
         return True
     pid_file = _pid_file(port)
@@ -1400,46 +1395,6 @@ def _choose_model(models: list[Path], prompt: str, last_name: str = "") -> Path 
         print("Введи номер из списка.")
 
 
-def _reviewer_startup_plan(model: Path, context: int) -> tuple[int, dict] | tuple[None, dict]:
-    p = plan(model, context)
-    print("\nПлан памяти для проверяющей модели:")
-    print_plan(p)
-    if not p["vram_known"]:
-        print("Не запускаю проверяющую: фактическую VRAM не удалось измерить через nvidia-smi.")
-        return None, p
-    if not p["ram_known"]:
-        print("Не запускаю проверяющую: фактически доступную RAM не удалось измерить средствами ОС.")
-        return None, p
-    if p["layers"] <= 0:
-        print("Проверяющей модели не хватает свободной видеопамяти даже для одного слоя.")
-        return None, p
-    print(f"Слои проверяющей на GPU: Enter/auto = безопасный расчёт ({p['layers']}).")
-    while True:
-        raw = input(f"Слои GPU [авто {p['layers']}]: ").strip()
-        try:
-            layers = parse_gpu_layers(raw, p["layers"])
-        except ValueError as exc:
-            print(exc)
-            continue
-        if layers == 0:
-            print("Для проверяющей нужен хотя бы один слой в VRAM; выбери авто или 1..расчётного максимума.")
-            continue
-        if layers > p["layers"]:
-            print(f"Это выше расчётного безопасного предела ({p['layers']}); выбери меньше, чтобы не получить OOM.")
-            continue
-        break
-    placement = memory_placement(model, context, layers)
-    cpu_part = placement["cpu_model_part"] + p["mmproj_size"]
-    need = cpu_part + placement["kv_ram"] + RAM_RESERVE_GB
-    available = ram_available_gb()
-    if available is None:
-        print("Не удалось повторно измерить доступную RAM перед запуском проверяющей; запуск отменён.")
-        return None, p
-    if need > available:
-        print(f"Проверяющей с контекстом и резервом нужно ~{need:.1f} ГБ RAM, доступно {available:.1f} ГБ. Отмена запуска.")
-        return None, p
-    return layers, p
-
 
 def _restart_primary_in_ram(model: Path, context: int, old_layers: int | None,
                             agent_stopped: bool) -> bool:
@@ -1481,150 +1436,6 @@ def _restart_primary_in_ram(model: Path, context: int, old_layers: int | None,
     return True
 
 
-def _existing_server_state(port: int, label: str,
-                           timeout: int = SERVER_START_TIMEOUT) -> str:
-    """Returns ready/absent/stuck; never launches over a process that may still be loading."""
-    if _http_ready(port):
-        return "ready"
-    pid = _read_pid(_pid_file(port))
-    if not _process_alive(pid):
-        pid = _listener_pid(port)
-    if not _process_alive(pid):
-        return "absent"
-    print(f"{label} сервер уже запускается; жду готовность до {timeout // 60} минут…", flush=True)
-    return "ready" if _wait_http(port, timeout) else "stuck"
-
-
-def _restore_primary_gpu_after_reviewer_failure(model: Path, context: int,
-                                                old_layers: int | None,
-                                                needs_ram_restart: bool) -> bool:
-    """Best-effort rollback if the checker cannot start after the primary was moved to CPU."""
-    if not needs_ram_restart:
-        return True
-    restore = old_layers if old_layers not in (None, 0) else plan(model, context)["layers"]
-    if restore <= 0:
-        print("Не могу определить безопасное число GPU-слоёв для возврата основной модели.")
-        return False
-    print(f"Проверяющая не запустилась; возвращаю основную модель к {restore} GPU-слоям.")
-    if not _stop_server(PRIMARY_PORT):
-        print("Не удалось безопасно остановить основную модель для возврата прежнего режима.")
-        return False
-    ok, _ = _start_server(model, context, restore, PRIMARY_PORT, new_console=True)
-    if ok:
-        _save_primary_state(model, context, restore)
-        return True
-    print("Не удалось вернуть прежний запуск основной модели; проверь окно KoboldCpp.")
-    return False
-
-
-def _stop_existing_server(port: int, label: str) -> bool:
-    state = _existing_server_state(port, label)
-    if state == "stuck":
-        print(f"{label} сервер не стал готовым; не останавливаю неизвестный процесс.")
-        return False
-    return state != "ready" or _stop_server(port)
-
-
-def _configure_reviewer(models: list[Path]) -> str:
-    current_cfg = _read_kv(REVIEWER_CONFIG_FILE)
-    currently_enabled = current_cfg.get("enabled", "0") == "1"
-    server_state = _existing_server_state(REVIEWER_PORT, "Проверяющий")
-    if server_state == "stuck":
-        print("Проверяющий сервер не стал готовым. Не останавливаю неизвестный/зависший процесс; повтори настройку после проверки окна KoboldCpp.")
-        return "failed"
-    reviewer_running = server_state == "ready"
-    if not _confirm_yes("\nДобавить/изменить вторую модель-проверяющую? Она проверяет каждый итоговый ответ. (y/N): "):
-        if not currently_enabled and not reviewer_running:
-            print("Проверка второй моделью оставлена выключенной.")
-            return "disabled"
-        agent_stopped = False
-        if _agent_process_present():
-            if not _request_agent_restart():
-                return "failed"
-            agent_stopped = True
-        if reviewer_running and not _stop_server(REVIEWER_PORT):
-            return "restart" if agent_stopped else "failed"
-        _save_reviewer_config(False)
-        print("Проверяющая отключена. Основная модель продолжает работать.")
-        return "restart" if agent_stopped else "disabled"
-
-    last_name = LAST_REVIEWER.read_text(encoding="utf-8", errors="replace").strip() if LAST_REVIEWER.exists() else ""
-    print("\nДоступные модели-проверяющие:")
-    reviewer = _choose_model(models, "Номер проверяющей модели", last_name)
-    if reviewer is None:
-        return "cancel"
-    try:
-        default_context = int(current_cfg.get("context", "4096")) if currently_enabled else 4096
-        default_context = parse_context(str(default_context))
-    except ValueError:
-        default_context = 4096
-    raw_context = input(f"Контекст проверяющей [{default_context}]: ").strip()
-    try:
-        context = parse_context(raw_context) if raw_context else default_context
-    except ValueError as exc:
-        print(f"Ошибка контекста: {exc}")
-        return "cancel"
-
-    primary_model, primary_context, primary_layers = _read_primary_state(models)
-    if primary_model is None or not primary_model.exists():
-        print("Не могу определить файл основной модели; оставляю серверы как есть.")
-        return "failed"
-    try:
-        current_reviewer_context = int(current_cfg.get("context", "0") or 0)
-    except ValueError:
-        current_reviewer_context = 0
-    same_config = (currently_enabled and current_cfg.get("model") == reviewer.name
-                   and current_reviewer_context == context and reviewer_running)
-    if same_config and (primary_layers == 0):
-        print("Эта проверяющая уже запущена на порту 5002; оставляю текущие серверы.")
-        return "live"
-    if vram_free_gb() is None:
-        print("Не могу измерить фактически свободную VRAM через nvidia-smi; не останавливаю текущие модели.")
-        return "failed"
-
-    agent_stopped = False
-    if _agent_process_present():
-        if not _request_agent_restart():
-            return "failed"
-        agent_stopped = True
-
-    # Старую проверяющую выгружаем до расчёта свежей VRAM.
-    if reviewer_running and not _stop_server(REVIEWER_PORT):
-        return "restart" if agent_stopped else "failed"
-
-    needs_ram_restart = primary_layers != 0
-    if needs_ram_restart:
-        if not _restart_primary_in_ram(primary_model, primary_context, primary_layers, agent_stopped):
-            _save_reviewer_config(False)
-            return "restart" if agent_stopped else "failed"
-
-    try:
-        layers, memory_plan = _reviewer_startup_plan(reviewer, context)
-    except (EOFError, KeyboardInterrupt):
-        print("Выбор GPU-слоёв проверяющей отменён; сохраняю рабочий режим основной модели.")
-        layers, memory_plan = None, {}
-    if layers is None:
-        _restore_primary_gpu_after_reviewer_failure(
-            primary_model, primary_context, primary_layers, needs_ram_restart)
-        _save_reviewer_config(False)
-        return "restart" if agent_stopped else "failed"
-
-    ok, _ = _start_server(reviewer, context, layers, REVIEWER_PORT, new_console=True)
-    if not ok:
-        _restore_primary_gpu_after_reviewer_failure(
-            primary_model, primary_context, primary_layers, needs_ram_restart)
-        _save_reviewer_config(False)
-        print("Проверяющая не стартовала; агент продолжит работу без двойной проверки.")
-        return "restart" if agent_stopped else "failed"
-    _save_reviewer_config(True, reviewer.name, context, layers)
-    LAST_REVIEWER.write_text(reviewer.name, encoding="utf-8")
-    print(f"Проверяющая модель готова: {reviewer.name} · порт 5002 · GPU-слоёв: {layers}.")
-    if agent_stopped:
-        print("Чат сохранён, старый агент остановлен. 3_ONE_CLICK_ALL.bat запустит его заново; при прямом запуске открой 2_START_AGENT.bat.")
-        return "restart"
-    return "live"
-
-
 def main():
     models = list_models()
     empty_models = invalid_gguf_models()
@@ -1657,18 +1468,9 @@ def main():
                 print("Основная модель не ответила; сервер не трогаю.")
                 return 1
         token = _setup_token()
-        if token:
-            _setup_status(token, "started", state="started")
-        print("\nОбнаружена работающая основная модель на порту 5001.")
-        action = "failed"
-        try:
-            action = _configure_reviewer(models)
-        except (ValueError, EOFError, KeyboardInterrupt) as exc:
-            print(f"Настройка проверяющей отменена: {exc}")
-            action = "cancel"
-        finally:
-            _setup_status(token, action)
-        return 0 if action not in {"failed"} else 1
+        _setup_status(token, "disabled")
+        print("Основная модель уже работает; дополнительная модель не запускается и не останавливается.")
+        return 0
 
     last = LAST.read_text(encoding="utf-8").strip() if LAST.exists() else ""
     print("\nДоступные модели:")
@@ -1725,39 +1527,6 @@ def main():
             raise ValueError(f"основной модели с контекстом нужно около {primary_ram_need:.1f} ГБ RAM с резервом, "
                              f"фактически доступно {p['ram']:.1f} ГБ")
         work_mode = choose_work_mode()
-        saved_reviewer_cfg = _read_kv(REVIEWER_CONFIG_FILE)
-        saved_reviewer_enabled = saved_reviewer_cfg.get("enabled", "0") == "1"
-        saved_reviewer = next((m for m in models if m.name == saved_reviewer_cfg.get("model", "")), None)
-        use_saved_reviewer = False
-        selected_primary_layers = layers
-        if saved_reviewer_enabled and saved_reviewer is not None:
-            if _confirm_default_yes(f"\nРанее выбрана проверяющая «{saved_reviewer.name}». Запустить её и сейчас? (Y/n): "):
-                cpu_placement = memory_placement(model, context, 0)
-                primary_ram_need = (cpu_placement["cpu_model_part"]
-                                    + cpu_placement["mmproj_size"]
-                                    + cpu_placement["kv_ram"] + RAM_RESERVE_GB)
-                available_ram = ram_available_gb()
-                if available_ram is not None and primary_ram_need <= available_ram:
-                    use_saved_reviewer = True
-                    layers = 0
-                    print(f"Две модели включены: основная будет в RAM/CPU; доступно RAM {available_ram:.1f} ГБ, "
-                          f"для основной нужно ≈{primary_ram_need:.1f} ГБ.")
-                else:
-                    available_text = f"{available_ram:.1f} ГБ" if available_ram is not None else "не удалось измерить"
-                    print(f"Не включаю проверяющую: основной модели на CPU нужно ≈{primary_ram_need:.1f} ГБ, "
-                          f"а доступную RAM {available_text}. Оставляю обычный запуск основной.")
-                    if not _stop_existing_server(REVIEWER_PORT, "Прежний проверяющий"):
-                        raise ValueError("не удалось безопасно остановить прежнюю проверяющую")
-                    _save_reviewer_config(False)
-            else:
-                if not _stop_existing_server(REVIEWER_PORT, "Прежний проверяющий"):
-                    raise ValueError("не удалось безопасно остановить прежнюю проверяющую")
-                _save_reviewer_config(False)
-        elif saved_reviewer_enabled:
-            print("Сохранённая проверяющая модель не найдена в папке models; отключаю её.")
-            if not _stop_existing_server(REVIEWER_PORT, "Прежний проверяющий"):
-                raise ValueError("не удалось безопасно остановить прежнюю проверяющую")
-            _save_reviewer_config(False)
     except (ValueError, EOFError, KeyboardInterrupt) as exc:
         print(f"Отмена: неверный ввод ({exc}).")
         return 1
@@ -1784,45 +1553,6 @@ def main():
     ok, proc = _start_server(model, context, layers, PRIMARY_PORT, new_console=False)
     if not ok or proc is None:
         return 1
-    if use_saved_reviewer:
-        saved_reviewer_context = saved_reviewer_cfg.get("context", "4096")
-        try:
-            reviewer_context = parse_context(saved_reviewer_context)
-        except ValueError:
-            reviewer_context = 4096
-        reviewer_server_state = _existing_server_state(REVIEWER_PORT, "Сохранённый проверяющий")
-        if reviewer_server_state == "stuck":
-            print("Сохранённый проверяющий не стал готовым; не запускаю второй экземпляр поверх него.")
-            reviewer_layers = None
-        elif reviewer_server_state == "ready" and not _stop_server(REVIEWER_PORT):
-            reviewer_layers = None
-        else:
-            reviewer_layers, _ = _reviewer_startup_plan(saved_reviewer, reviewer_context)
-        if reviewer_layers is not None:
-            reviewer_ok, _ = _start_server(saved_reviewer, reviewer_context, reviewer_layers,
-                                           REVIEWER_PORT, new_console=True)
-            if reviewer_ok:
-                _save_reviewer_config(True, saved_reviewer.name, reviewer_context, reviewer_layers)
-                LAST_REVIEWER.write_text(saved_reviewer.name, encoding="utf-8")
-                print(f"Сохранённая проверяющая готова на порту 5002: {saved_reviewer.name}.")
-            else:
-                reviewer_layers = None
-        if reviewer_layers is None:
-            print("Проверяющую запустить не удалось; отключаю её для этого запуска.")
-            _save_reviewer_config(False)
-            if selected_primary_layers > 0:
-                print("Возвращаю основную модель к выбранному числу GPU-слоёв.")
-                if _stop_server(PRIMARY_PORT):
-                    restored, replacement = _start_server(model, context, selected_primary_layers,
-                                                          PRIMARY_PORT, new_console=True)
-                    if restored and replacement is not None:
-                        proc = replacement
-                        layers = selected_primary_layers
-                        _save_primary_state(model, context, layers)
-                    else:
-                        return 1
-                else:
-                    return 1
     try:
         rc = proc.wait()
         PRIMARY_PID_FILE.unlink(missing_ok=True)

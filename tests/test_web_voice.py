@@ -394,14 +394,13 @@ class VoiceModelArgumentTests(unittest.TestCase):
                   patch.object(pick_model, "VOICE_MODEL_CONFIG_FILE", root / "voice_models.conf"),
                   patch.object(pick_model, "_KOBOLD_HELP_TEXT", "--transcribemodel --ttsmodel --ttswavtokenizer")):
                 args, notes = pick_model.voice_model_args(port=pick_model.PRIMARY_PORT)
-                reviewer_args, reviewer_notes = pick_model.voice_model_args(port=pick_model.REVIEWER_PORT)
+                with self.assertRaises(ValueError):
+                    pick_model.voice_model_args(port=5002)
 
         self.assertEqual(args[args.index("--transcribemodel") + 1], str(whisper))
         self.assertEqual(args[args.index("--ttsmodel") + 1], str(tts))
         self.assertEqual(args[args.index("--ttswavtokenizer") + 1], str(tokenizer))
         self.assertTrue(any("без --ttsgpu" in note for note in notes))
-        self.assertEqual(reviewer_args, [])
-        self.assertEqual(reviewer_notes, [])
 
 
 if __name__ == "__main__":

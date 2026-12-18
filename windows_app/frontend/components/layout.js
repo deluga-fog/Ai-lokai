@@ -8,7 +8,6 @@ const items = [
   ["memory", "history", "Память и контекст"],
   ["projects", "folder", "Проекты"],
   ["local", "chip", "Локальные модели"],
-  ["translator", "chat", "Переводчик"],
   ["voice", "activity", "Голос"],
   ["cloud", "cloud", "Облачные модели"],
   ["blender", "cube", "Blender"],
@@ -49,7 +48,7 @@ export function shell() {
     </aside>
     <div class="resize-handle left-resize" role="separator" aria-label="Изменить ширину левой панели" tabindex="0"></div>
     <section class="desktop-main">
-      <header class="topbar"><div class="top-left"><button class="icon-button" data-action="toggle-left" title="Свернуть или открыть меню" aria-label="Переключить левую панель">${icon("menu")}</button><span class="breadcrumb">Рабочее пространство</span><span class="crumb-sep">/</span><strong id="page-title">Чат</strong></div><div class="top-right"><span class="preview-badge"><span></span> ДЕМО · ЭТАП A</span><button class="help-button" data-action="wizard">Первый запуск ${icon("arrow")}</button><button class="icon-button" data-action="fullscreen" title="Полный экран" aria-label="Полный экран">${icon("cube")}</button><button class="icon-button" data-action="toggle-right" title="Рабочая панель" aria-label="Переключить правую панель">${icon("folder")}</button></div></header>
+      <header class="topbar"><div class="top-left"><button class="icon-button" data-action="toggle-left" title="Свернуть или открыть меню" aria-label="Переключить левую панель">${icon("menu")}</button><span class="breadcrumb">Рабочее пространство</span><span class="crumb-sep">/</span><strong id="page-title">Чат</strong></div><div class="top-right"><span class="preview-badge"><span></span> ДЕМО · ЭТАП A</span><button class="help-button" data-action="wizard">Первый запуск ${icon("arrow")}</button><button class="icon-button" data-action="fullscreen" title="Полный экран" aria-label="Полный экран">${icon("cube")}</button><button class="icon-button" data-action="toggle-right" title="Данные чата" aria-label="Открыть данные чата" aria-expanded="false" aria-controls="work-panel">${icon("info")}</button></div></header>
       <main id="content" tabindex="-1"></main>
       <footer class="footer"><span><span class="status-dot"></span> Модель не подключена</span><span>CPU — &nbsp; RAM — &nbsp; GPU — &nbsp; VRAM —</span><span class="footer-right">Демо · данные модели и файлов не используются</span></footer>
     </section>

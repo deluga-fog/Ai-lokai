@@ -1,4 +1,4 @@
-import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, translateLive, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveLocalModels, planLiveLocalModel, setLiveModelDirectory, getLiveModelServerStatus, startLiveLocalModel, stopLiveLocalModel, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, listLiveWorkspaceFiles, readLiveWorkspaceFile, stopLiveTurn, getLiveVoiceStatus, transcribeLiveVoice, synthesizeLiveSpeech, getLiveContext, compactLiveContext, getLiveSearchDiagnostics, getLiveBlenderStatus, setLiveBlenderExecutable, startLiveBlenderAction, stopLiveBlenderAction } from "./services/desktop-live.js";
+import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, translateLive, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, setDefaultLiveInteractionMode, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveLocalModels, planLiveLocalModel, setLiveModelDirectory, getLiveModelServerStatus, startLiveLocalModel, stopLiveLocalModel, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, listLiveWorkspaceFiles, readLiveWorkspaceFile, stopLiveTurn, getLiveVoiceStatus, transcribeLiveVoice, synthesizeLiveSpeech, getLiveContext, compactLiveContext, getLiveSearchDiagnostics, getLiveBlenderStatus, setLiveBlenderExecutable, startLiveBlenderAction, stopLiveBlenderAction, getLiveDictionaryStatus, installLiveDictionary, setLiveDictionaryEnabled, uninstallLiveDictionary, lookupLiveDictionary } from "./services/desktop-live.js";
 import {
   state,
   defaults,
@@ -43,9 +43,15 @@ let translatorDraftText = '', translatorDraftContext = '', translatorResult = ''
 let liveVoiceCapabilities = null, liveVoiceRecorder = null, liveVoiceStream = null, liveVoiceChunks = [];
 let liveVoiceRecording = false, liveVoiceStopping = false, liveVoiceBusy = false, liveVoiceMaxTimer = null;
 let liveVoiceObjectUrl = '', liveVoiceTranscript = '';
+let liveDictionaryStatus = null, dictionaryMountRequest = 0, dictionaryConsent = false;
+let dictionaryActionBusy = false, dictionaryUiMessage = '', dictionarySelection = '';
+let dictionaryMenu = null, dictionaryDialog = null, dictionaryReturnFocus = null;
 
 function renderShell() {
   app.innerHTML = shell();
+  const panelToggle = app.querySelector('.topbar [data-action="toggle-right"]');
+  panelToggle?.setAttribute('aria-label', state.settings.rightOpen ? 'Закрыть данные чата' : 'Открыть данные чата');
+  panelToggle?.setAttribute('aria-expanded', String(state.settings.rightOpen));
   if (desktopLive) {
     app.querySelector('.desktop-shell').classList.add('is-live');
     const version = document.querySelector('meta[name="app-version"]')?.content || 'Desktop';
@@ -70,9 +76,9 @@ function liveSettings() {
   const tabs = [['interface','Интерфейс'],['connection','Подключение'],['generation','Генерация'],['telemetry','Телеметрия'],['workspace','Папки и права']];
   const models = [...new Set([c.model, ...(provider?.models || [])].filter(Boolean))];
   return `<section class="section-screen live-settings"><h1>Настройки</h1><div class="settings-tabs" role="tablist" aria-label="Разделы настроек">${tabs.map(([id,label]) => `<button type="button" role="tab" data-settings-tab="${id}" aria-selected="${tab === id}">${label}</button>`).join('')}</div><div class="settings-grid">
-  <section class="settings-card" ${pane("interface")}><h2>Интерфейс</h2><p>Язык: русский. Другие языки и темы — в разработке.</p><label>Масштаб <output id="scale-value">${state.settings.scale}%</output><input type="range" data-setting="scale" min="80" max="150" step="5" value="${state.settings.scale}"></label><label>Размер текста <output id="textSize-value">${state.settings.textSize} px</output><input type="range" data-setting="textSize" min="11" max="24" value="${state.settings.textSize}"></label><label><input type="checkbox" data-setting="enterSends" ${state.settings.enterSends ? 'checked' : ''}> Enter отправляет, Shift+Enter — новая строка</label><p>Если выключено: Ctrl+Enter отправляет.</p></section>
+  <section class="settings-card" ${pane("interface")}><h2>Интерфейс</h2><p>Язык: русский. Другие языки и темы — в разработке.</p><form id="live-default-chat-mode"><label>Режим по умолчанию для новых чатов <select name="mode"><option value="Chat" ${(snapshot?.state?.default_interaction_mode || 'Chat') === 'Chat' ? 'selected' : ''}>Chat</option><option value="Agent" ${(snapshot?.state?.default_interaction_mode || 'Chat') === 'Agent' ? 'selected' : ''}>Agent</option></select></label><button type="submit">Сохранить режим по умолчанию</button><small>Существующие чаты не меняются.</small></form><label>Масштаб <output id="scale-value">${state.settings.scale}%</output><input type="range" data-setting="scale" min="80" max="150" step="5" value="${state.settings.scale}"></label><label>Размер текста <output id="textSize-value">${state.settings.textSize} px</output><input type="range" data-setting="textSize" min="14" max="24" value="${state.settings.textSize}"></label><label><input type="checkbox" data-setting="enterSends" ${state.settings.enterSends ? 'checked' : ''}> Enter отправляет, Shift+Enter — новая строка</label><p>Если выключено: Ctrl+Enter отправляет.</p></section>
   <section class="settings-card" ${pane("connection")}><h2>Подключение</h2><p>Провайдер: локальный KoboldCpp. Проверяется сохранённый адрес.</p><form id="live-connection"><label>Адрес API <input name="base_url" required value="${escapeHtml(c.base_url || '')}"></label><label>Идентификатор модели для запроса <select name="model" required>${models.map(x=>`<option value="${escapeHtml(x)}" ${x === c.model ? 'selected' : ''}>${escapeHtml(x)}</option>`).join('')}</select></label><button type="submit">Сохранить</button> <button type="button" id="live-refresh">Проверить и обновить модели</button></form><p id="live-provider-status">${provider?.ready ? `Сервер отвечает. Первое сообщённое имя: ${escapeHtml(provider.model_id || 'не сообщено')}. KoboldCpp использует загруженную на сервере модель.` : 'Сервер недоступен или проверяется'}</p></section>
-  <section class="settings-card" ${pane("generation")}><h2>Генерация</h2><p>Пустое поле — параметр сервера. Поддержка значений зависит от KoboldCpp.</p><form id="live-generation">${number('max_tokens','Максимум токенов',1,131072,1,1024,'Верхний предел токенов ответа; пустое поле оставляет решение серверу.')} ${number('temperature','Temperature',0,2,0.01,0.3,'Регулирует случайность выбора токенов.')} ${number('top_p','Top-p',0.001,1,0.001,0.9,'Ограничивает выбор по суммарной вероятности.')} ${number('top_k','Top-k',0,1000,1,40,'Ограничивает число кандидатов; ноль зависит от сервера.')} ${number('repetition_penalty','Repeat penalty',0.5,2,0.01,1.1,'Меняет штраф за повторение токенов; поддержка зависит от сервера.')}<label><input name="stream" type="checkbox" ${g.stream !== false ? 'checked' : ''}> Потоковая генерация</label><button type="submit">Сохранить</button></form></section>
+  <section class="settings-card" ${pane("generation")}><h2>Генерация</h2><p>Пустое поле — параметр сервера. Поддержка значений зависит от KoboldCpp.</p><form id="live-generation">${number('max_tokens','Максимум токенов',1,131072,1,1024,'Верхний предел токенов ответа; пустое поле оставляет решение серверу.')} ${number('temperature','Temperature',0,2,0.01,0.3,'Регулирует случайность выбора токенов.')} ${number('top_p','Top-p',0.001,1,0.001,0.9,'Ограничивает выбор по суммарной вероятности.')} ${number('top_k','Top-k',0,1000,1,40,'Ограничивает число кандидатов; ноль зависит от сервера.')} ${number('repetition_penalty','Repeat penalty',0.5,2,0.01,1.1,'Меняет штраф за повторение токенов; поддержка зависит от сервера.')}<label><input name="stream" type="checkbox" ${g.stream !== false ? 'checked' : ''}> Потоковая генерация</label><button type="submit">Сохранить</button></form><form id="b2-limit"><label for="b2-limit-value">Жёсткий лимит ответа ядра (токены)</label><input id="b2-limit-value" type="number" min="1" max="131072" placeholder="Не задано" value="${snapshot?.state?.generation_limit ?? ''}"><button type="submit">Сохранить лимит ответа</button><p class="muted">Пустое поле снимает лимит ядра; серверный предел остаётся неизвестным. Это ограничение не меняет контекст KoboldCpp.</p></form></section>
   <section class="settings-card" ${pane("telemetry")}><h2>Телеметрия</h2><label><input type="checkbox" data-setting="footerVisible" ${state.settings.footerVisible ? 'checked' : ''}> Показывать нижнюю строку</label><label>Обновление экрана <select data-setting="resourceInterval">${[1,2,5,10].map(v=>`<option value="${v}" ${Number(state.settings.resourceInterval) === v ? 'selected' : ''}>${v} с</option>`).join('')}</select></label><p>Сбор выполняется раз в секунду, настройка меняет частоту отображения.</p>${Object.entries({cpu:'CPU',ram:'RAM',gpu:'GPU',vram:'VRAM',shared:'Shared GPU',temp:'Температура',compute:'Compute',power:'Мощность GPU',app:'Процесс Ai-lokai',speed:'Скорость генерации'}).map(([k,label])=>`<label><input type="checkbox" data-metric="${k}" ${state.settings.resourceMetrics[k] ? 'checked' : ''}> ${label}</label>`).join('')}</section>
   <section class="settings-card" ${pane("workspace")}><h2>Рабочая папка и инструменты</h2><p>Текущая папка: ${escapeHtml(snapshot?.state?.workspace_dir || 'неизвестна')}</p><p>Для новых чатов создаётся отдельная подпапка с ID. Существующие чаты и файлы не перемещаются. В указанной папке агент может автоматически выполнять некоторые операции; это не песочница ОС.</p><form id="live-workspace"><label>Корень рабочих папок для новых чатов <input name="root" value="${escapeHtml(snapshot?.state?.default_workspace_root || '')}" placeholder="Абсолютный путь к существующей папке"></label><button type="submit">Сохранить папку</button><button type="button" id="live-workspace-default">Использовать папку данных</button></form><p>Для текущего чата можно ограничить компоненты; включение не отменяет общих правил и подтверждений.</p><form id="live-components">${Object.entries({coding:'Код и файловые инструменты',web:'Интернет',vision:'Изображения',blender:'Blender'}).map(([key,label])=>`<label><input name="${key}" type="checkbox" ${!(snapshot?.state?.disabled_components || []).includes(key) ? 'checked' : ''}> ${label}</label>`).join('')}<button type="submit">Сохранить для чата</button></form><p>Дополнительно отключено политикой: ${escapeHtml((snapshot?.state?.effective_disabled_components || []).join(', ') || 'нет')}</p><pre>${escapeHtml(snapshot?.state?.permission_summary || '')}</pre><h3>Постоянные правила ядра · установка</h3><p>Сохраняются глобально для приложения. Проверка ядра: deny → ask → allow; системные запреты и разовые подтверждения имеют приоритет. Здесь можно только добавлять ограничения ask/deny и отзывать allow; удалять deny/ask или добавлять новые разрешения Desktop не позволяет.</p><form id="live-permission-restrict"><label>Действие <select name="effect"><option value="ask">Спрашивать каждый раз</option><option value="deny">Запретить</option></select></label><label>Класс команды <select name="rule">${[['read','Чтение'],['check','Проверка'],['write','Запись'],['net','Сеть'],['exec','Выполнение кода'],['delete','Удаление'],['danger','Опасные команды']].map(([id,label])=>`<option value="class:${id}">${label}</option>`).join('')}</select></label><button type="submit">Добавить ограничение</button></form><p id="live-permission-status" role="status"></p>${['deny','ask','allow'].map(k=>`<p><strong>${k === 'deny' ? 'Запреты' : k === 'ask' ? 'Всегда спрашивать' : 'Постоянно разрешено'}:</strong></p><ul class="live-policy-list">${(snapshot?.state?.permission_policy?.[k] || []).map(rule=>`<li><code>${escapeHtml(rule)}</code>${k === 'allow' ? ` <button type="button" data-permission-revoke="${escapeHtml(rule)}">Отозвать разрешение</button>` : ''}</li>`).join('') || '<li>нет</li>'}</ul>`).join('')}<p>Постоянные запреты, заданные защитой ядра, нельзя переопределить или удалить отсюда. Редактирование разрешённых Bash-шаблонов выполняется только отзывом точного сохранённого правила.</p></section></div></section>`;
 }
@@ -397,11 +403,11 @@ function liveLocalModelsPage() {
       <button type="button" id="live-local-refresh">Проверить подключение</button> <button type="button" data-page="settings">Настроить адрес</button>
     </section>
     <section class="settings-card" id="live-local-catalog"><h2>Каталог GGUF и запуск модели</h2>
-      <p>Каталог читает верхний уровень выбранной папки без копирования файлов. Вы можете выбрать существующую, например <code>D:\AI\models</code>. Ни Blender, ни KoboldCpp, ни модели не скачиваются или не устанавливаются приложением.</p>
+      <p>Каталог читает верхний уровень выбранной папки без копирования файлов. Выберите существующую папку через Проводник или введите её абсолютный путь. Ни Blender, ни KoboldCpp, ни модели не скачиваются или не устанавливаются приложением.</p>
       <form id="live-local-directory-form">
         <label for="live-local-model-directory">Папка с GGUF</label>
-        <input id="live-local-model-directory" name="path" type="text" maxlength="2048" autocomplete="off" placeholder="D:\AI\models" required>
-        <div class="live-local-directory-actions"><button type="button" id="live-local-directory-browse">Выбрать папку…</button><button type="button" id="live-local-legacy-directory">Использовать D:\AI\models</button><button type="submit" id="live-local-directory-save">Использовать эту папку</button></div>
+        <input id="live-local-model-directory" name="path" type="text" maxlength="2048" autocomplete="off" placeholder="Абсолютный путь к существующей папке" required>
+        <div class="live-local-directory-actions"><button type="button" id="live-local-directory-browse">Выбрать папку…</button><button type="submit" id="live-local-directory-save">Сохранить и просканировать</button></div>
       </form>
       <p id="live-local-directory-note" role="status">Папка доступна только для чтения; выбор не перемещает и не меняет файлы.</p>
       <p id="live-local-catalog-status" role="status" aria-live="polite">Сканирование каталога…</p>
@@ -425,7 +431,7 @@ function liveLocalModelsPage() {
           <label class="local-model-check"><input id="live-local-flash" name="flash_attention" type="checkbox" checked> Flash Attention</label>
           <label class="local-model-check"><input id="live-local-mmproj" name="mmproj_enabled" type="checkbox" checked> Подключить найденный парный mmproj, если он есть</label>
           <label for="live-local-jinja">Jinja template</label><select id="live-local-jinja" name="jinja_mode"><option value="auto">Авто по имени модели</option><option value="on">Включить</option><option value="off">Выключить</option></select>
-          <label for="live-local-executable">Путь к уже установленному KoboldCpp.exe (необязательно)</label><input id="live-local-executable" name="executable_path" type="text" maxlength="2048" autocomplete="off" placeholder="D:\AI\koboldcpp.exe">
+          <label for="live-local-executable">Путь к уже установленному KoboldCpp.exe (необязательно)</label><input id="live-local-executable" name="executable_path" type="text" maxlength="2048" autocomplete="off" placeholder="Абсолютный путь к установленному файлу">
         </details>
         <button type="submit" id="live-local-start-submit" disabled>Явно запустить выбранную модель</button>
       </form>
@@ -447,7 +453,7 @@ function liveBlenderPage() {
       <p>Путь хранится в настройках Desktop, а не в проекте. Проверяется обычный файл с именем <code>blender.exe</code>; версия и совместимость не проверяются до запуска.</p>
       <form id="live-blender-executable-form">
         <label for="live-blender-executable">Абсолютный путь</label>
-        <input id="live-blender-executable" name="path" type="text" maxlength="4000" autocomplete="off" placeholder="C:\\Program Files\\Blender Foundation\\Blender 4.5\\blender.exe">
+        <input id="live-blender-executable" name="path" type="text" maxlength="4000" autocomplete="off" placeholder="Абсолютный путь к уже установленному blender.exe">
         <div class="live-blender-actions"><button type="button" id="live-blender-executable-browse">Выбрать файл…</button><button type="submit" id="live-blender-executable-save">Сохранить путь</button><button type="button" id="live-blender-executable-clear">Сбросить путь</button></div>
       </form>
       <p id="live-blender-status" role="status" aria-live="polite">Чтение состояния…</p>
@@ -539,6 +545,9 @@ async function mountLiveLocalModels() {
   const details = document.getElementById('live-local-model-details');
   const result = document.getElementById('live-local-plan-result');
   const directoryInput = document.getElementById('live-local-model-directory');
+  const contentScroller = document.getElementById('content');
+  const scrollTop = contentScroller?.scrollTop || 0;
+  const selectedBeforeRefresh = select?.value || '';
   if (!root || !status || !select || !context || !planButton || !details || !result) return;
   try {
     const catalog = await listLiveLocalModels();
@@ -552,7 +561,8 @@ async function mountLiveLocalModels() {
     context.disabled = !models.length;
     planButton.disabled = !models.length;
     if (models.length) {
-      const preferred = models.find(item => item.name === catalog.last_selected_name) || models[0];
+      const preferred = models.find(item => item.name === selectedBeforeRefresh)
+        || models.find(item => item.name === catalog.last_selected_name) || models[0];
       select.value = preferred.name;
       context.value = String(preferred.default_context_tokens || 8192);
     }
@@ -624,6 +634,7 @@ async function mountLiveLocalModels() {
   } catch (_) {
     if (root.isConnected) status.textContent = 'Не удалось безопасно просканировать выбранную папку моделей.';
   }
+  if (contentScroller) contentScroller.scrollTop = scrollTop;
   await refreshLocalModelServerStatus();
 }
 let liveBlenderPollTimer = null;
@@ -898,8 +909,7 @@ async function mountLiveSearchDiagnostics() {
 }
 function liveDiagnosticsPage() {
   const {provider, snapshot} = liveTelemetry();
-  const reviewerEnabled = snapshot?.state?.reviewer_enabled === true;
-  return `<section class="section-screen live-diagnostics"><h1>Диагностика</h1><section class="settings-card"><h2>Локальное подключение</h2><p>Сервер: ${provider?.ready ? 'отвечает' : 'не готов или недоступен'}</p><p>Модель сервера: ${escapeHtml(provider?.model_id || 'не сообщена')}</p><p>Рабочая папка текущего чата: ${escapeHtml(snapshot?.state?.workspace_dir || 'неизвестна')}</p><button type="button" id="live-diagnostics-refresh">Проверить подключение</button></section><section class="settings-card" id="live-search-diagnostics"><h2>Интернет-поиск</h2><p>Показывается последний агрегированный статус существующего web_search; обновление панели не проверяет интернет и не отправляет запрос. Запросы, URL, фрагменты страниц и подробности ошибок не раскрываются.</p><button type="button" id="live-search-diagnostics-refresh">Обновить снимок</button><p id="live-search-diagnostics-status" role="status">Снимок не загружен.</p><div id="live-search-diagnostics-data" aria-live="polite">Загрузка…</div></section><section class="settings-card" id="live-reviewer-status"><h2>Reviewer</h2><p>${reviewerEnabled ? 'Включён в конфигурации; доступность сервера отдельно не проверялась.' : 'Отключён в конфигурации.'}</p><p>Идентификатор модели: ${escapeHtml(snapshot?.state?.reviewer_model || 'не задан')}</p><p>Локальный порт: ${escapeHtml(snapshot?.state?.reviewer_port ?? 'не задан')}</p><p>Desktop не запускает и не останавливает Reviewer. Если он включён, ядро может проверять завершённые ответы; результат не является гарантией истинности.</p></section><section class="settings-card"><h2>Логи KoboldCpp</h2><p>Логи могут содержать личные данные или секреты. Они считываются только по запросу и никуда не отправляются. Внешние процессы приложением не запускаются и не останавливаются.</p><label>Порт <select id="live-log-port"><option value="5001">5001 · основная модель</option><option value="5002">5002 · reviewer</option></select></label> <button type="button" id="live-log-load">Показать хвост лога</button><p id="live-log-status" role="status">Лог не запрошен.</p><pre id="live-log-text" tabindex="0"></pre></section></section>`;
+  return `<section class="section-screen live-diagnostics"><h1>Диагностика</h1><section class="settings-card"><h2>Локальное подключение</h2><p>Сервер: ${provider?.ready ? 'отвечает' : 'не готов или недоступен'}</p><p>Модель сервера: ${escapeHtml(provider?.model_id || 'не сообщена')}</p><p>Рабочая папка текущего чата: ${escapeHtml(snapshot?.state?.workspace_dir || 'неизвестна')}</p><button type="button" id="live-diagnostics-refresh">Проверить подключение</button></section><section class="settings-card" id="live-search-diagnostics"><h2>Интернет-поиск</h2><p>Показывается последний агрегированный статус существующего web_search; обновление панели не проверяет интернет и не отправляет запрос. Запросы, URL, фрагменты страниц и подробности ошибок не раскрываются.</p><button type="button" id="live-search-diagnostics-refresh">Обновить снимок</button><p id="live-search-diagnostics-status" role="status">Снимок не загружен.</p><div id="live-search-diagnostics-data" aria-live="polite">Загрузка…</div></section><section class="settings-card"><h2>Логи KoboldCpp</h2><p>Логи могут содержать личные данные или секреты. Они считываются только по запросу и никуда не отправляются. Внешние процессы приложением не запускаются и не останавливаются.</p><label>Порт <select id="live-log-port"><option value="5001">5001 · основная модель</option></select></label> <button type="button" id="live-log-load">Показать хвост лога</button><p id="live-log-status" role="status">Лог не запрошен.</p><pre id="live-log-text" tabindex="0"></pre></section></section>`;
 }
 function liveProjectsPage() {
   return `<section class="section-screen live-projects"><h1>Политики проектов</h1><p>Политики только ограничивают возможности текущих чатов и не отменяют разрешения. Это не песочница ОС. Здесь нет группировки файлов или управления папками.</p><div id="live-projects-list" role="status">Загрузка…</div></section>`;
@@ -1029,6 +1039,74 @@ async function mountLiveSkills() {
     target.innerHTML = skills.map(skill => `<section class="settings-card skill-card" data-skill-card="${escapeHtml(skill.id)}"><h2>${escapeHtml(skill.id)}</h2><p>Файл: ${skill.available ? 'найден' : 'не найден'} · MY_NOTES.md: ${skill.notes_available ? 'есть; не читается интерфейсом' : 'нет'}</p><p>Инструменты: ${skill.tools.map(tool => `${escapeHtml(tool.id)} — ${tool.available ? 'доступен' : escapeHtml(reasons[tool.unavailable_reason] || tool.unavailable_reason || 'недоступен')}`).join(' · ')}</p><button type="button" data-skill-document="${escapeHtml(skill.id)}" ${skill.available ? '' : 'disabled'}>Показать SKILL.md</button><pre class="skill-document" hidden></pre></section>`).join('') || '<p>В Python-реестре нет связанных навыков.</p>';
   } catch (_) { if (target?.isConnected) target.textContent = 'Не удалось получить список навыков ядра.'; }
 }
+function liveDictionaryCard() {
+  const module = liveDictionaryStatus;
+  const snapshotReady = Boolean(liveTelemetry().snapshot?.state);
+  const installed = module?.installed === true;
+  const enabled = installed && module?.enabled === true;
+  const reasonText = {
+    not_installed:'Не установлен; ничего не загружается автоматически.',
+    ok:enabled ? 'Установлен и включён.' : 'Установлен, но выключен.',
+    unsafe_path:'Каталог модуля небезопасен или является ссылкой; запись и удаление заблокированы.',
+    invalid_files:'Состав данных повреждён или изменён; восстановление будет проверено перед заменой.',
+    invalid_manifest:'Манифест или контрольная сумма не прошли проверку.',
+    invalid_dictionary:'Формат словаря не прошёл проверку.',
+  };
+  const source = escapeHtml(module?.source_url || 'https://github.com/vzakaznikov/english-russian-dictionary-for-programmers');
+  const count = Number.isSafeInteger(module?.entry_count) ? module.entry_count : null;
+  let controls = '<p role="status">Проверяем локальный статус модуля…</p>';
+  if (module) {
+    if (installed) {
+      controls = `<p class="dictionary-state" role="status">${escapeHtml(reasonText[module.reason] || (enabled ? 'Установлен и включён.' : 'Установлен, но выключен.'))}${count === null ? '' : ` Записей: ${count}.`}</p>
+      <label class="check-row"><input type="checkbox" data-dictionary-enabled ${enabled ? 'checked' : ''} ${dictionaryActionBusy || !snapshotReady ? 'disabled' : ''}> Включить локальный пункт в контекстном меню</label>
+      <button type="button" class="button-secondary" data-dictionary-action="uninstall" ${dictionaryActionBusy || !snapshotReady ? 'disabled' : ''}>Удалить словарь</button>
+      ${module.reason !== 'ok' ? `<div class="dictionary-consent"><label><input type="checkbox" data-dictionary-consent ${dictionaryConsent ? 'checked' : ''} ${dictionaryActionBusy || !snapshotReady ? 'disabled' : ''}> Подтверждаю восстановление закреплённых файлов словаря. История и файлы чатов не затрагиваются.</label><button type="button" class="button-secondary" data-dictionary-action="restore" ${!dictionaryConsent || dictionaryActionBusy || !snapshotReady ? 'disabled' : ''}>Восстановить словарь</button></div>` : ''}`;
+    } else {
+      const restore = module.reason && module.reason !== 'not_installed';
+      controls = `<p class="dictionary-state" role="status">${escapeHtml(reasonText[module.reason] || (restore ? 'Данные требуют проверки.' : 'Не установлен; ничего не загружается автоматически.'))}</p>
+      ${restore ? `<label class="dictionary-consent"><input type="checkbox" data-dictionary-consent ${dictionaryConsent ? 'checked' : ''} ${dictionaryActionBusy || !snapshotReady ? 'disabled' : ''}> Подтверждаю замену только проверенных файлов словаря; данные чатов и рабочие папки не затрагиваются.</label>
+      <button type="button" class="button-secondary" data-dictionary-action="restore" ${!dictionaryConsent || dictionaryActionBusy || !snapshotReady || module.reason === 'unsafe_path' ? 'disabled' : ''}>Восстановить словарь из закреплённой версии</button>`
+      : `<label class="dictionary-consent"><input type="checkbox" data-dictionary-consent ${dictionaryConsent ? 'checked' : ''} ${dictionaryActionBusy || !snapshotReady ? 'disabled' : ''}> Согласен загрузить около 6 КБ текста и лицензию с GitHub. Сеть используется только для установки; поиск остаётся офлайн.</label>
+      <button type="button" class="button-primary" data-dictionary-action="install" ${!dictionaryConsent || dictionaryActionBusy || !snapshotReady ? 'disabled' : ''}>Установить опциональный словарь</button>`}`;
+    }
+  }
+  return `<section class="settings-card dictionary-card"><div class="dictionary-heading"><div><h2>Англо-русский технический словарь</h2><p>Опциональные текстовые данные. Поиск локальный: без LLM, сетевого запроса и записи в историю чата.</p></div><span class="dictionary-badge">${enabled ? 'ВКЛЮЧЁН' : installed ? 'ВЫКЛЮЧЕН' : 'НЕ УСТАНОВЛЕН'}</span></div>
+  <p>Источник: <a href="${source}" target="_blank" rel="noreferrer">English-Russian Dictionary For Programmers and Software Engineers</a> · ${escapeHtml(module?.attribution || 'vzakaznikov')} · MIT. Закреплённый commit и SHA-256 проверяются до установки; обновлений автоматически нет.</p>
+  <p>Дополнение Ai-lokai содержит только короткие общеупотребительные UI-термины и распространяется по лицензии репозитория MIT. Пакет не является исполняемым кодом, не входит в обязательную установку и хранится отдельно от чатов.</p>
+  ${controls}<p id="dictionary-action-status" role="status">${escapeHtml(dictionaryUiMessage)}</p>
+  <details><summary>Атрибуция, лицензия и приватность</summary><p>Данные upstream и текст MIT License сохраняются рядом с базой. Версия источника: ${escapeHtml(module?.upstream_commit || 'cfc90b26428a735ce616abf189a505cf077e14db')}. Установка обращается только к GitHub после явного согласия. Поиск использует локальный файл установленного модуля; выделенный текст не попадает в чат.</p></details></section>`;
+}
+function liveModulesPage() {
+  return `<section class="section-screen live-modules"><h1>Модули</h1><p>Управление опциональными модулями и данными. Установка не запускается автоматически.</p><div id="live-modules-manager" role="status">Проверяем локальный статус…</div><section class="settings-card"><h2>Компоненты Desktop</h2><p>Инструменты и Skills ядра показывают фактическую доступность отдельно от временного состояния сервера. Сессионные ограничения настраиваются в параметрах чата и повторно проверяются ядром. Этот экран пока управляет только словарным модулем; он не устанавливает сторонний исполняемый код и не меняет историю или файлы пользователя.</p></section></section>`;
+}
+async function mountLiveModules() {
+  const target = document.getElementById('live-modules-manager');
+  if (!target) return;
+  const request = ++dictionaryMountRequest;
+  try {
+    const status = await getLiveDictionaryStatus();
+    if (request !== dictionaryMountRequest || !target.isConnected) return;
+    liveDictionaryStatus = status;
+    target.removeAttribute('role');
+    target.innerHTML = liveDictionaryCard();
+  } catch (_) {
+    if (request === dictionaryMountRequest && target.isConnected)
+      target.textContent = 'Не удалось проверить локальное состояние модуля. Ничего не устанавливалось.';
+  }
+}
+async function refreshDictionaryStatus() {
+  const request = ++dictionaryMountRequest;
+  try {
+    const status = await getLiveDictionaryStatus();
+    if (request !== dictionaryMountRequest) return null;
+    liveDictionaryStatus = status;
+    if (document.getElementById('live-modules-manager')) {
+      const target = document.getElementById('live-modules-manager');
+      target.removeAttribute('role'); target.innerHTML = liveDictionaryCard();
+    }
+    return status;
+  } catch (_) { return null; }
+}
 function liveToolsPage() {
   return `<section class="section-screen live-tools"><h1>Инструменты</h1><p>Фактический реестр Python для текущего чата. Доступность не отменяет разрешений и подтверждений; запуск выполняется только через ядро.</p><div id="live-tools-list" role="status">Загрузка реестра…</div></section>`;
 }
@@ -1042,13 +1120,14 @@ async function mountLiveTools() {
   } catch (_) { if (target?.isConnected) target.textContent = 'Не удалось получить реестр. Проверьте подключение к ядру и откройте раздел снова.'; }
 }
 function renderContent() {
+  if (desktopLive && state.page === "translator") state.page = "modules";
   document.getElementById("page-title").textContent = titleFor(state.page);
   document.getElementById("content").innerHTML =
     state.page === "chat" ? (desktopLive ? liveChatPage() : chatPage()) :
       state.page === "translator" ? (desktopLive ? liveTranslatorPage() : sectionPage("translator")) :
       state.page === "voice" ? (desktopLive ? liveVoicePage() : sectionPage("voice")) :
       state.page === "agents" ? (desktopLive ? liveSubagentsPage() : sectionPage("agents")) :
-      (desktopLive ? (state.page === "settings" ? liveSettings() : state.page === "tools" ? liveToolsPage() : state.page === "skills" ? liveSkillsPage() : state.page === "tasks" ? liveTasksPage() : state.page === "history" ? liveHistoryPage() : state.page === "projects" ? liveProjectsPage() : state.page === "diagnostics" ? liveDiagnosticsPage() : state.page === "memory" ? liveMemoryPage() : state.page === "local" ? liveLocalModelsPage() : state.page === "blender" ? liveBlenderPage() : state.page === "cost" ? liveCostPage() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
+      (desktopLive ? (state.page === "settings" ? liveSettings() : state.page === "tools" ? liveToolsPage() : state.page === "skills" ? liveSkillsPage() : state.page === "tasks" ? liveTasksPage() : state.page === "history" ? liveHistoryPage() : state.page === "projects" ? liveProjectsPage() : state.page === "diagnostics" ? liveDiagnosticsPage() : state.page === "memory" ? liveMemoryPage() : state.page === "local" ? liveLocalModelsPage() : state.page === "blender" ? liveBlenderPage() : state.page === "cost" ? liveCostPage() : state.page === "modules" ? liveModulesPage() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
   if (desktopLive && state.page === "chat") mountLiveChat();
   if (desktopLive && state.page === "translator") syncLiveTranslatorUi();
   if (desktopLive && state.page === "voice") { syncLiveVoiceUi(); mountLiveVoice(); }
@@ -1062,6 +1141,7 @@ function renderContent() {
   if (desktopLive && state.page === "memory") mountLiveMemory();
   if (desktopLive && state.page === "local") mountLiveLocalModels();
   if (desktopLive && state.page === "blender") mountLiveBlender();
+  if (desktopLive && state.page === "modules") mountLiveModules();
   app
     .querySelectorAll("[data-page]")
     .forEach((el) =>
@@ -1147,7 +1227,15 @@ async function previewWorkspaceFile(button) {
 }
 function renderPanel() {
   workspaceFilePreviewRequest++;
-  document.getElementById("work-panel").innerHTML = workPanel();
+  const panel = document.getElementById("work-panel");
+  if (!panel) return;
+  const scrollTop = panel.scrollTop;
+  const openDetails = new Set(Array.from(panel.querySelectorAll('details[open]'), node => node.querySelector('summary')?.textContent || ''));
+  panel.innerHTML = workPanel();
+  for (const node of panel.querySelectorAll('details')) {
+    if (openDetails.has(node.querySelector('summary')?.textContent || '')) node.open = true;
+  }
+  panel.scrollTop = scrollTop;
   if (desktopLive && state.rightTab === 'files') mountLiveWorkspaceFiles();
 }
 window.addEventListener('b1-workspace-changed', event => {
@@ -1171,7 +1259,11 @@ window.addEventListener('b2-telemetry', () => {
     footer.children[1].setAttribute('role','button'); footer.children[1].setAttribute('tabindex','0');
     footer.children[1].setAttribute('aria-label','Открыть ресурсы');
   }
-  if (document.getElementById('work-panel') && !document.activeElement?.closest('#b2-limit')) {
+  const panel = document.getElementById('work-panel');
+  const selection = window.getSelection();
+  const selectingPanelText = selection && !selection.isCollapsed
+    && (panel?.contains(selection.anchorNode) || panel?.contains(selection.focusNode));
+  if (panel && state.settings.rightOpen && !panel.contains(document.activeElement) && !selectingPanelText) {
     if (state.rightTab !== 'files') renderPanel();
     else {
       const fileList = document.getElementById('live-files-list');
@@ -1194,7 +1286,7 @@ function restorePanels(page) {
   if (!desktopLive) return;
   const saved = state.settings.pagePanels[page] || (page === 'chat' ? state.settings : defaults);
   state.settings.sidebarOpen = typeof saved.sidebarOpen === 'boolean' ? saved.sidebarOpen : true;
-  state.settings.rightOpen = typeof saved.rightOpen === 'boolean' ? saved.rightOpen : true;
+  state.settings.rightOpen = typeof saved.rightOpen === 'boolean' ? saved.rightOpen : false;
   state.settings.sidebarWidth = clamp(saved.sidebarWidth,190,330,238);
   state.settings.rightWidth = clamp(saved.rightWidth,260,480,310);
   state.rightTab = ['context','files','resources'].includes(saved.rightTab) ? saved.rightTab : 'context';
@@ -1204,6 +1296,7 @@ function restorePanels(page) {
   shell?.classList.toggle('right-collapsed', !state.settings.rightOpen);
 }
 function navigate(page) {
+  if (desktopLive && page !== 'modules') dictionaryConsent = false;
   if (desktopLive && state.page === 'voice' && page !== 'voice') {
     if (liveVoiceRecording || liveVoiceStopping || liveVoiceBusy) {
       notice('Сначала завершите запись или голосовой запрос.');
@@ -1228,6 +1321,11 @@ function togglePanel(name) {
       name === "left" ? "left-collapsed" : "right-collapsed",
       !state.settings[key],
     );
+  if (name === 'right') {
+    const trigger = document.querySelector('.topbar [data-action="toggle-right"]');
+    trigger?.setAttribute('aria-label', state.settings.rightOpen ? 'Закрыть данные чата' : 'Открыть данные чата');
+    trigger?.setAttribute('aria-expanded', String(state.settings.rightOpen));
+  }
 }
 function setupResizers() {
   for (const [selector, side, key, min, max] of [
@@ -1422,6 +1520,38 @@ document.addEventListener("click", async (event) => {
     saveSettings();
     document.querySelectorAll('[data-settings-tab]').forEach(node => node.setAttribute('aria-selected', String(node === settingsTab)));
     document.querySelectorAll('[data-settings-pane]').forEach(node => { node.hidden = node.dataset.settingsPane !== state.settings.settingsTab; });
+    return;
+  }
+  if (desktopLive && event.target.closest('#live-chat-open-folder')) {
+    const button = event.target.closest('#live-chat-open-folder');
+    const status = document.getElementById('live-chat-path-status');
+    const open = window.pywebview?.api?.open_chat_workspace;
+    if (typeof open !== 'function') {
+      if (status) status.textContent = 'Открытие Проводника доступно в окне Desktop для активного чата.';
+      return;
+    }
+    button.disabled = true;
+    try {
+      const result = await open(button.dataset.sessionId || '');
+      if (status) status.textContent = result?.message || (result?.ok ? 'Папка открыта.' : 'Не удалось открыть папку.');
+    } catch (_) { if (status) status.textContent = 'Не удалось открыть папку текущего чата.'; }
+    finally { if (button.isConnected) button.disabled = false; }
+    return;
+  }
+  if (desktopLive && event.target.closest('#live-chat-copy-path')) {
+    const path = document.getElementById('live-chat-workspace-path')?.textContent || '';
+    const status = document.getElementById('live-chat-path-status');
+    try {
+      try { await navigator.clipboard.writeText(path); }
+      catch (_) {
+        const helper = document.createElement('textarea'); helper.value = path;
+        helper.setAttribute('readonly', ''); helper.style.position = 'fixed'; helper.style.opacity = '0';
+        document.body.append(helper); helper.select();
+        const copied = document.execCommand('copy'); helper.remove();
+        if (!copied) throw new Error('clipboard');
+      }
+      if (status) status.textContent = 'Полный путь скопирован.';
+    } catch (_) { if (status) status.textContent = 'Буфер обмена недоступен; полный путь можно выделить и скопировать вручную.'; }
     return;
   }
   if (desktopLive && event.target.closest('#live-translate-clear')) {
@@ -1759,11 +1889,9 @@ document.addEventListener("dragover", (event) => {
   if (event.target.closest(".composer-wrap")) event.preventDefault();
 });
 document.addEventListener("drop", (event) => {
-  if (event.target.closest(".composer-wrap")) {
-    event.preventDefault();
-    if (desktopLive) notice("Перетаскивание файлов в Desktop пока в разработке.");
-    else addAttachments(event.dataTransfer.files);
-  }
+  if (!event.target.closest(".composer-wrap") || desktopLive) return;
+  event.preventDefault();
+  addAttachments(event.dataTransfer.files);
 });
 document.addEventListener("paste", (event) => {
   if (event.target.id === "prompt") {
@@ -1776,6 +1904,7 @@ document.addEventListener("paste", (event) => {
 });
 if (desktopLive) restorePanels('chat');
 renderShell();
+if (desktopLive) void refreshDictionaryStatus();
 
 document.addEventListener('submit', async event => {
   const form = event.target;
@@ -2010,7 +2139,7 @@ document.addEventListener('submit', async event => {
 
 document.addEventListener('click', async event => {
   if (!desktopLive) return;
-  const button = event.target.closest('#live-local-plan-submit,#live-local-directory-browse,#live-local-legacy-directory,#live-local-server-refresh,#live-local-server-stop');
+  const button = event.target.closest('#live-local-plan-submit,#live-local-directory-browse,#live-local-server-refresh,#live-local-server-stop');
   if (!button) return;
   if (button.id === 'live-local-plan-submit') {
     const form = document.getElementById('live-local-plan-form');
@@ -2050,12 +2179,6 @@ document.addEventListener('click', async event => {
       else if (note) note.textContent = 'Выбор отменён; сохранённая папка не менялась.';
     } catch (_) { if (note) note.textContent = 'Нативный диалог недоступен; введите абсолютный путь вручную.'; }
     finally { if (button.isConnected) button.disabled = false; }
-    return;
-  }
-  if (button.id === 'live-local-legacy-directory') {
-    const input = document.getElementById('live-local-model-directory');
-    if (input) input.value = 'D:\\AI\\models';
-    document.getElementById('live-local-directory-note').textContent = 'Путь D:\\AI\\models выбран как вариант. Нажмите «Использовать эту папку»; приложение ничего не меняет в старой установке.';
     return;
   }
   button.disabled = true;
@@ -2114,6 +2237,15 @@ document.addEventListener('click', async event => {
   if (event.target.id !== 'live-refresh') return;
   const button = event.target; button.disabled = true;
   try { await refreshLocalProvider(); if (state.page === 'settings') renderContent(); } finally { button.disabled = false; }
+});
+document.addEventListener('submit', async event => {
+  if (!desktopLive || event.target.id !== 'live-default-chat-mode') return;
+  event.preventDefault();
+  const form = event.target, button = form.querySelector('[type=submit]');
+  button.disabled = true;
+  try { await setDefaultLiveInteractionMode(new FormData(form).get('mode')); }
+  catch (error) { window.alert(error.message || 'Не удалось сохранить режим.'); }
+  finally { button.disabled = false; }
 });
 document.addEventListener('submit', async event => {
   if (!desktopLive || !['live-generation','live-connection','live-components','live-workspace'].includes(event.target.id)) return;
@@ -2264,4 +2396,156 @@ document.addEventListener('click', async event => {
   button.disabled = true;
   try { await stopLiveTurn(); button.textContent = 'Сигнал остановки отправлен…'; }
   catch (error) { notice(error.message); button.disabled = false; }
+});
+
+function renderLiveDictionaryCard() {
+  const target = document.getElementById('live-modules-manager');
+  if (target) { target.removeAttribute('role'); target.innerHTML = liveDictionaryCard(); }
+}
+async function setDictionaryEnabled(enabled) {
+  dictionaryActionBusy = true; dictionaryUiMessage = 'Сохраняем состояние модуля…'; renderLiveDictionaryCard();
+  try {
+    liveDictionaryStatus = await setLiveDictionaryEnabled(enabled);
+    dictionaryUiMessage = enabled ? 'Словарь включён. Выделите английский текст и нажмите правую кнопку мыши.' : 'Словарь выключен; контекстный пункт удалён.';
+    if (!enabled) closeDictionaryMenu();
+  } catch (error) {
+    dictionaryUiMessage = error?.message || 'Не удалось изменить состояние словаря.';
+  } finally {
+    dictionaryActionBusy = false; renderLiveDictionaryCard();
+  }
+}
+async function runDictionaryManagerAction(button) {
+  if (dictionaryActionBusy) return;
+  const action = button.dataset.dictionaryAction;
+  if ((action === 'install' || action === 'restore') && !dictionaryConsent) return;
+  if (action === 'uninstall' && !window.confirm('Удалить только файлы словарного модуля из папки данных Desktop? История чатов и рабочие папки не удаляются.')) return;
+  dictionaryActionBusy = true; dictionaryUiMessage = action === 'uninstall' ? 'Удаляем данные словаря…' : 'Проверяем закреплённый источник и выполняем действие…';
+  renderLiveDictionaryCard();
+  try {
+    if (action === 'install') liveDictionaryStatus = await installLiveDictionary(false);
+    else if (action === 'restore') liveDictionaryStatus = await installLiveDictionary(true);
+    else if (action === 'uninstall') liveDictionaryStatus = await uninstallLiveDictionary();
+    dictionaryConsent = false;
+    dictionaryUiMessage = action === 'uninstall' ? 'Словарь удалён; чаты и рабочие папки сохранены.'
+      : action === 'restore' ? 'Проверенная версия восстановлена и оставлена выключенной.'
+        : 'Словарь установлен и оставлен выключенным. Включите его отдельно, чтобы добавить пункт ПКМ.';
+  } catch (error) {
+    dictionaryUiMessage = error?.message || 'Операция со словарём не завершена.';
+  } finally {
+    dictionaryActionBusy = false; renderLiveDictionaryCard();
+  }
+}
+function selectedDictionaryText(target) {
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+    const start = target.selectionStart, end = target.selectionEnd;
+    if (Number.isInteger(start) && Number.isInteger(end) && end > start)
+      return target.value.slice(start, end).trim();
+  }
+  return String(window.getSelection?.() || '').trim();
+}
+function closeDictionaryMenu(restoreFocus = false) {
+  dictionaryMenu?.remove(); dictionaryMenu = null;
+  if (restoreFocus && dictionaryReturnFocus?.isConnected) dictionaryReturnFocus.focus();
+}
+function dictionaryDialogUi() {
+  if (dictionaryDialog?.isConnected) return dictionaryDialog;
+  const dialog = document.createElement('dialog'); dialog.className = 'dictionary-result-dialog';
+  dialog.setAttribute('aria-labelledby', 'dictionary-result-title');
+  const form = document.createElement('form'); form.method = 'dialog';
+  const header = document.createElement('div'); header.className = 'dictionary-dialog-heading';
+  const title = document.createElement('h2'); title.id = 'dictionary-result-title'; title.textContent = 'Офлайн-словарь';
+  const close = document.createElement('button'); close.type = 'submit'; close.className = 'button-quiet'; close.textContent = 'Закрыть';
+  header.append(title, close);
+  const query = document.createElement('p'); query.className = 'dictionary-query';
+  const status = document.createElement('p'); status.className = 'dictionary-lookup-status'; status.setAttribute('role', 'status');
+  const result = document.createElement('pre'); result.className = 'dictionary-result-text'; result.tabIndex = 0;
+  const attribution = document.createElement('small'); attribution.textContent = 'Источник: vzakaznikov · MIT; дополнения Ai-lokai · MIT. Поиск локальный; в историю чата не записывается.';
+  const footer = document.createElement('div'); footer.className = 'dictionary-dialog-actions';
+  const copy = document.createElement('button'); copy.type = 'button'; copy.className = 'button-primary'; copy.textContent = 'Копировать результат'; copy.disabled = true;
+  const copyStatus = document.createElement('span'); copyStatus.setAttribute('role', 'status');
+  footer.append(copy, copyStatus);
+  form.append(header, query, status, result, attribution, footer); dialog.append(form);
+  (document.querySelector('.desktop-shell') || document.body).append(dialog);
+  dialog._dictionaryElements = {query, status, result, copy, copyStatus};
+  dialog.addEventListener('close', () => {
+    dictionaryReturnFocus?.focus?.(); dictionaryReturnFocus = null;
+  });
+  copy.addEventListener('click', async () => {
+    const text = dialog._dictionaryCopyText || '';
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (_) {
+      const helper = document.createElement('textarea'); helper.value = text;
+      helper.setAttribute('readonly', ''); helper.style.position = 'fixed'; helper.style.opacity = '0';
+      document.body.append(helper); helper.select();
+      const copied = document.execCommand('copy'); helper.remove();
+      if (!copied) { copyStatus.textContent = 'Буфер обмена недоступен; выделите текст вручную.'; return; }
+    }
+    copyStatus.textContent = 'Результат скопирован.';
+  });
+  dictionaryDialog = dialog;
+  return dialog;
+}
+async function showDictionaryLookup(query) {
+  const dialog = dictionaryDialogUi(), elements = dialog._dictionaryElements;
+  if (!dictionaryReturnFocus?.isConnected) dictionaryReturnFocus = document.activeElement;
+  elements.query.textContent = `Выделенный текст: ${query}`;
+  elements.status.textContent = 'Поиск по локальным данным…';
+  elements.result.textContent = '';
+  elements.copyStatus.textContent = '';
+  elements.copy.disabled = true; dialog._dictionaryCopyText = '';
+  if (!dialog.open) dialog.showModal();
+  try {
+    const response = await lookupLiveDictionary(query);
+    if (!dialog.open) return;
+    elements.status.textContent = response.message || 'Поиск завершён.';
+    elements.result.textContent = response.copy_text || 'Совпадение не найдено.';
+    dialog._dictionaryCopyText = response.copy_text || '';
+    elements.copy.disabled = !dialog._dictionaryCopyText;
+  } catch (_) {
+    if (!dialog.open) return;
+    elements.status.textContent = 'Поиск недоступен. Проверьте, что модуль установлен и включён.';
+    elements.result.textContent = 'В историю чата запрос не добавлен. Попробуйте снова после проверки менеджера модулей.';
+  }
+}
+document.addEventListener('contextmenu', event => {
+  if (!desktopLive || liveDictionaryStatus?.installed !== true || liveDictionaryStatus?.enabled !== true) return;
+  const selection = selectedDictionaryText(event.target);
+  if (!selection || selection.length > 240 || !/[A-Za-z]/.test(selection)) return;
+  event.preventDefault(); closeDictionaryMenu(); dictionarySelection = selection;
+  dictionaryReturnFocus = event.target instanceof HTMLElement ? event.target : document.activeElement;
+  const menu = document.createElement('div'); menu.className = 'dictionary-context-menu'; menu.setAttribute('role', 'menu');
+  const item = document.createElement('button'); item.type = 'button'; item.setAttribute('role', 'menuitem');
+  item.setAttribute('aria-label', 'Найти выделенный английский текст в офлайн-словаре');
+  item.textContent = 'Найти в офлайн-словаре'; item.dataset.dictionaryLookup = 'true'; menu.append(item);
+  const left = Math.max(8, Math.min(event.clientX, window.innerWidth - 230));
+  const top = Math.max(8, Math.min(event.clientY, window.innerHeight - 64));
+  menu.style.left = `${left}px`; menu.style.top = `${top}px`;
+  (document.querySelector('.desktop-shell') || document.body).append(menu); dictionaryMenu = menu; item.focus();
+});
+document.addEventListener('click', event => {
+  if (!desktopLive || !dictionaryMenu) return;
+  const target = event.target instanceof Element ? event.target : null;
+  const lookup = target?.closest('[data-dictionary-lookup]');
+  if (lookup && dictionaryMenu.contains(lookup)) {
+    event.preventDefault(); event.stopPropagation();
+    const query = dictionarySelection; closeDictionaryMenu(); void showDictionaryLookup(query); return;
+  }
+  if (!target || !dictionaryMenu.contains(target)) closeDictionaryMenu();
+}, true);
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && dictionaryMenu) { closeDictionaryMenu(true); }
+});
+document.addEventListener('change', event => {
+  if (!desktopLive) return;
+  if (event.target.matches('[data-dictionary-consent]')) {
+    dictionaryConsent = event.target.checked; renderLiveDictionaryCard();
+  } else if (event.target.matches('[data-dictionary-enabled]')) {
+    void setDictionaryEnabled(event.target.checked);
+  }
+});
+document.addEventListener('click', event => {
+  const button = desktopLive && event.target.closest('[data-dictionary-action]');
+  if (button) void runDictionaryManagerAction(button);
 });

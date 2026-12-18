@@ -84,7 +84,6 @@ class WebUploadAndMultiImageTests(unittest.TestCase):
             {"name": "report.txt", "full_path": str((self.workspace / "report.txt").resolve())},
         ]
         with mock.patch.object(agent, "list_sessions", return_value=[]), \
-             mock.patch.object(agent, "_reviewer_config", return_value={"enabled": False, "model": "", "port": 5002}), \
              mock.patch.object(agent, "workspace_size_bytes", return_value=0), \
              mock.patch.object(agent, "workspace_size_level", return_value="ok"), \
              mock.patch.object(agent, "is_vision_enabled", return_value=False):

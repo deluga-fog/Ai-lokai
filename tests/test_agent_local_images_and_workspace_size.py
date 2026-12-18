@@ -62,7 +62,6 @@ class WorkspaceSizeTests(unittest.TestCase):
             with mock.patch.object(agent, "list_sessions", return_value=[]), \
                  mock.patch.object(agent, "workspace_size_bytes", return_value=size), \
                  mock.patch.object(agent, "is_vision_enabled", return_value=True), \
-                 mock.patch.object(agent, "_reviewer_config", return_value={"enabled": False}), \
                  mock.patch.object(web_app, "ROOT", Path(tmp)):
                 state = manager.state_payload()
         self.assertEqual(state["workspace_dir"], str(workspace))
@@ -246,7 +245,6 @@ class LocalImageToolTests(unittest.TestCase):
              mock.patch.object(agent, "_auto_compact", return_value=""), \
              mock.patch.object(agent, "_note_ctx"), \
              mock.patch.object(agent, "_restart_requested", return_value=False), \
-             mock.patch.object(agent, "_reviewer_config", return_value={"enabled": False}), \
              mock.patch.object(agent, "call_model", side_effect=fake_model):
             agent.chat_turn("http://127.0.0.1:5001/v1", "test-model", messages,
                             yolo=False, workspace_dir=self.workspace)
@@ -339,7 +337,6 @@ class LocalImageToolTests(unittest.TestCase):
              mock.patch.object(agent, "_claim_agent_instance", return_value=True), \
              mock.patch.object(agent, "_restart_requested", return_value=False), \
              mock.patch.object(agent, "_status_line", return_value="status"), \
-             mock.patch.object(agent, "_reviewer_config", return_value={"enabled": False}), \
              mock.patch.object(agent, "list_sessions", return_value=[]), \
              mock.patch.object(agent, "_new_session", return_value=session), \
              mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace), \

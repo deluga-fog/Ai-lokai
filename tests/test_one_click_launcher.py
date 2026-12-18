@@ -21,7 +21,6 @@ class OneClickBrowserLauncherTests(unittest.TestCase):
         with (
             mock.patch.object(one_click, "agent_running", return_value=False),
             mock.patch.object(one_click, "legacy_agent_running", return_value=False),
-            mock.patch.object(one_click, "reviewer_enabled", return_value=False),
             mock.patch.object(one_click.subprocess, "call", return_value=0) as run,
         ):
             self.assertEqual(one_click.launch_agent(), 0)

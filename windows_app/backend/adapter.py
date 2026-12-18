@@ -252,6 +252,50 @@ class BackendAdapter:
             return _ok(document=result, content_type="text/plain; charset=utf-8")
         return _call(read)
 
+    def _optional_dictionary(self):
+        manager = getattr(self._manager, "optional_dictionary_manager", None)
+        if manager is None:
+            import agent
+            from windows_app.backend.optional_dictionary import OptionalDictionaryManager
+            manager = OptionalDictionaryManager(agent.RUNTIME_PATHS.data)
+            self._manager.optional_dictionary_manager = manager
+        return manager
+
+    def _require_dictionary_idle(self):
+        with self._manager.lock:
+            if (self._manager.busy or self._manager.translation_busy
+                    or getattr(self._manager, "voice_busy", False)
+                    or getattr(self._manager, "blender_busy", False)):
+                raise RuntimeError("Дождитесь завершения текущей операции.")
+
+    def dictionary_status(self):
+        return _call(lambda: _ok(dictionary=self._optional_dictionary().status()))
+
+    def dictionary_install(self, confirmed: bool = False, restore: bool = False):
+        def install():
+            self._require_dictionary_idle()
+            result = self._optional_dictionary().install(confirmed=confirmed, restore=restore)
+            return _ok(dictionary=result, user_data_touched=False, chats_touched=False,
+                       network_used_for_install=True, lookup_network=False)
+        return _call(install)
+
+    def dictionary_set_enabled(self, enabled: bool):
+        def change():
+            self._require_dictionary_idle()
+            result = self._optional_dictionary().set_enabled(enabled)
+            return _ok(dictionary=result, user_data_touched=False, chats_touched=False)
+        return _call(change)
+
+    def dictionary_uninstall(self, confirmed: bool = False):
+        def remove():
+            self._require_dictionary_idle()
+            result = self._optional_dictionary().uninstall(confirmed=confirmed)
+            return _ok(dictionary=result, user_data_touched=False, chats_touched=False)
+        return _call(remove)
+
+    def dictionary_lookup(self, query: str):
+        return _call(lambda: _ok(result=self._optional_dictionary().lookup(query)))
+
     def _blender_lifecycle(self):
         lifecycle = getattr(self._manager, 'desktop_blender_lifecycle', None)
         if lifecycle is not None:
@@ -703,6 +747,13 @@ class BackendAdapter:
             return _ok(permission_policy=policy, scope="global_installation",
                        editable_operations=["add_ask", "add_deny", "revoke_allow"])
         return _call(update)
+
+    def set_session_interaction_mode(self, session_id: str, mode: str):
+        return _call(lambda: _ok(session_id=session_id,
+                                 interaction_mode=self._manager.set_session_interaction_mode(session_id, mode)))
+
+    def set_default_interaction_mode(self, mode: str):
+        return _call(lambda: _ok(default_interaction_mode=self._manager.set_default_interaction_mode(mode)))
 
     def set_session_disabled_components(self, session_id: str, disabled: list[str]):
         return _call(lambda: _ok(session_id=session_id,

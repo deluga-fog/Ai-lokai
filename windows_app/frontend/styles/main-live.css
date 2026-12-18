@@ -67,9 +67,13 @@
 .is-live .live-projects form { display:grid; gap:10px; margin:12px 0; }
 .is-live .live-projects form button { justify-self:start; }
 .is-live .b1-file-controls { padding:8px 0; min-width:0; color:#c2d4c7; }
-.is-live .b1-file-controls input[type=file] { display:block; max-width:100%; margin:6px 0; font:inherit; }
+.is-live .b1-file-controls input[type=file][hidden] { display:none !important; }
 .is-live .b1-file-controls #b1-files, .is-live .b1-file-controls #b1-saved-files { max-height:130px; overflow:auto; overflow-wrap:anywhere; }
-.is-live .b1-file-controls #b1-files > div { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:3px 0; }
+.is-live .b1-file-controls #b1-files > .b1-file-card { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:8px; margin:5px 0; border:1px solid #3a5142; border-radius:7px; background:#17221b; }
+.is-live .b1-file-name { min-width:0; overflow-wrap:anywhere; color:#d1dfd4; }
+.is-live .b1-attach-button { display:inline-flex; align-items:center; gap:7px; min-height:38px; }
+.is-live .b1-attach-button svg { width:18px; height:18px; }
+.is-live #b1-composer.drag-over { outline:2px dashed #a7d8b3; outline-offset:3px; background:#202b23; }
 .is-live .live-diagnostics .settings-card { margin:12px 0; }
 .is-live .live-diagnostics pre { max-height:360px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; background:#141a17; padding:10px; user-select:text; }
 
@@ -134,3 +138,44 @@
 .is-live .live-translate-result-head { justify-content:space-between; }
 .is-live #live-translate-result-wrap { margin-top:18px; border-top:1px solid #313b35; padding-top:12px; }
 .is-live #live-translate-result { max-height:45vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; background:#141a17; border:1px solid #313b35; border-radius:5px; padding:12px; color:#e0e9e2; }
+
+/* Live Desktop readability at 100/125/150% Windows DPI. WebView2 owns display
+   scaling; this is a single optional app zoom, not a second root-font scale. */
+.is-live { font-size:14px; }
+.is-live .desktop-nav .nav-item { font-size:14px; }
+.is-live .footer { font-size:12px; }
+.is-live .side-status strong { font-size:12px; }
+.is-live .panel-row { font-size:12px; }
+.is-live .local-model-plan dt { font-size:12px; }
+.is-live .desktop-nav .nav-title,
+.is-live .page-kicker,
+.is-live .eyebrow,
+.is-live .section-label { font-size:12px; }
+.is-live :where(small, .muted, .control-source, .b1-live-status, .local-models-caveat,
+  #live-files-status, #live-local-catalog-status, .footer-right) {
+  font-size:12px !important;
+  color:#b5c3b8;
+}
+.is-live .message-text { font-size:var(--message-size); }
+.is-live svg { shape-rendering:geometricPrecision; }
+.is-live :is(.desktop-sidebar, .topbar, .brand, .desktop-nav, .nav-title,
+  button, .panel-heading, .panel-tabs, .resize-handle) { user-select:none; }
+.is-live label { user-select:none; }
+.is-live :is(input, textarea, select, [contenteditable="true"], pre, code,
+  .message-text, .live-file-list, .preview-content, .b1-live-pre,
+  .live-diagnostics, .skill-document, #live-blender-result, .panel-row,
+  .b1-file-controls, .local-models-ignored, .live-policy-list) { user-select:text; }
+.is-live input[type="checkbox"], .is-live input[type="range"] { user-select:none; }
+@media (max-width: 900px) {
+  .is-live .live-local-directory-actions { align-items:stretch; }
+  .is-live .live-local-directory-actions > button { flex:1 1 220px; }
+}
+.is-live .chat-workspace-path { display:block; max-width:100%; margin:6px 0; padding:9px; border:1px solid #38483d; border-radius:6px; background:#121915; color:#d6e5da; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; }
+.is-live .chat-path-actions { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; }
+.is-live .chat-quick-metrics { display:flex; flex-wrap:wrap; gap:7px; margin-top:18px; padding-top:12px; border-top:1px solid #344138; }
+.is-live .chat-quick-metrics > span { display:flex; flex-direction:column; gap:3px; min-width:110px; padding:7px 9px; border-radius:6px; background:#17201a; color:#b7c7ba; }
+.is-live .chat-quick-metrics strong { color:#e0e9e2; font-weight:500; overflow-wrap:anywhere; }
+.is-live .chat-resource-details { margin-top:8px; padding:8px 10px; border:1px solid #313b35; border-radius:6px; }
+.is-live .chat-resource-details > summary { cursor:pointer; color:#c4d6c9; }
+.is-live .chat-resource-details .panel-row { padding:6px 0; }
+.is-live #live-chat-path-status { min-height:1.2em; color:#b8d9c0; }

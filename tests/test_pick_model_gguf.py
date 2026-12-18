@@ -188,18 +188,19 @@ class GGUFMemoryTests(unittest.TestCase):
                 mock.patch.object(picker, "VOICE_MODEL_CONFIG_FILE", voice_config),
                 mock.patch.object(picker, "VISION_ENABLED", True),
             ):
-                for port in (picker.PRIMARY_PORT, picker.REVIEWER_PORT):
-                    args = picker.build_args(model, 4096, 8, port=port)
-                    self.assertIn("--mmproj", args)
-                    self.assertEqual(args[args.index("--mmproj") + 1], str(mmproj))
-                    self.assertEqual(args.count("--mmprojcpu"), 1)
+                args = picker.build_args(model, 4096, 8, port=picker.PRIMARY_PORT)
+                self.assertIn("--mmproj", args)
+                self.assertEqual(args[args.index("--mmproj") + 1], str(mmproj))
+                self.assertEqual(args.count("--mmprojcpu"), 1)
+                with self.assertRaises(ValueError):
+                    picker.build_args(model, 4096, 8, port=5002)
 
                 with mock.patch.object(picker, "VISION_ENABLED", False):
                     args = picker.build_args(model, 4096, 8, port=picker.PRIMARY_PORT)
                     self.assertNotIn("--mmproj", args)
                     self.assertNotIn("--mmprojcpu", args)
 
-    def test_build_args_requests_two_smartcache_slots_on_both_model_ports(self):
+    def test_build_args_requests_two_smartcache_slots_only_on_primary_model_port(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             models_dir = root / "models"
@@ -215,13 +216,14 @@ class GGUFMemoryTests(unittest.TestCase):
                 mock.patch.object(picker, "VOICE_MODEL_CONFIG_FILE", voice_config),
                 mock.patch.object(picker, "VISION_ENABLED", True),
             ):
-                for port in (picker.PRIMARY_PORT, picker.REVIEWER_PORT):
-                    args = picker.build_args(root / "model.gguf", 4096, 8, port=port)
-                    index = args.index("--smartcache")
-                    self.assertEqual(args[index + 1], "2")
-                    self.assertEqual(args.count("--smartcache"), 1)
-                    self.assertIn(["--port", str(port)], [args[i:i + 2] for i in range(len(args) - 1)])
-                    self.assertNotIn("--mmprojcpu", args)
+                args = picker.build_args(root / "model.gguf", 4096, 8, port=picker.PRIMARY_PORT)
+                index = args.index("--smartcache")
+                self.assertEqual(args[index + 1], "2")
+                self.assertEqual(args.count("--smartcache"), 1)
+                self.assertIn(["--port", "5001"], [args[i:i + 2] for i in range(len(args) - 1)])
+                self.assertNotIn("--mmprojcpu", args)
+                with self.assertRaises(ValueError):
+                    picker.build_args(root / "model.gguf", 4096, 8, port=5002)
 
 
 class ServerReadinessTests(unittest.TestCase):

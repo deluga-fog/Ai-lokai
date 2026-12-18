@@ -244,7 +244,6 @@ class PermissionTimeoutTests(unittest.TestCase):
                  mock.patch.object(agent, "call_model", side_effect=model), \
                  mock.patch.object(agent, "_compact_history", return_value=0), \
                  mock.patch.object(agent, "_auto_compact", return_value=""), \
-                 mock.patch.object(agent, "_reviewer_config", return_value={"enabled": False}), \
                  mock.patch.object(agent, "_INTERRUPTED", {"flag": False, "reason": ""}), \
                  mock.patch.object(agent, "INJECT", {"buf": bytearray(), "queue": [], "cut": False, "was_cut": False, "after_cr": False}):
                 agent.chat_turn("unused", "fake-model", messages, False, workspace)
@@ -283,8 +282,7 @@ class PermissionTimeoutTests(unittest.TestCase):
                  mock.patch.object(agent, "_run_live") as shell, \
                  mock.patch.object(agent, "call_model", side_effect=fake_model), \
                  mock.patch.object(agent, "_compact_history", return_value=0), \
-                 mock.patch.object(agent, "_auto_compact", return_value=""), \
-                 mock.patch.object(agent, "_reviewer_config", return_value={"enabled": False}):
+                 mock.patch.object(agent, "_auto_compact", return_value=""):
                 manager = web_app.WebManager()
                 manager.model_readiness = lambda: {"ready": True, "message": "test model"}
                 manager.send("Создай result.txt")

@@ -50,6 +50,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Build dependency installation failed.' }
   --collect-all webview --collect-all pythonnet --collect-all clr_loader `
   --hidden-import windows_app.backend.adapter --hidden-import windows_app.backend.model_lifecycle `
   --hidden-import windows_app.backend.blender_lifecycle `
+  --hidden-import windows_app.backend.optional_dictionary `
   --hidden-import pick_model --hidden-import launcher_common --hidden-import runtime_paths `
   --hidden-import desktop_telemetry --hidden-import windows_gpu_counters `
   --hidden-import psutil --hidden-import pynvml `

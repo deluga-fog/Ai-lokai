@@ -1,4 +1,4 @@
-"""Read-only Windows reproduction helper for Fix4 item 011.
+r"""Read-only Windows reproduction helper for Fix4 item 011.
 
 Example (PowerShell):
     py -3.11 windows_app/tests/verify_fix4_011.py --models-dir 'D:\AI\models'

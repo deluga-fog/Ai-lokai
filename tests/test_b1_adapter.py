@@ -40,7 +40,6 @@ class AdapterTests(unittest.TestCase):
             mock.patch.object(agent, '_set_agent_activity'),
             mock.patch.object(agent, '_compact_history', return_value=0),
             mock.patch.object(agent, '_auto_compact', return_value=''),
-            mock.patch.object(agent, '_reviewer_config', return_value={'enabled':False}),
         ]
         for patch in self.patches:
             patch.start()

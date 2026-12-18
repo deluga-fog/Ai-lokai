@@ -45,12 +45,14 @@ class B21SourceArchiveTests(unittest.TestCase):
             shipped = set(archive.namelist())
         required = {
             'desktop_exe.py', 'desktop_data.py', 'b2_launch.py', 'web_app.py', 'web_ui.html',
+            'windows_app/tests/verify_fix4_011.py',
             'agent.py', 'runtime_paths.py', 'project_policy.py', 'arena_security.py',
             'workspace_ops.py', 'workspace_metrics.py', 'pick_model.py', 'launcher_common.py',
             'blender_tools.py', 'blender_render.py', 'blender_inspect.py',
             'desktop_telemetry.py', 'windows_gpu_counters.py',
             'windows_app/backend/__init__.py', 'windows_app/backend/adapter.py',
             'windows_app/backend/model_lifecycle.py', 'windows_app/backend/blender_lifecycle.py',
+            'windows_app/backend/optional_dictionary.py',
             'windows_app/frontend/index.html',
             'windows_app/frontend/app.js', 'windows_app/frontend/services/desktop-live.js',
             'windows_app/frontend/styles/main-live.css', 'web/static/app.js', 'web/static/app.css',
@@ -61,7 +63,7 @@ class B21SourceArchiveTests(unittest.TestCase):
             'desktop_exe', 'b2_launch', 'web_app', 'agent', 'pick_model',
             'desktop_telemetry', 'windows_gpu_counters', 'windows_app.backend.adapter',
             'windows_app.backend.model_lifecycle', 'windows_app.backend.blender_lifecycle',
-            'blender_tools',
+            'windows_app.backend.optional_dictionary', 'blender_tools',
         )
         pending = list(roots)
         visited = set()
@@ -129,7 +131,7 @@ modules = ('desktop_exe', 'desktop_data', 'b2_launch', 'web_app', 'agent', 'runt
            'project_policy', 'arena_security', 'workspace_ops', 'workspace_metrics',
            'pick_model', 'launcher_common', 'desktop_telemetry', 'windows_gpu_counters',
            'windows_app.backend.adapter', 'windows_app.backend.model_lifecycle',
-           'windows_app.backend.blender_lifecycle', 'blender_tools')
+           'windows_app.backend.blender_lifecycle', 'windows_app.backend.optional_dictionary', 'blender_tools')
 loaded = {name: importlib.import_module(name) for name in modules}
 for module in loaded.values():
     origin = getattr(module, '__file__', None)
@@ -148,6 +150,10 @@ try:
     assert adapter.capabilities()['ok']
     assert adapter.skills()['ok']
     assert adapter.projects()['ok']
+    dictionary_status = adapter.dictionary_status()
+    assert dictionary_status['ok'] and dictionary_status['dictionary']['installed'] is False
+    assert dictionary_status['dictionary']['enabled'] is False
+    assert dictionary_status['dictionary']['lookup_network'] is False
     session_id = adapter.state()['state']['session_id']
     blender_status = adapter.blender_status(session_id)
     assert blender_status['ok'] and blender_status['blender']['component_available'], blender_status

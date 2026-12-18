@@ -4,6 +4,12 @@ import { state } from '../state/store.js';
 const csrf = document.querySelector('meta[name="b1-csrf"]')?.content;
 export const desktopLive = Boolean(csrf);
 const byId = (id) => document.getElementById(id);
+function formatFileSize(value) {
+  if (!Number.isFinite(value) || value < 0) return 'размер неизвестен';
+  if (value < 1024) return `${value} Б`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} КиБ`;
+  return `${(value / (1024 * 1024)).toFixed(1)} МиБ`;
+}
 const uncertaintyKey = 'b1-main-uncertain-send';
 let stagedFiles = []; // File objects stay in memory, scoped to the chat that received each upload.
 let snapshot = null, online = false, actionBusy = false, translationPending = false, timer = null, polling = false;
@@ -64,6 +70,26 @@ export async function saveSessionComponents(disabled) {
   const result = await api('set_session_components', {session_id:snapshot?.state?.session_id, disabled});
   snapshot.state.disabled_components = result.disabled_components;
   await refreshSnapshot();
+}
+export async function setLiveInteractionMode(mode) {
+  if (!['Chat', 'Agent'].includes(mode)) throw new Error('Допустимы только режимы Chat и Agent.');
+  if (!online || !snapshot?.state?.session_id || actionBusy || auxiliaryBusy() || uncertain())
+    throw new Error('Режим чата сейчас нельзя изменить.');
+  const session_id = snapshot.state.session_id;
+  actionBusy = true; mutation++; lastError = ''; render();
+  try {
+    const result = await api('set_interaction_mode', {session_id, mode});
+    if (snapshot?.state?.session_id === session_id) snapshot.state.interaction_mode = result.interaction_mode;
+    return result.interaction_mode;
+  } catch (error) { lastError = error.message; throw error; }
+  finally { mutation++; actionBusy = false; render(); }
+}
+export async function setDefaultLiveInteractionMode(mode) {
+  if (!['Chat', 'Agent'].includes(mode)) throw new Error('Допустимы только режимы Chat и Agent.');
+  const result = await api('set_default_interaction_mode', {mode});
+  if (snapshot?.state) snapshot.state.default_interaction_mode = result.default_interaction_mode;
+  notifyTelemetry();
+  return result.default_interaction_mode;
 }
 async function refreshSnapshot() { snapshot = await api('snapshot'); notifyTelemetry(); }
 export function resetResourceTimer() {
@@ -199,6 +225,29 @@ export async function synthesizeLiveSpeech(text, voice = '') {
 }
 export async function listLiveSkills() { return (await api('skills')).skills; }
 export async function getLiveSkillDocument(skill_id) { return (await api('skill_document', {skill_id})).document; }
+export async function getLiveDictionaryStatus() { return (await api('dictionary_status')).dictionary; }
+async function dictionaryMutation(action, fields = {}) {
+  if (!online || actionBusy || snapshot?.active || auxiliaryBusy() || uncertain())
+    throw new Error('Дождитесь завершения текущего действия и проверки состояния чата.');
+  actionBusy = true; mutation++; render();
+  try {
+    const result = await api(action, fields);
+    await refreshSnapshot();
+    return result.dictionary;
+  } finally { mutation++; actionBusy = false; render(); }
+}
+export async function installLiveDictionary(restore = false) {
+  return dictionaryMutation('dictionary_install', {confirmed:true, restore});
+}
+export async function setLiveDictionaryEnabled(enabled) {
+  return dictionaryMutation('dictionary_set_enabled', {enabled});
+}
+export async function uninstallLiveDictionary() {
+  return dictionaryMutation('dictionary_uninstall', {confirmed:true});
+}
+export async function lookupLiveDictionary(query) {
+  return (await api('dictionary_lookup', {query})).result;
+}
 export async function listLiveWorkspaceFiles(session_id = snapshot?.state?.session_id) {
   return api('workspace_files', {session_id});
 }
@@ -234,8 +283,9 @@ function statusText() {
 }
 export function liveChatPage() {
   return `<div class="chat-screen" id="b1-chat">
-    <div class="chat-header"><div><span class="page-kicker">РАБОЧЕЕ ПРОСТРАНСТВО</span><h1>Чат</h1><p>Локальный агент · работа с реальными данными</p></div>
-    <div class="chat-actions"><button type="button" class="button-quiet" id="b1-new">Новый чат</button></div></div>
+    <div class="chat-header"><div><span class="page-kicker">РАБОЧЕЕ ПРОСТРАНСТВО</span><h1>Чат</h1><p id="b1-mode-description">Выберите Chat или Agent для этого чата.</p></div>
+    <div class="chat-actions"><div class="b1-mode-switch" role="group" aria-label="Режим чата"><button type="button" data-chat-mode="Chat" aria-pressed="false">Chat</button><button type="button" data-chat-mode="Agent" aria-pressed="false">Agent</button></div><button type="button" class="button-quiet" id="b1-new">Новый чат</button></div></div>
+    <p class="b1-migration-note" id="b1-migration-note" hidden>Старые вызовы субагента и Reviewer сохранены только как история; автоматическое продолжение отменено владельцем.</p>
     <div class="demo-banner"><strong>Подключено к ядру</strong><span>Команды и инструменты могут изменять файлы. Workspace не является песочницей ОС.</span></div>
     <div class="b1-live-status" id="b1-provider" role="status">Проверка KoboldCpp…</div>
     <div class="b1-live-status" id="b1-status" role="status">Подключение…</div>
@@ -243,11 +293,15 @@ export function liveChatPage() {
     <nav class="b1-live-history" id="b1-sessions" aria-label="История чатов"></nav>
     <div class="message-list" id="b1-history" aria-live="polite"></div>
     <div id="b1-active-details"></div>
-    <details class="thinking" id="b1-thought" hidden><summary>Размышление</summary><pre class="b1-live-pre"></pre></details>
+    <details class="thinking b1-private-thinking" id="b1-thought" hidden><summary><svg aria-hidden="true"><use href="#i-thinking-brain"></use></svg>Обработка запроса</summary><p>Внутренние рассуждения модели не отображаются.</p></details>
     <div class="composer-wrap"><form id="b1-composer" class="interactive-composer">
-      <div class="b1-file-controls"><label for="b1-file">Прикрепить файлы</label><input type="file" id="b1-file" multiple><div id="b1-files" aria-live="polite"></div><details><summary>Файлы, сохранённые в этом чате</summary><div id="b1-saved-files"></div></details></div>
       <textarea id="b1-prompt" rows="2" maxlength="30000" placeholder="Напишите сообщение…" aria-label="Текст сообщения"></textarea>
-      <div class="b1-live-actions"><button type="button" id="b1-stop" class="button-quiet" disabled>Остановить</button>
+      <div class="b1-file-controls">
+        <input type="file" id="b1-file" multiple hidden aria-label="Выбрать файлы для вложения">
+        <div id="b1-files" aria-live="polite"></div>
+        <details><summary>Файлы, сохранённые в этом чате</summary><div id="b1-saved-files"></div></details>
+      </div>
+      <div class="b1-live-actions"><button type="button" id="b1-attach" class="button-quiet b1-attach-button" aria-label="Прикрепить файлы" title="Прикрепить файлы"><svg aria-hidden="true"><use href="#i-attachment"></use></svg><span>Прикрепить</span></button><button type="button" id="b1-stop" class="button-quiet" disabled>Остановить</button>
       <button type="submit" id="b1-send" class="send-button" aria-label="Отправить сообщение">➜</button></div>
     </form><div class="composer-note">Ответы и разрешения обрабатываются локальным ядром</div></div>
     <dialog class="b1-live-dialog" id="b1-permission"><h2>Подтвердите действие</h2><p id="b1-why"></p><pre id="b1-command"></pre><pre id="b1-risk"></pre><p>Проверьте действие. Разрешённое выполнение не изолировано операционной системой.</p><button type="button" id="b1-deny" class="button-quiet">Отклонить</button><button type="button" id="b1-allow" class="button-quiet">Разрешить один раз</button></dialog>
@@ -274,15 +328,15 @@ function renderDetails(node, details = {}) {
     box.append(summary, pre); node.append(box);
   };
   if (details.reasoning) add('reasoning', 'Размышление', details.reasoning);
-  if (details.review) add('review', 'Проверка Reviewer · не гарантия истинности', details.review);
+  if (details.review) add('review', 'Архивный результат Reviewer · миграция отменена', details.review);
   (details.tools || []).forEach((tool, i) => {
     const name = String(tool.name || 'инструмент');
-    const title = name === 'run_agent' ? 'Субагент' : `Инструмент: ${name}`;
+    const title = name === 'run_agent' ? 'Архивный вызов субагента · отменён владельцем' : `Инструмент: ${name}`;
     const status = String(tool.status || '');
     const input = name === 'run_agent'
       ? `ЗАДАЧА\n${String(tool.args?.task || 'Не указана')}`
       : JSON.stringify(tool.args || {}, null, 2);
-    const output = name === 'run_agent' && tool.result ? `РЕЗУЛЬТАТ СУБАГЕНТА\n${tool.result}` : tool.result;
+    const output = name === 'run_agent' && tool.result ? `ИСТОРИЧЕСКИЙ РЕЗУЛЬТАТ (не возобновляется)\n${tool.result}` : tool.result;
     add(`tool-${i}`, `${title} · ${status}`, [input, tool.streamText, output].filter(Boolean).join('\n\n'));
   });
   const u = details.usage || {};
@@ -415,18 +469,32 @@ function render() {
   notifyTelemetry();
   if (!byId('b1-chat')) return;
   setPlainText(byId('b1-status'), statusText());
+  const selectedMode = snapshot?.state?.interaction_mode === 'Agent' ? 'Agent' : 'Chat';
+  document.querySelectorAll('[data-chat-mode]').forEach(button => {
+    const active = button.dataset.chatMode === selectedMode;
+    if (button.getAttribute('aria-pressed') !== String(active)) button.setAttribute('aria-pressed', String(active));
+    button.disabled = !online || actionBusy || auxiliaryBusy() || uncertain();
+  });
+  setPlainText(byId('b1-mode-description'), selectedMode === 'Chat'
+    ? 'Chat: только переписка и поддерживаемые вложения; инструменты и фоновые задачи выключены.'
+    : 'Agent: разрешены только включённые для этого чата инструменты и навыки.');
+  byId('b1-migration-note').hidden = snapshot?.state?.agent_migration?.delegation_reviewer !== 'owner-cancelled';
   const locked = !online || actionBusy || Boolean(snapshot?.active) || auxiliaryBusy() || uncertain();
   byId('b1-send').disabled = locked;
   byId('b1-new').disabled = locked || stagedFiles.length > 0;
   byId('b1-file').disabled = locked;
+  byId('b1-attach').disabled = locked;
   const files = byId('b1-files');
-  const fileKey = JSON.stringify(stagedFiles.map(f => [f.full_path, f.vision]));
+  const fileKey = JSON.stringify(stagedFiles.map(f => [f.full_path, f.vision, f.file.size]));
   if (files._fileKey !== fileKey) {
     files._fileKey = fileKey; files.replaceChildren();
     stagedFiles.forEach((file, index) => {
-      const row = document.createElement('div');
-      const label = document.createElement('span'); label.textContent = `${file.name} · ${file.vision ? 'vision + путь' : 'только путь'} `;
-      const remove = document.createElement('button'); remove.type = 'button'; remove.dataset.removeAttachment = String(index); remove.textContent = 'Убрать из очереди';
+      const row = document.createElement('div'); row.className = 'b1-file-card';
+      const label = document.createElement('span'); label.className = 'b1-file-name';
+      label.textContent = `${file.name} · ${formatFileSize(file.file.size)} · ${file.vision ? 'изображение доступно модели' : 'путь к файлу'}`;
+      const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'button-quiet';
+      remove.dataset.removeAttachment = String(index); remove.textContent = 'Убрать из сообщения';
+      remove.setAttribute('aria-label', `Убрать «${file.name}» из очереди сообщения`);
       row.append(label, remove); files.append(row);
     });
   }
@@ -454,8 +522,40 @@ function render() {
     byId('b1-status').after(warning);
   } else if (!snapshot.active?.answer_truncated && warning) warning.remove();
   renderDetails(byId('b1-active-details'), {tools:snapshot.active?.tools || [], usage:snapshot.active?.usage || {}});
-  const thought = byId('b1-thought'); thought.hidden = !snapshot.active?.reasoning;
-  setPlainText(thought.querySelector('pre'), snapshot.active?.reasoning || '');
+  const thought = byId('b1-thought');
+  thought.hidden = !(snapshot.active?.reasoning || snapshot.active?.tools?.length || snapshot.active?.permission || snapshot.active?.model_error);
+  const info = thought.querySelector('.b1-activity-items');
+  if (info) info.replaceChildren();
+  else {
+    const list = document.createElement('div'); list.className = 'b1-activity-items';
+    thought.append(list);
+  }
+  const entries = thought.querySelector('.b1-activity-items');
+  for (const tool of snapshot.active?.tools || []) {
+    const detail = document.createElement('details'); detail.className = 'b1-activity-tool';
+    const summary = document.createElement('summary');
+    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); icon.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', tool.name === 'run_command' ? '#i-terminal' : '#i-file-view'); icon.append(use);
+    summary.append(icon, document.createTextNode(`${tool.name || 'Инструмент'} · ${tool.status || 'выполняется'}`));
+    detail.append(summary);
+    const pre = document.createElement('pre'); pre.className = 'b1-live-pre';
+    const parts = [tool.args && Object.keys(tool.args).length ? JSON.stringify(tool.args, null, 2) : '', tool.streamText || '', tool.result || ''].filter(Boolean);
+    setPlainText(pre, parts.join('\\n\\n'));
+    if (parts.length) detail.append(pre);
+    entries.append(detail);
+  }
+  if (snapshot.active?.permission) {
+    const approval = document.createElement('p'); approval.className = 'b1-activity-approval';
+    approval.textContent = `Ожидается ваше решение: ${snapshot.active.permission.why || 'требуется подтверждение операции.'}`;
+    entries.append(approval);
+  }
+  if (snapshot.active?.model_error) {
+    const error = document.createElement('p'); error.className = 'b1-activity-error'; error.textContent = snapshot.active.model_error; entries.append(error);
+  }
+  if (snapshot.active?.interrupted) {
+    const stopped = document.createElement('p'); stopped.textContent = 'Ход остановлен.'; entries.append(stopped);
+  }
   const dialog = byId('b1-permission'), permission = snapshot.active?.permission;
   if (permission) {
     setPlainText(byId('b1-why'), permission.why || '');
@@ -575,6 +675,68 @@ async function operation(action, fields = {}) {
 }
 export async function newLiveChat() { await operation('create'); }
 
+async function uploadChatFiles(fileList) {
+  const chosen = Array.from(fileList || []);
+  if (!chosen.length || !online || actionBusy || snapshot?.active || auxiliaryBusy() || uncertain() || !snapshot?.state?.session_id) return;
+  const queuedBytes = stagedFiles.reduce((total, item) => total + (Number(item.file?.size) || 0), 0);
+  const chosenBytes = chosen.reduce((total, file) => total + (Number(file.size) || 0), 0);
+  if (chosen.length + stagedFiles.length > 20 || chosen.some(file => file.size > 25 * 1024 * 1024)
+      || chosenBytes + queuedBytes > 100 * 1024 * 1024) {
+    lastError = 'Лимит вложений в сообщении: 20 файлов, 25 МБ на файл, 100 МБ всего.'; render(); return;
+  }
+  const sid = snapshot.state.session_id;
+  if (stagedFiles.some(file => file.session_id !== sid)) {
+    lastError = 'Очередь относится к другому чату. Уберите вложения перед переключением.'; render(); return;
+  }
+  actionBusy = true; mutation++; lastError = ''; render();
+  let requestSent = false;
+  try {
+    const form = new FormData(); chosen.forEach(file => form.append('files', file, file.name));
+    // A write is never retried after its outcome becomes ambiguous.
+    sessionStorage.setItem(uncertaintyKey, 'upload');
+    requestSent = true;
+    const response = await fetch('/api/b1-upload', {
+      method:'POST', headers:{'X-CSRF-Token':csrf, 'X-Desktop-Session':sid}, body:form,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      // These responses are issued before the server writes any selected file.
+      if ([400, 403, 409].includes(response.status)) {
+        sessionStorage.removeItem(uncertaintyKey);
+        lastError = data.error || `Загрузка не выполнена (HTTP ${response.status}).`;
+        online = true;
+        return;
+      }
+      throw new Error('Неизвестный результат загрузки. Проверьте сохранённые файлы; повтора не будет.');
+    }
+    if (data.session_id !== sid || !Array.isArray(data.files))
+      throw new Error('Неизвестный результат загрузки. Проверьте сохранённые файлы; повтора не будет.');
+    sessionStorage.removeItem(uncertaintyKey);
+    for (const record of data.files) {
+      const file = chosen[record.index]; if (!file || !record.full_path) continue;
+      const existingImages = stagedFiles.filter(item => item.vision);
+      const vision = !!record.mime_type && snapshot?.state?.vision_enabled && snapshot?.state?.allow_images !== false
+        && file.size <= 12 * 1024 * 1024 && existingImages.length < 10
+        && existingImages.reduce((total, item) => total + item.file.size, 0) + file.size <= 40 * 1024 * 1024;
+      stagedFiles.push({session_id:sid, file, name:record.actual_name, full_path:record.full_path,
+        mime_type:record.mime_type, vision});
+    }
+    lastError = data.failed?.length
+      ? `Не удалось сохранить файлов: ${data.failed.length}.`
+      : data.session_metadata_saved === false
+        ? 'Файлы записаны, но список не удалось сохранить в истории чата.' : '';
+    await refreshSnapshot();
+    if (data.files.length) notifyWorkspaceChanged(sid);
+  } catch (error) {
+    if (requestSent && uncertain()) {
+      online = false;
+      lastError = 'Неизвестен результат загрузки. Проверьте историю и папку этого чата; автоматически повторять запрос нельзя.';
+    } else {
+      online = false;
+      lastError = error?.message || 'Не удалось загрузить файлы. Проверьте соединение с ядром.';
+    }
+  } finally { mutation++; actionBusy = false; render(); }
+}
 if (desktopLive) {
   document.addEventListener('selectionchange', () => { if (snapshot) render(); });
   document.addEventListener('submit', async (event) => {
@@ -612,37 +774,44 @@ if (desktopLive) {
     } catch (_) { /* Unknown outcome: only a read-only snapshot can recover it. */ }
     finally { mutation++; online = completed; actionBusy = false; render(); }
   });
-  document.addEventListener('change', async event => {
+  document.addEventListener('change', event => {
     if (event.target.id !== 'b1-file') return;
     const chosen = Array.from(event.target.files || []); event.target.value = '';
-    if (!chosen.length || !online || actionBusy || snapshot?.active || auxiliaryBusy() || uncertain() || !snapshot?.state?.session_id) return;
-    if (chosen.length > 20 || chosen.some(f => f.size > 25 * 1024 * 1024) || chosen.reduce((n,f) => n + f.size, 0) > 100 * 1024 * 1024) { lastError = 'Лимит: 20 файлов, 25 МБ на файл, 100 МБ на загрузку.'; render(); return; }
-    const sid = snapshot.state.session_id;
-    if (stagedFiles.some(f => f.session_id !== sid)) { lastError = 'Очередь относится к другому чату.'; render(); return; }
-    actionBusy = true; mutation++; lastError = ''; render();
-    try {
-      const form = new FormData(); chosen.forEach(file => form.append('files', file, file.name));
-      sessionStorage.setItem(uncertaintyKey, 'upload');
-      const response = await fetch('/api/b1-upload', {method:'POST', headers:{'X-CSRF-Token':csrf, 'X-Desktop-Session':sid}, body:form});
-      const data = await response.json();
-      if (!response.ok || data.session_id !== sid || !Array.isArray(data.files)) throw new Error('Неизвестный результат загрузки');
-      sessionStorage.removeItem(uncertaintyKey);
-      for (const record of data.files) {
-        const file = chosen[record.index]; if (!file || !record.full_path) continue;
-        const existingImages = stagedFiles.filter(f => f.vision);
-        const vision = !!record.mime_type && snapshot?.state?.vision_enabled && snapshot?.state?.allow_images !== false && file.size <= 12 * 1024 * 1024 && existingImages.length < 10 && existingImages.reduce((n,f) => n + f.file.size, 0) + file.size <= 40 * 1024 * 1024;
-        stagedFiles.push({session_id:sid, file, name:record.actual_name, full_path:record.full_path, mime_type:record.mime_type, vision});
-      }
-      lastError = data.failed?.length ? `Не удалось сохранить файлов: ${data.failed.length}.` : data.session_metadata_saved === false ? 'Файлы записаны, но список файлов не удалось сохранить в истории.' : '';
-      await refreshSnapshot();
-      if (data.files.length) notifyWorkspaceChanged(sid);
-    } catch (_) { online = false; }
-    finally { mutation++; actionBusy = false; render(); }
+    void uploadChatFiles(chosen);
+  });
+  document.addEventListener('click', event => {
+    if (event.target.closest('#b1-attach') && !actionBusy) byId('b1-file')?.click();
+  });
+  document.addEventListener('dragover', event => {
+    if (!event.target.closest('#b1-composer') || !Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+    event.preventDefault(); byId('b1-composer')?.classList.add('drag-over');
+  });
+  document.addEventListener('dragleave', event => {
+    const composer = byId('b1-composer');
+    if (composer && !composer.contains(event.relatedTarget)) composer.classList.remove('drag-over');
+  });
+  document.addEventListener('drop', event => {
+    if (!event.target.closest('#b1-composer')) return;
+    byId('b1-composer')?.classList.remove('drag-over');
+    const files = Array.from(event.dataTransfer?.files || []);
+    if (!files.length) return;
+    event.preventDefault(); void uploadChatFiles(files);
+  });
+  document.addEventListener('paste', event => {
+    if (event.target.id !== 'b1-prompt') return;
+    const items = Array.from(event.clipboardData?.items || []).filter(item => item.kind === 'file');
+    const files = items.map(item => item.getAsFile()).filter(Boolean);
+    if (!files.length) return; // Preserve ordinary text paste.
+    event.preventDefault(); void uploadChatFiles(files);
   });
   document.addEventListener('click', async (event) => {
     if (event.target.dataset.removeAttachment !== undefined && !actionBusy) { stagedFiles.splice(Number(event.target.dataset.removeAttachment), 1); render(); return; }
+    const modeButton = event.target.closest('[data-chat-mode]');
     const id = event.target.id;
-    if (id === 'b1-new') await newLiveChat();
+    if (modeButton && !modeButton.disabled) {
+      try { await setLiveInteractionMode(modeButton.dataset.chatMode); }
+      catch (_) { /* status text is refreshed in render() */ }
+    } else if (id === 'b1-new') await newLiveChat();
     else if (event.target.dataset.b1Session) await operation('select', {session_id:event.target.dataset.b1Session});
     else if (id === 'b1-ack' && online && !actionBusy && !snapshot?.active) {
       sessionStorage.removeItem(uncertaintyKey); stagedFiles = []; lastError = ''; render();

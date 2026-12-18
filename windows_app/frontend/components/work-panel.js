@@ -4,7 +4,7 @@ import { desktopLive, liveTelemetry } from "../services/desktop-live.js";
 import { demoFiles } from "../services/demo-data.js";
 
 const tabs = [
-  ["context", "Контекст"],
+  ["context", "Обзор"],
   ["files", "Файлы"],
   ["changes", "Изменения"],
   ["preview", "Просмотр"],
@@ -12,55 +12,59 @@ const tabs = [
   ["resources", "Ресурсы"],
 ];
 function realPanel() {
-  const {provider, resources, snapshot, elapsed, contextSize, generationHistory} = liveTelemetry();
+  const {provider, resources, snapshot, elapsed, contextSize} = liveTelemetry();
   const samples = resources?.samples || [], last = samples.at(-1) || {};
-  const num = (v, suffix = '') => typeof v === 'number' && Number.isFinite(v) ? `${v.toFixed(1)}${suffix}` : 'Недоступно';
-  const gb = (v) => typeof v === 'number' ? `${(v / 1073741824).toFixed(1)} ГБ` : 'Недоступно';
-  const pair = (a,b) => typeof a === 'number' && typeof b === 'number' ? `${(a/1073741824).toFixed(1)} / ${(b/1073741824).toFixed(1)} ГБ` : 'Недоступно';
-  const row = (label,value) => `<div class="panel-row"><span>${escapeHtml(label)}</span><strong>${escapeHtml(String(value))}</strong></div>`;
+  const messages = Array.isArray(snapshot?.state?.messages) ? snapshot.state.messages : [];
+  const assistant = messages.filter(message => message?.role === 'assistant');
+  const lastAssistant = assistant.at(-1) || {};
   const active = snapshot?.active;
-  const current = snapshot?.active?.usage || snapshot?.state?.messages?.filter(m => m.role === 'assistant').at(-1)?.details?.usage || {};
+  const lastUsage = active?.usage || lastAssistant?.details?.usage || {};
+  const lastMetrics = lastAssistant?.details?.metrics || active?.metrics || {};
+  const finite = value => typeof value === 'number' && Number.isFinite(value);
+  const display = value => value === null || value === undefined || value === '' ? 'Неизвестно' : String(value);
+  const num = (value, suffix = '') => finite(value) ? `${value.toFixed(1)}${suffix}` : 'Неизвестно';
+  const gb = value => finite(value) ? `${(value / 1073741824).toFixed(1)} ГБ` : 'Неизвестно';
+  const pair = (used, total) => finite(used) && finite(total)
+    ? `${(used / 1073741824).toFixed(1)} / ${(total / 1073741824).toFixed(1)} ГБ` : 'Неизвестно';
+  const row = (label, value) => `<div class="panel-row"><span>${escapeHtml(label)}</span><strong>${escapeHtml(display(value))}</strong></div>`;
+  const usage = key => Number.isSafeInteger(lastUsage[key]) && lastUsage[key] >= 0 ? String(lastUsage[key]) : 'Не передано';
+  const usageTotal = key => {
+    let total = 0, found = 0;
+    for (const message of assistant) {
+      const value = message?.details?.usage?.[key];
+      if (Number.isSafeInteger(value) && value >= 0) { total += value; found++; }
+    }
+    if (!found) return 'Не передано';
+    return found === assistant.length ? String(total) : `Частично: ${total} из ${found} ответов`;
+  };
+  const path = String(snapshot?.state?.workspace_dir || '');
+  const pathBlock = path
+    ? `<code class="chat-workspace-path" id="live-chat-workspace-path">${escapeHtml(path)}</code><div class="chat-path-actions"><button type="button" id="live-chat-open-folder" data-session-id="${escapeHtml(snapshot?.state?.session_id || '')}">Открыть папку</button><button type="button" id="live-chat-copy-path">Копировать путь</button></div><p id="live-chat-path-status" role="status" aria-live="polite"></p>`
+    : '<p class="muted">Путь текущего чата пока не передан.</p>';
+  const currentTps = active?.live_metrics?.current_tps;
+  const speedFresh = finite(currentTps) && performance.now() - (active.live_metrics._receivedAt || 0) < 3000;
+  const speed = speedFresh ? `~${currentTps.toFixed(1)} ток/с по usage` : 'Не передана';
+  const enabled = state.settings.resourceMetrics || {};
+  const rows = [
+    enabled.cpu && ['CPU', num(last.cpu_percent, '%')],
+    enabled.ram && ['RAM', pair(last.ram_used, last.ram_total)],
+    enabled.gpu && ['GPU', num(last.gpu_percent, '%')],
+    enabled.vram && ['VRAM', pair(last.vram_used, last.vram_total)],
+    enabled.shared && ['Shared GPU', gb(last.shared_gpu_bytes)],
+    enabled.temp && ['Температура', num(last.gpu_temp_c, ' °C')],
+    enabled.power && ['GPU мощность', num(last.gpu_watts, ' Вт')],
+  ].filter(Boolean);
+  const hasResourceSample = rows.some(([, value]) => value !== 'Неизвестно');
   let body;
   if (state.rightTab === 'files') {
-    body = `<div class="panel-block live-workspace-files"><p class="muted">Только файлы рабочего каталога текущего чата. Просмотр — до 128 КиБ UTF-8 текста, без редактирования; секретные файлы и служебные каталоги скрыты. Это не песочница ОС.</p><button type="button" class="button-quiet" id="live-files-refresh">Обновить список</button><label class="search-field"><span>Поиск</span><input id="live-files-search" type="search" aria-label="Поиск файлов текущего чата" placeholder="Имя файла"></label><p id="live-files-status" role="status">Загрузка списка…</p><div id="live-files-list" class="live-file-list" aria-label="Файлы текущего чата"></div><section id="live-file-preview" class="preview-content" aria-live="polite"><strong>Предпросмотр</strong><p>Выберите UTF-8 текстовый файл.</p></section></div>`;
+    body = `<div class="panel-block live-workspace-files"><p class="muted">Файлы только рабочего каталога текущего чата. Просмотр — до 128 КиБ UTF-8 текста, без редактирования; секретные файлы и служебные каталоги скрыты. Это не песочница ОС.</p><button type="button" class="button-quiet" id="live-files-refresh">Обновить список</button><label class="search-field"><span>Поиск</span><input id="live-files-search" type="search" aria-label="Поиск файлов текущего чата" placeholder="Имя файла"></label><p id="live-files-status" role="status">Загрузка списка…</p><div id="live-files-list" class="live-file-list" aria-label="Файлы текущего чата"></div><section id="live-file-preview" class="preview-content" aria-live="polite"><strong>Предпросмотр</strong><p>Выберите UTF-8 текстовый файл.</p></section></div>`;
   } else if (state.rightTab === 'resources') {
-    const graph = (key, total) => {
-      const points = samples.map((item,i) => {
-        const value = item[key], base = total ? item[total] : 100;
-        return typeof value === 'number' && typeof base === 'number' && base > 0
-          ? `${(i/119*240).toFixed(1)},${(40-Math.max(0,Math.min(100,100*value/base))*.4).toFixed(1)}` : null;
-      });
-      if (!points.some(Boolean)) return '<span class="muted">Нет данных</span>';
-      // Keep gaps separate: missing readings are not zero.
-      const segments = []; let segment = [];
-      for (const point of points) {
-        if (point) segment.push(point);
-        else if (segment.length) { segments.push(segment.join(' ')); segment = []; }
-      }
-      if (segment.length) segments.push(segment.join(' '));
-      return `<svg class="resource-graph" viewBox="0 0 240 40" role="img" aria-label="История показателя">${segments.map(line => `<polyline fill="none" stroke="#88c79a" stroke-width="2" points="${line}"/>`).join('')}</svg>`;
-    };
-    const speedGraph = () => {
-      const values = generationHistory.filter(value => typeof value === 'number' && Number.isFinite(value));
-      if (!values.length) return '<span class="muted">Нет точных счётчиков usage во время потока</span>';
-      const scale = Math.max(1, ...values); let segment = []; const segments = [];
-      generationHistory.forEach((value, i) => {
-        if (typeof value === 'number' && Number.isFinite(value)) segment.push(`${(i/119*240).toFixed(1)},${(40-value/scale*40).toFixed(1)}`);
-        else if (segment.length) { segments.push(segment.join(' ')); segment = []; }
-      });
-      if (segment.length) segments.push(segment.join(' '));
-      return `<svg class="resource-graph" viewBox="0 0 240 40" role="img" aria-label="История скорости по счётчику токенов">${segments.map(line => `<polyline fill="none" stroke="#88c79a" stroke-width="2" points="${line}"/>`).join('')}</svg><small>Шкала: до ${scale.toFixed(1)} ток/с</small>`;
-    };
-    const enabled = state.settings.resourceMetrics;
-    const graphRows = [['cpu','CPU','cpu_percent'], ['ram','RAM','ram_used','ram_total'], ['gpu','GPU','gpu_percent'], ['vram','VRAM','vram_used','vram_total'], ['shared','Shared GPU','shared_gpu_bytes','ram_total']];
-    body = `<div class="panel-block"><p>История до 120 секунд. Показатели собираются раз в секунду; интервал в настройках управляет обновлением отображения. Shared входит в RAM; Compute — максимальная загрузка одного двигателя.</p>${enabled.cpu ? row('CPU',num(last.cpu_percent,'%')) + row('Частота CPU',num(last.cpu_mhz,' МГц')) : ''}${enabled.ram ? row('RAM',pair(last.ram_used,last.ram_total)) : ''}${enabled.gpu ? row('GPU',num(last.gpu_percent,'%')) : ''}${enabled.compute ? row('Compute: самый загруженный движок',num(last.gpu_compute_percent,'%')) : ''}${enabled.vram ? row('VRAM',pair(last.vram_used,last.vram_total)) : ''}${enabled.shared ? row('Shared GPU',gb(last.shared_gpu_bytes)) : ''}${enabled.temp ? row('Температура',num(last.gpu_temp_c,' °C')) : ''}${enabled.power ? row('GPU мощность',num(last.gpu_watts,' Вт')) : ''}${enabled.app ? '<p>Процесс Ai-lokai</p>' + row('RAM процесса',gb(last.app_ram_bytes)) + row('CPU процесса',num(last.app_cpu_percent,'%')) : ''}${graphRows.filter(([key]) => enabled[key]).map(([,label,key,total]) => `<div class="resource-chart"><span>${label}</span>${graph(key,total)}</div>`).join('')}${enabled.speed ? `<div class="resource-chart"><span>Скорость генерации по usage</span>${speedGraph()}</div>` : ''}</div>`;
+    body = `<div class="panel-block"><h3>Последний ответ</h3>${row('Промпт-токены', usage('prompt_tokens'))}${row('Токены ответа', usage('completion_tokens'))}${row('Всего токенов', usage('total_tokens'))}${row('Thinking-токены', usage('reasoning_tokens'))}${row('Длительность', finite(lastMetrics.elapsed_seconds) ? `${lastMetrics.elapsed_seconds.toFixed(2)} с` : active && finite(elapsed) ? `${elapsed.toFixed(1)} с · выполняется` : 'Не передана')}${row('Первый фрагмент', finite(lastMetrics.first_chunk_seconds) ? `${lastMetrics.first_chunk_seconds.toFixed(2)} с · не TTFT` : 'Не передан')}<h3>Текущий чат</h3>${row('Ответов', assistant.length)}${row('Промпт-токены · сумма', usageTotal('prompt_tokens'))}${row('Токены ответа · сумма', usageTotal('completion_tokens'))}${row('Всего токенов · сумма', usageTotal('total_tokens'))}${row('Лимит контекста сервера', finite(contextSize) ? `${contextSize} токенов` : 'Не сообщён')}${row('Последняя скорость', speed)}</div>`;
   } else {
-    const limit = current.prompt_tokens, completion = current.completion_tokens;
-    const total = current.total_tokens;
-    const used = Number.isInteger(total) && Number.isInteger(contextSize) && total <= contextSize ? total : null;
-    body = `<div class="panel-block">${row('Модель сервера',provider?.model_id || (provider?.ready ? 'Имя не сообщено' : 'Не подключена'))}${row('Идентификатор запроса',snapshot?.state?.connection?.model || 'Неизвестно')}${row('Провайдер','Локальный KoboldCpp API')}${row('Размер контекста',contextSize ?? 'Не сообщён')}${row('Занятый контекст (последний запрос)',used ?? 'Недоступно')}${row('Свободный контекст (оценка)',used !== null ? contextSize-used : 'Неизвестно')}${row('Токены промпта',typeof limit === 'number' ? limit : 'Недоступно')}${row('Рабочая папка',snapshot?.state?.workspace_dir || 'Неизвестно')}${row('Генерация',active ? 'Выполняется' : 'Не выполняется')}${row('Время хода', active && elapsed !== null ? `${elapsed.toFixed(1)} с` : '—')}${row('Инструменты',active?.tools?.filter(t => t.status === 'running').map(t => t.name).join(', ') || 'Нет активных')}${row('Разрешения',active?.permission ? 'Ожидается ответ' : 'Нет ожидающих')}${row('Токены ответа',typeof completion === 'number' ? completion : 'Недоступно')}${row('Токены Thinking',typeof current.reasoning_tokens === 'number' ? current.reasoning_tokens : 'Недоступно')}${row('Текущая скорость',typeof active?.live_metrics?.current_tps === 'number' && performance.now() - active.live_metrics._receivedAt < 3000 ? `~${active.live_metrics.current_tps.toFixed(1)} ток/с по usage` : 'Недоступно')}${row('Скорость промпта', 'Недоступно')}${row('TTFT токена', 'Недоступно')}${row('Лимит ответа',snapshot?.state?.generation_limit ?? 'Серверный предел неизвестен')}<form id="b2-limit"><label>Лимит следующего ответа <input id="b2-limit-value" type="number" min="1" max="131072" placeholder="Не задан" value="${snapshot?.state?.generation_limit ?? ''}"></label><button type="submit" class="button-quiet">Сохранить</button><p class="muted">Пустое поле: предел сервера неизвестен; настройки KoboldCpp не меняются.</p></form></div>`;
+    body = `<div class="panel-block"><h3>Папка этого чата</h3>${pathBlock}<h3>Состояние</h3>${row('Модель', provider?.ready ? provider.model_id || 'Имя не сообщено' : 'Сервер недоступен')}${row('Генерация', active ? 'Выполняется' : snapshot?.terminal?.status || 'Ожидание')}${row('Сообщений', messages.length)}${row('Инструмент', active?.tools?.filter(tool => tool.status === 'running').map(tool => tool.name).join(', ') || 'Нет активных')}${row('Подтверждение', active?.permission ? 'Ожидается в чате' : 'Нет ожидающих')}</div>`;
   }
-  return `<div class="panel-heading"><div><span class="eyebrow">РАБОЧАЯ ОБЛАСТЬ</span><h2>Панель</h2></div><button class="icon-button" data-action="toggle-right" aria-label="Свернуть правую панель">${icon('close')}</button></div><div class="panel-tabs" role="tablist">${[['context','Контекст'],['files','Файлы'],['resources','Ресурсы']].map(([id,label]) => `<button role="tab" aria-selected="${state.rightTab === id}" data-tab="${id}">${label}</button>`).join('')}</div>${body}`;
+  const quick = `<div class="chat-quick-metrics"><span>Контекст сервера <strong>${escapeHtml(finite(contextSize) ? `${contextSize} токенов` : 'неизвестно')}</strong></span><span>Скорость <strong>${escapeHtml(speed)}</strong></span>${hasResourceSample ? rows.filter(([, value]) => value !== 'Неизвестно').slice(0, 3).map(([label, value]) => `<span>${escapeHtml(label)} <strong>${escapeHtml(value)}</strong></span>`).join('') : '<span class="muted">Ресурсы пока не переданы.</span>'}</div><details class="chat-resource-details"><summary>Подробные ресурсы</summary>${hasResourceSample ? rows.map(([label,value]) => row(label,value)).join('') : '<p class="muted">Локальное ядро пока не передало показатели оборудования; отсутствующие значения не считаются нулевыми.</p>'}</details>`;
+  return `<div class="panel-heading"><div><span class="eyebrow">ТЕКУЩИЙ ЧАТ</span><h2>Данные чата</h2></div><button class="icon-button" data-action="toggle-right" aria-label="Закрыть данные чата">${icon('close')}</button></div><div class="panel-tabs" role="tablist" aria-label="Данные чата">${[['context','Обзор'],['files','Файлы'],['resources','Статистика']].map(([id,label]) => `<button role="tab" aria-selected="${state.rightTab === id}" data-tab="${id}" class="${state.rightTab === id ? 'active' : ''}">${label}</button>`).join('')}</div>${body}${quick}`;
 }
 export function workPanel() {
   if (desktopLive) return realPanel();
@@ -86,5 +90,5 @@ export function workPanel() {
       body = `<div class="panel-block"><span class="section-label">РЕСУРСЫ</span>${["CPU", "RAM", "GPU", "VRAM", "Диск"].map((name) => `<div class="panel-row"><span>${name}</span><strong>Неизвестно</strong></div>`).join("")}<p class="muted">Мониторинг оборудования пока не подключён.</p></div>`;
       break;
   }
-  return `<div class="panel-heading"><div><span class="eyebrow">РАБОЧАЯ ОБЛАСТЬ</span><h2>Панель</h2></div><button class="icon-button" data-action="toggle-right" aria-label="Свернуть правую панель">${icon("close")}</button></div><div class="panel-tabs" role="tablist">${tabs.map(([id, label]) => `<button role="tab" aria-selected="${state.rightTab === id}" data-tab="${id}" class="${state.rightTab === id ? "active" : ""}">${label}</button>`).join("")}</div>${label}${body}`;
+  return `<div class="panel-heading"><div><span class="eyebrow">РАБОЧАЯ ОБЛАСТЬ</span><h2>Данные чата</h2></div><button class="icon-button" data-action="toggle-right" aria-label="Закрыть данные чата">${icon("close")}</button></div><div class="panel-tabs" role="tablist">${tabs.map(([id, label]) => `<button role="tab" aria-selected="${state.rightTab === id}" data-tab="${id}" class="${state.rightTab === id ? "active" : ""}">${label}</button>`).join("")}</div>${label}${body}`;
 }

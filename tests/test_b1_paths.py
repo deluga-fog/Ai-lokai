@@ -58,7 +58,6 @@ class PathsTests(unittest.TestCase):
             code = """import json,agent,pick_model,one_click,web_app
 print(json.dumps({
  'pid':[str(agent.AGENT_PID_FILE),str(pick_model.AGENT_PID_FILE),str(one_click.AGENT_PID)],
- 'review':[str(agent.REVIEWER_CONFIG_FILE),str(pick_model.REVIEWER_CONFIG_FILE),str(one_click.REVIEWER_CONFIG)],
  'primary':[str(agent.PRIMARY_SERVER_STATE_FILE),str(pick_model.PRIMARY_STATE_FILE),str(agent.RUNTIME_PATHS.legacy_file('primary_server.conf'))],
  'vision':[str(agent.VISION_MODE_FILE),str(pick_model.VISION_FILE)],
  'permission':str(agent.PERMISSIONS_FILE), 'program':str(agent.AGENT_DIR),
@@ -66,7 +65,7 @@ print(json.dumps({
 }))"""
             result = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, check=True)
             values = json.loads(result.stdout)
-            for name in ('pid', 'review', 'primary', 'vision'):
+            for name in ('pid', 'primary', 'vision'):
                 self.assertEqual(len(set(values[name])), 1, (name, values[name]))
             self.assertEqual(Path(values['permission']), Path(values['program']) / 'permissions.json')
             self.assertEqual(Path(values['snapshot']), data / 'snapshots')

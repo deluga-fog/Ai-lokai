@@ -5,6 +5,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[2]
 FILES = ('B21_BUILD_RU.md', 'B2_1_STATUS_RU.md', 'desktop_exe.py', 'desktop_data.py', 'desktop_telemetry.py',
          'windows_gpu_counters.py', 'b2_launch.py', 'agent.py', 'web_app.py', 'web_ui.html',
+         'windows_app/tests/verify_fix4_011.py',
          'workspace_ops.py', 'workspace_metrics.py', 'arena_security.py', 'project_policy.py',
          'runtime_paths.py', 'pick_model.py', 'launcher_common.py', 'blender_tools.py',
          'blender_render.py', 'blender_inspect.py', 'LICENSE')
@@ -12,7 +13,7 @@ FILES = ('B21_BUILD_RU.md', 'B2_1_STATUS_RU.md', 'desktop_exe.py', 'desktop_data
 # modules explicit so a future refactor cannot silently drop them from the EXE.
 PYINSTALLER_HIDDEN_IMPORTS = (
     'windows_app.backend.adapter', 'windows_app.backend.model_lifecycle',
-    'windows_app.backend.blender_lifecycle',
+    'windows_app.backend.blender_lifecycle', 'windows_app.backend.optional_dictionary',
     'pick_model', 'launcher_common', 'runtime_paths', 'desktop_telemetry',
     'windows_gpu_counters', 'psutil', 'pynvml',
 )

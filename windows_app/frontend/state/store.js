@@ -7,11 +7,11 @@ const KEY = document.querySelector('meta[name="b1-csrf"]') ? "ai-lokai-desktop-l
 
 export const defaults = {
   sidebarOpen: true,
-  rightOpen: true,
+  rightOpen: false,
   sidebarWidth: 238,
   rightWidth: 310,
   scale: 100,
-  textSize: 14,
+  textSize: 16,
   reducedMotion: false,
   wrapCode: false,
   enterSends: true,
@@ -98,7 +98,7 @@ export function clamp(value, min, max, fallback) {
 export function applySettings() {
   const s = state.settings;
   s.scale = clamp(s.scale, 80, 150, 100);
-  s.textSize = clamp(s.textSize, 11, 24, 14);
+  s.textSize = clamp(s.textSize, 14, 24, 16);
   s.sidebarWidth = clamp(s.sidebarWidth, 190, 330, 238);
   s.rightWidth = clamp(s.rightWidth, 260, 480, 310);
   const root = document.documentElement;

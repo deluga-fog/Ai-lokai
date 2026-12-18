@@ -1,6 +1,4 @@
 """Registry consistency in legacy modes, not project isolation or module installation."""
-import json
-import tempfile
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -53,22 +51,11 @@ class RegistryTests(unittest.TestCase):
             self.assertIn('не установлен', result)
             handler.assert_not_called()
 
-    def test_subagent_stale_blender_call_is_denied(self):
-        stale = '<tool>' + json.dumps({'name':'blender','args':{'action':'versions'}}) + '</tool>'
-        seen = []
-        def fake_model(_base, _model, messages, **kwargs):
-            seen.append(list(messages))
-            return stale if len(seen) == 1 else 'готово'
-        with tempfile.TemporaryDirectory() as path, \
-             mock.patch.object(agent, 'PROMPT_MODE', False), \
-             mock.patch.object(agent, 'BLENDER_MODE', False), \
-             mock.patch.object(agent, '_INTERRUPTED', {'flag':False}), \
-             mock.patch.object(agent, 'RUNTIME', {'base_url':'', 'model':'fake', 'yolo':False}), \
-             mock.patch.object(agent, 'call_model', side_effect=fake_model), \
-             mock.patch.object(agent, 'tool_blender') as handler:
-            self.assertEqual(agent.tool_run_agent('тест', path), 'готово')
-            self.assertIn('только в режиме Blender', str(seen[1]))
-            handler.assert_not_called()
+    def test_stale_subagent_request_is_owner_cancelled_without_launching_a_model(self):
+        with mock.patch.object(agent, 'call_model', side_effect=AssertionError('child model must not launch')):
+            result = agent.run_tool({'name': 'run_agent', 'args': {'task': 'legacy request'}}, False)
+        self.assertIn('отменён владельцем миграции Fix4', result)
+        self.assertNotIn('run_agent', agent.TOOL_REGISTRY)
 
     def test_disabled_coding_is_not_in_prompt_schema_or_executed(self):
         with mock.patch.object(agent, 'PROMPT_MODE', False), \
@@ -83,25 +70,6 @@ class RegistryTests(unittest.TestCase):
             self.assertIn('программирование', prompt)
             result = agent.run_tool({'name':'run_command','args':{'command':'echo hi'}}, False)
             self.assertIn('отключён', result)
-            handler.assert_not_called()
-
-    def test_disabled_coding_restriction_propagates_to_subagent(self):
-        stale = '<tool>' + json.dumps({'name':'run_command','args':{'command':'echo hi'}}) + '</tool>'
-        seen = []
-        def fake_model(_base, _model, messages, **kwargs):
-            seen.append(list(messages))
-            return stale if len(seen) == 1 else 'готово'
-        with tempfile.TemporaryDirectory() as path, \
-             mock.patch.object(agent, 'PROMPT_MODE', False), \
-             mock.patch.object(agent, 'BLENDER_MODE', False), \
-             mock.patch.object(agent, '_INTERRUPTED', {'flag':False}), \
-             mock.patch.object(agent, 'RUNTIME', {'base_url':'', 'model':'fake', 'yolo':False}), \
-             mock.patch.object(agent, 'call_model', side_effect=fake_model), \
-             mock.patch.object(agent, 'tool_run_command') as handler, \
-             agent.session_tool_scope({'disabled_components':['coding']}):
-            self.assertEqual(agent.tool_run_agent('тест', path), 'готово')
-            self.assertNotIn('run_command', seen[0][0]['content'])
-            self.assertIn('отключён', str(seen[1]))
             handler.assert_not_called()
 
     def test_unavailable_vision_filtered_in_prompt_schema_skills_and_dispatch(self):
@@ -123,21 +91,6 @@ class RegistryTests(unittest.TestCase):
              mock.patch.object(agent, 'is_vision_enabled', return_value=True):
             self.assertIn('read_image', [x['function']['name'] for x in agent._tools_schema_for_mode()])
             self.assertIn('read_image/SKILL.md', agent.system_prompt_for_workspace(Path('/tmp')))
-
-    def test_subagent_does_not_advertise_unavailable_vision(self):
-        seen = []
-        def model(_base, _model, messages, **kwargs):
-            seen.append(messages[0]['content'])
-            return 'готово'
-        with tempfile.TemporaryDirectory() as path, \
-             mock.patch.object(agent, 'PROMPT_MODE', False), \
-             mock.patch.object(agent, 'is_vision_enabled', return_value=False), \
-             mock.patch.object(agent, '_INTERRUPTED', {'flag':False}), \
-             mock.patch.object(agent, 'RUNTIME', {'base_url':'', 'model':'fake', 'yolo':False}), \
-             mock.patch.object(agent, 'call_model', side_effect=model):
-            self.assertEqual(agent.tool_run_agent('тест', path), 'готово')
-        self.assertNotIn('read_image', seen[0])
-        self.assertIn('run_command', seen[0])
 
     def test_prompt_mode_is_restricted_in_both_schema_and_dispatch(self):
         with mock.patch.object(agent, 'PROMPT_MODE', True), \

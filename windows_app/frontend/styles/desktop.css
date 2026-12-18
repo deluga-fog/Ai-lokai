@@ -8,8 +8,10 @@
   --soft: #8c9690;
   --radius: 8px;
 }
+/* WebView2/Chromium maps CSS pixels to the Windows display DPI. The user UI
+   scale is applied once by the shell zoom below; do not also scale the root font. */
 html {
-  font-size: calc(13px * var(--ui-scale));
+  font-size: 13px;
 }
 body {
   overflow: hidden;

@@ -5,6 +5,8 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import re
+import stat
 import sys
 import threading
 import time
@@ -35,9 +37,14 @@ def claim_mutex():
 
 class DesktopNativeApi:
     """Native folder/file pickers; choosing a path never launches or copies anything."""
-    def __init__(self, webview_module):
+    def __init__(self, webview_module, manager=None, agent_core_module=None, *,
+                 platform_name=None, open_folder=None):
         self._webview = webview_module
+        self._manager = manager
+        self._agent_core = agent_core_module
         self._window = None
+        self._platform_name = platform_name or os.name
+        self._open_folder = open_folder
 
     def choose_model_directory(self):
         window = self._window
@@ -65,6 +72,43 @@ class DesktopNativeApi:
             return str(selected) if selected else ''
         except Exception:
             return ''
+
+    def open_chat_workspace(self, session_id):
+        """Open only the active chat's verified workspace in File Explorer."""
+        if self._platform_name != 'nt' or self._manager is None or self._agent_core is None:
+            return {'ok': False, 'message': 'Открытие папки доступно только в окне Desktop на Windows.'}
+        if not isinstance(session_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', session_id):
+            return {'ok': False, 'message': 'Некорректный идентификатор чата.'}
+        try:
+            with self._manager.lock:
+                session = self._manager.session
+                if str(session.get('id', '')) != session_id:
+                    return {'ok': False, 'message': 'Сначала выберите нужный чат.'}
+                root_value = session.get('workspace_root') or self._agent_core.AGENT_WORKSPACE_DIR
+                root = Path(root_value).expanduser()
+                workspace = Path(str(session.get('cwd', ''))).expanduser()
+                if not root.is_absolute() or not workspace.is_absolute():
+                    return {'ok': False, 'message': 'Папка чата не является абсолютным путём.'}
+                root_info = root.lstat()
+                work_info = workspace.lstat()
+                reparse = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+                if (not stat.S_ISDIR(root_info.st_mode) or stat.S_ISLNK(root_info.st_mode)
+                        or bool(getattr(root_info, 'st_file_attributes', 0) & reparse)
+                        or not stat.S_ISDIR(work_info.st_mode) or stat.S_ISLNK(work_info.st_mode)
+                        or bool(getattr(work_info, 'st_file_attributes', 0) & reparse)):
+                    return {'ok': False, 'message': 'Папка чата недоступна или является ссылкой.'}
+                resolved_root = root.resolve(strict=True)
+                resolved_workspace = workspace.resolve(strict=True)
+                if (resolved_workspace.parent != resolved_root or resolved_workspace.name != session_id
+                        or resolved_workspace != root / session_id):
+                    return {'ok': False, 'message': 'Папка не совпадает с рабочей папкой текущего чата.'}
+            opener = self._open_folder or getattr(os, 'startfile', None)
+            if not callable(opener):
+                return {'ok': False, 'message': 'Проводник Windows недоступен.'}
+            opener(str(resolved_workspace))
+            return {'ok': True, 'message': 'Папка текущего чата открыта.'}
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return {'ok': False, 'message': 'Не удалось открыть проверенную папку текущего чата.'}
 
 
 class DesktopBackend:
@@ -165,7 +209,7 @@ def main():
         url = backend.start()
         webview.settings['OPEN_EXTERNAL_LINKS_IN_BROWSER'] = False
         geometry = data / 'window.json'
-        native_api = DesktopNativeApi(webview)
+        native_api = DesktopNativeApi(webview, backend.manager, web_app.agent_core)
         window = webview.create_window('Ai-lokai', url, min_size=(800, 600), js_api=native_api,
                                        **_geometry(geometry))
         native_api._window = window

@@ -56,7 +56,7 @@ MAX_UPLOAD_BATCH_BYTES = 100 * 1024 * 1024
 MAX_UPLOAD_REQUEST_BYTES = MAX_UPLOAD_BATCH_BYTES + 1024 * 1024
 WORKSPACE_SIZE_CACHE_SECONDS = 10
 LOG_TAIL_BYTES = 512 * 1024
-LOG_PORTS = {5001, 5002}
+LOG_PORTS = {5001}
 ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
 PERMISSION_CHOICES = {"y", "a", "b", "n", "d"}
 MAX_TRANSLATION_TEXT = 8000
@@ -524,6 +524,7 @@ class WebManager:
                                                if saved_workspace["root"] else None)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 raise RuntimeError("Сохранённая папка рабочих пространств недоступна; данные не изменены.") from exc
+        self.default_interaction_mode = agent_core.default_chat_mode()
         self.session = self._initial_session(self.default_workspace_root)
         self._session_runtime = {}
         self._attach_session_runtime()
@@ -1554,8 +1555,36 @@ class WebManager:
                 if saved_bytes != data:
                     raise ValueError(f"Файл изображения {index} по указанному пути не совпадает с вложением.")
 
-            message_text = _message_with_attachment_paths(text, validated_attachments)
-            if len(message_text) > 30000:
+            request_context = agent_core.snapshot_session_context(self.session)
+            request_mode = request_context["interaction_mode"] if request_context else "Agent"
+            if request_mode == "Chat":
+                allowed_text_extensions = {".txt", ".md", ".csv", ".json", ".xml", ".yaml", ".yml", ".toml",
+                                           ".ini", ".log", ".py", ".js", ".ts", ".html", ".css", ".sql", ".sh",
+                                           ".bat", ".ps1", ".c", ".h", ".cpp", ".hpp", ".java", ".rs", ".go",
+                                           ".rb", ".php", ".swift", ".kt", ".r"}
+                image_paths = {str(validated_paths[str(Path(raw_path).resolve(strict=True))])
+                               for _mime, _data, raw_path in decoded_images if raw_path}
+                attachment_blocks, attachment_bytes = [], 0
+                for item in validated_attachments:
+                    file_path = Path(item["full_path"])
+                    if str(file_path) in image_paths:
+                        continue
+                    if file_path.suffix.lower() not in allowed_text_extensions:
+                        raise ValueError("В режиме Chat доступны только изображения и текстовые вложения поддерживаемых форматов.")
+                    relative = file_path.relative_to(workspace).as_posix()
+                    preview = agent_core.workspace_ops.read_workspace_preview(
+                        workspace, relative, max_bytes=64 * 1024)
+                    attachment_bytes += len(preview["text"].encode("utf-8"))
+                    if attachment_bytes > 256 * 1024:
+                        raise ValueError("Текстовые вложения в режиме Chat ограничены 256 КиБ на сообщение.")
+                    note = "\n[файл обрезан до 64 КиБ]" if preview["truncated"] else ""
+                    attachment_blocks.append(f"Вложение «{item['name']}» (текст):\n{preview['text']}{note}")
+                message_text = text
+                if attachment_blocks:
+                    message_text += ("\n\n" if message_text else "") + "\n\n".join(attachment_blocks)
+            else:
+                message_text = _message_with_attachment_paths(text, validated_attachments)
+            if len(message_text) > 30000 + 256 * 1024:
                 raise ValueError("Сообщение с путями вложений слишком длинное (лимит 30 000 символов).")
             content = message_text
             if decoded_images:
@@ -1577,6 +1606,7 @@ class WebManager:
             self.turn_start_index = len(messages)
             self.turn_prefix_digest = _history_prefix_digest(messages, old_len)
             self.turn_details = {
+                "interaction_mode": request_mode,
                 "reasoning": "", "tools": [], "reviews": [], "activity": [],
                 "_phase_started": time.monotonic(), "_turn_started": time.monotonic(),
                 "_active_thought_id": None, "_activity_counter": 0,
@@ -1601,7 +1631,7 @@ class WebManager:
             else:
                 event_cursor = 0
             self.active_request = (session_id, request_id)
-            thread = threading.Thread(target=self._run_turn, args=(self.active_request,), name="local-agent-turn", daemon=False)
+            thread = threading.Thread(target=self._run_turn, args=(self.active_request, request_context), name="local-agent-turn", daemon=False)
             self.turn_thread = thread
             session_id = str(self.session.get("id", ""))
 
@@ -1786,6 +1816,7 @@ class WebManager:
         user_hash = _hash_text(_ui_user_text(user_message))
         record = {
             "created": datetime.now().isoformat(timespec="seconds"),
+            "interaction_mode": str(details.get("interaction_mode") or "Agent"),
             "user_hash": user_hash,
             "answer_hash": _hash_text(answer) if answer else "",
             "reasoning": reasoning,
@@ -1799,16 +1830,17 @@ class WebManager:
         self.session.setdefault("ui_details", []).append(record)
         self.session["ui_details"] = self.session["ui_details"][-300:]
 
-    def _run_turn(self, identity):
+    def _run_turn(self, identity, request_context=None):
         with agent_core.web_request_scope(identity):
-            self._run_turn_owned()
+            self._run_turn_owned(request_context)
 
-    def _run_turn_owned(self):
+    def _run_turn_owned(self, request_context=None):
         error = ""
         try:
             workspace = agent_core._prepare_session_workspace(self.session)
             agent_core.chat_turn(self.base_url, self.model, self.session["messages"], self.yolo,
-                                 workspace_dir=workspace, session_context=self.session)
+                                 workspace_dir=workspace,
+                                 session_context=request_context or agent_core.snapshot_session_context(self.session))
         except Exception as exc:
             # Exception text can contain provider credentials or request data.
             error = f"{type(exc).__name__}: внутренняя ошибка агента"
@@ -1868,6 +1900,31 @@ class WebManager:
                     self.turn_thread = None
                     self.turn_details = None
                     self.active_request = None
+
+    def set_session_interaction_mode(self, session_id: str, mode: str):
+        if mode not in agent_core.CHAT_MODES:
+            raise ValueError("Допустимы только режимы Chat и Agent.")
+        with self.lock:
+            if str(self.session.get("id", "")) != session_id:
+                raise ValueError("Сначала выберите нужный чат.")
+            if (getattr(self, "translation_busy", False) or getattr(self, "voice_busy", False)
+                    or getattr(self, "blender_busy", False)):
+                raise RuntimeError("Нельзя менять режим во время другой операции с локальной моделью.")
+            previous = self.session.get("interaction_mode", "Chat")
+            self.session["interaction_mode"] = mode
+            # The active worker is appending to this transcript. Its final checkpoint persists the
+            # newly selected mode; do not race a second serializer against its live history.
+            if not self.busy and not agent_core.save_session(self.session):
+                self.session["interaction_mode"] = previous
+                raise OSError("Не удалось сохранить режим чата.")
+        return mode
+
+    def set_default_interaction_mode(self, mode: str):
+        if mode not in agent_core.CHAT_MODES:
+            raise ValueError("Допустимы только режимы Chat и Agent.")
+        with self.lock:
+            self.default_interaction_mode = agent_core.set_default_chat_mode(mode)
+        return self.default_interaction_mode
 
     def set_session_disabled_components(self, session_id: str, disabled: list[str]):
         return self._set_disabled_components(session_id, disabled, "disabled_components")
@@ -2127,7 +2184,6 @@ class WebManager:
                 model_label = (agent_core.RUNTIME_PATHS.legacy_file("last_model.txt")).read_text(encoding="utf-8", errors="replace").strip() or model_label
             except OSError:
                 pass
-        reviewer = agent_core._reviewer_config()
         mode = "Animagine · только промты" if agent_core.PROMPT_MODE else ("Blender" if agent_core.BLENDER_MODE else "обычный чат")
         workspace_dir = str(session.get("cwd", ""))
         workspace_size = self._workspace_size_cached(workspace_dir)
@@ -2156,16 +2212,16 @@ class WebManager:
             "generation_limit": agent_core.MAX_ANSWER_TOKENS if agent_core.MAX_ANSWER_TOKENS > 0 else None,
             "generation_options": dict(getattr(self, "generation_options", {})),
             "primary_port": 5001,
-            "reviewer_enabled": bool(reviewer.get("enabled")),
-            "reviewer_model": str(reviewer.get("model", "")),
-            "reviewer_port": int(reviewer.get("port", 5002)),
+            "interaction_mode": agent_core.normalize_chat_mode(session.get("interaction_mode")),
+            "default_interaction_mode": getattr(self, "default_interaction_mode", agent_core.default_chat_mode()),
+            "agent_migration": session.get("agent_migration", {}),
             "mode": mode,
             "allow_images": not agent_core.PROMPT_MODE,
         }
 
     def log_payload(self, port: int) -> dict:
         if port not in LOG_PORTS:
-            raise ValueError("Разрешены только логи портов 5001 и 5002.")
+            raise ValueError("Разрешён только лог основного сервера на порту 5001.")
         path = agent_core.RUNTIME_PATHS.logs / f"koboldcpp_{port}.log"
         try:
             stat = path.stat()
@@ -2565,6 +2621,16 @@ class RequestHandler(BaseHTTPRequestHandler):
                     result = adapter.skills()
                 elif action == "skill_document":
                     result = adapter.skill_document(data.get("skill_id", ""))
+                elif action == "dictionary_status":
+                    result = adapter.dictionary_status()
+                elif action == "dictionary_install":
+                    result = adapter.dictionary_install(data.get("confirmed", False), data.get("restore", False))
+                elif action == "dictionary_set_enabled":
+                    result = adapter.dictionary_set_enabled(data.get("enabled"))
+                elif action == "dictionary_uninstall":
+                    result = adapter.dictionary_uninstall(data.get("confirmed", False))
+                elif action == "dictionary_lookup":
+                    result = adapter.dictionary_lookup(data.get("query", ""))
                 elif action == "translate":
                     result = adapter.translate(data.get("text", ""), data.get("context", ""))
                 elif action == "local_models":
@@ -2598,6 +2664,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                               "root": self.manager.set_default_workspace_root(data.get("root"))}
                 elif action == "set_session_components":
                     result = adapter.set_session_disabled_components(data.get("session_id", ""), data.get("disabled"))
+                elif action == "set_interaction_mode":
+                    result = adapter.set_session_interaction_mode(data.get("session_id", ""), data.get("mode", ""))
+                elif action == "set_default_interaction_mode":
+                    result = adapter.set_default_interaction_mode(data.get("mode", ""))
                 elif action == "update_permission_policy":
                     result = adapter.update_permission_policy(data.get("operation", ""),
                                                               data.get("effect", ""), data.get("rule", ""))

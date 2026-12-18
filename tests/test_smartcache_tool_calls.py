@@ -30,7 +30,6 @@ class SmartCacheToolCallGuardTests(unittest.TestCase):
              mock.patch.object(agent, "_auto_compact", return_value=""), \
              mock.patch.object(agent, "_note_ctx"), \
              mock.patch.object(agent, "_restart_requested", return_value=False), \
-             mock.patch.object(agent, "_reviewer_config", return_value={"enabled": False}), \
              mock.patch.object(agent, "call_model", side_effect=fake_model), \
              mock.patch.object(agent, "run_tool") as run_tool, \
              mock.patch.object(agent, "INJECT", {"buf": bytearray(), "queue": [], "cut": False,

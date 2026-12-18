@@ -16,7 +16,7 @@ const steps = [
   ],
   [
     "Импорт существующей установки",
-    "Будет предложен неразрушающий импорт D:\\AI без повторной загрузки моделей.",
+    "Выбор существующей папки и проверка пути будут доступны только через подключённый менеджер; данные не перемещаются.",
   ],
   [
     "Локальные модели",
@@ -44,7 +44,7 @@ export function wizard() {
   const [title, text] = steps[step];
   const content =
     step === 1
-      ? `<label>Путь · демонстрация<input id="wizard-path" class="field" placeholder="Например, D:\\AI" value="${escapeHtml(state.wizardValues.path || "")}"></label>`
+      ? `<label>Путь · демонстрация<input id="wizard-path" class="field" placeholder="Абсолютный путь к существующей папке" value="${escapeHtml(state.wizardValues.path || "")}"></label>`
       : step === 6
         ? modulePicker(state.demoModules, state.demoProfile)
         : step === 5
