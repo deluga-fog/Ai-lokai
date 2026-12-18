@@ -2053,7 +2053,7 @@ class WebManager:
             session["ui_details"] = copy.deepcopy(self.session.get("ui_details", []))
             session["uploaded_files"] = copy.deepcopy(self.session.get("uploaded_files", []))
             busy = self.busy
-            translation_busy = self.translation_busy
+            translation_busy = bool(getattr(self, "translation_busy", False))
             voice_busy = bool(getattr(self, "voice_busy", False))
             active = self.active_request if busy else None
             details = self.turn_details or {}
@@ -2089,7 +2089,7 @@ class WebManager:
             session["ui_details"] = copy.deepcopy(self.session.get("ui_details", []))
             session["uploaded_files"] = copy.deepcopy(self.session.get("uploaded_files", []))
             busy = self.busy
-            translation_busy = self.translation_busy
+            translation_busy = bool(getattr(self, "translation_busy", False))
             voice_busy = bool(getattr(self, "voice_busy", False))
         return self._state_payload_for_session(session, busy, translation_busy, voice_busy)
 
