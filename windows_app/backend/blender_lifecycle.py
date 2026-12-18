@@ -145,6 +145,7 @@ class LocalBlenderLifecycle:
                 raise ValueError("Сначала выберите нужный чат.")
             with self._lock:
                 selected, invalid = self._read_selected_path()
+                render_settings, render_settings_invalid = self._read_render_settings()
                 executable_exists = bool(selected and _plain_file(Path(selected)))
                 job = None
                 if self._job and self._job.get("session_id") == current_session:
@@ -157,6 +158,8 @@ class LocalBlenderLifecycle:
                     "configured": bool(selected),
                     "executable_exists": executable_exists,
                     "configuration_invalid": bool(invalid),
+                    "render_settings": render_settings,
+                    "render_settings_invalid": bool(render_settings_invalid),
                     "busy": bool(getattr(self._manager, "blender_busy", False)),
                     "job": job,
                     "scope": "desktop_data_and_current_chat_workspace",

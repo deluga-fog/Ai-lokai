@@ -171,16 +171,8 @@ export async function getLiveBlenderStatus(session_id = snapshot?.state?.session
 export async function setLiveBlenderExecutable(session_id, path) {
   return (await api('set_blender_executable', {session_id, path})).blender;
 }
-export async function startLiveBlenderAction(session_id, args, confirmed) {
-  if (confirmed !== true) throw new Error('Для запуска требуется отдельное подтверждение.');
-  const result = await api('blender_start', {session_id, args, confirmed:true});
-  if (snapshot?.state?.session_id === session_id) snapshot.state.blender_busy = true;
-  notifyTelemetry();
-  return result;
-}
-export async function stopLiveBlenderAction(session_id, job_id, confirmed) {
-  if (confirmed !== true) throw new Error('Для остановки требуется отдельное подтверждение.');
-  return api('blender_stop', {session_id, job_id, confirmed:true});
+export async function setLiveBlenderRenderSettings(session_id, settings) {
+  return (await api('set_blender_render_settings', {session_id, settings})).render_settings;
 }
 export async function getLiveVoiceStatus() {
   const response = await fetch('/api/voice/status', {cache:'no-store'});

@@ -73,8 +73,13 @@ def _blender_policy_details(plan: dict) -> tuple[str, str]:
         description = ('Blender Python API\nФайл: ' + str(plan.get('blend') or '(новая сцена)')
                        + '\nКод:\n' + str(plan.get('code') or ''))
     elif action == 'render':
-        description = ('Blender атлас\nФайл: ' + str(plan['blend']) + '\nУровень: ' + plan['level']
-                       + '\nРакурсы: ' + ', '.join(plan['views']) + ' и все камеры сцены')
+        description = ('Blender preview-атлас\nФайл: ' + str(plan['blend']) + '\nДвижок: ' + plan['level']
+                       + '\nРакурсы: ' + ', '.join(plan['views']) + ' и все камеры сцены'
+                       + '\nНастройки пользователя: ' + json.dumps(plan['render_settings'], ensure_ascii=False))
+    elif action == 'final_render':
+        description = ('Отдельный финальный рендер с активной камеры сцены\nФайл: ' + str(plan['blend'])
+                       + '\nДвижок: ' + plan['level']
+                       + '\nНастройки пользователя: ' + json.dumps(plan['render_settings'], ensure_ascii=False))
     elif action == 'restore':
         description = 'Восстановить версию в новую копию\nID: ' + plan['version']
     elif action == 'snapshot':
@@ -232,8 +237,15 @@ class BackendAdapter:
             with self._manager.lock:
                 with session_tool_scope(self._manager.session):
                     capabilities = capability_report()
+                public = []
+                for item in capabilities:
+                    if item['available']:
+                        public.append(item)
+                    else:
+                        public.append({key: item.get(key) for key in
+                                       ('id', 'component', 'available', 'unavailable_reason', 'permission')})
                 return _ok(tools=[item['id'] for item in capabilities if item['available']],
-                           capabilities=capabilities, scope='session_model_schemas', project_isolation=False)
+                           capabilities=public, scope='session_model_schemas', project_isolation=False)
         return _call(collect)
 
     def skills(self):
@@ -248,7 +260,9 @@ class BackendAdapter:
     def skill_document(self, skill_id: str):
         def read():
             import agent
-            result = agent.desktop_skill_document(skill_id)
+            with self._manager.lock:
+                with agent.session_tool_scope(self._manager.session):
+                    result = agent.desktop_skill_document(skill_id)
             return _ok(document=result, content_type="text/plain; charset=utf-8")
         return _call(read)
 
@@ -342,6 +356,27 @@ class BackendAdapter:
                            scope='desktop_data_only')
         return _model_call(save)
 
+    def set_blender_render_settings(self, session_id: str, settings: dict):
+        def save():
+            import agent
+            with self._manager.lock:
+                current_id = str(self._manager.session.get('id', ''))
+                if not isinstance(session_id, str) or not session_id or session_id != current_id:
+                    return _error('session_mismatch', 'Сначала выберите нужный чат.')
+                with agent.session_tool_scope(self._manager.session):
+                    if agent._component_disabled('blender'):
+                        return _error('component_disabled', 'Blender отключён для этого чата политикой сессии или проекта.')
+                if not agent._blender_component_present():
+                    return _error('component_not_installed', 'Поддержка Blender отсутствует в этой поставке Desktop.')
+                if (self._manager.busy or self._manager.translation_busy
+                        or getattr(self._manager, 'voice_busy', False)
+                        or getattr(self._manager, 'blender_busy', False)):
+                    raise RuntimeError('Дождитесь завершения текущей операции.')
+                normalized = self._blender_lifecycle().set_render_settings(settings)
+                return _ok(render_settings=normalized, user_data_touched=False,
+                           chats_touched=False, scope='desktop_data_only')
+        return _model_call(save)
+
     def start_blender_action(self, session_id: str, args: dict, confirmed: bool = False):
         def start():
             import agent
@@ -370,11 +405,12 @@ class BackendAdapter:
                 action = args.get('action')
                 if not isinstance(action, str):
                     raise ValueError('Укажите действие Blender.')
-                needs_executable = action in {'python', 'render', 'inspect', 'snapshot_packed'}
+                needs_executable = action in {'python', 'render', 'final_render', 'inspect', 'snapshot_packed'}
                 executable = lifecycle.executable(required=needs_executable)
                 prepare_executable = executable or Path('blender.exe')
                 workspace = Path(agent._prepare_session_workspace(session)).resolve(strict=True)
-                plan = blender_tools.prepare(dict(args), workspace, prepare_executable)
+                plan = blender_tools.prepare(dict(args), workspace, prepare_executable,
+                                             render_settings=lifecycle.render_settings())
                 command, klass = _blender_policy_details(plan)
                 policy = agent._load_policy()
                 for rule in list(agent.DEFAULT_DENY) + policy['deny']:

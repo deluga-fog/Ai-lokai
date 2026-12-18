@@ -1,4 +1,4 @@
-import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, setDefaultLiveInteractionMode, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveLocalModels, planLiveLocalModel, setLiveModelDirectory, getLiveModelServerStatus, startLiveLocalModel, stopLiveLocalModel, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, listLiveWorkspaceFiles, readLiveWorkspaceFile, stopLiveTurn, getLiveVoiceStatus, transcribeLiveVoice, synthesizeLiveSpeech, getLiveContext, compactLiveContext, getLiveSearchDiagnostics, getLiveBlenderStatus, setLiveBlenderExecutable, startLiveBlenderAction, stopLiveBlenderAction, getLiveDictionaryStatus, installLiveDictionary, setLiveDictionaryEnabled, uninstallLiveDictionary, lookupLiveDictionary } from "./services/desktop-live.js";
+import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, setDefaultLiveInteractionMode, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveLocalModels, planLiveLocalModel, setLiveModelDirectory, getLiveModelServerStatus, startLiveLocalModel, stopLiveLocalModel, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, listLiveWorkspaceFiles, readLiveWorkspaceFile, stopLiveTurn, getLiveVoiceStatus, transcribeLiveVoice, synthesizeLiveSpeech, getLiveContext, compactLiveContext, getLiveSearchDiagnostics, getLiveBlenderStatus, setLiveBlenderExecutable, setLiveBlenderRenderSettings, getLiveDictionaryStatus, installLiveDictionary, setLiveDictionaryEnabled, uninstallLiveDictionary, lookupLiveDictionary } from "./services/desktop-live.js";
 import {
   state,
   defaults,
@@ -65,6 +65,7 @@ function renderShell() {
   renderContent();
   renderPanel();
   setupResizers();
+  if (desktopLive) refreshLiveBlenderGate();
 }
 function liveSettings() {
   const {snapshot, provider} = liveTelemetry();
@@ -414,67 +415,46 @@ function liveLocalModelsPage() {
 function liveBlenderPage() {
   const {snapshot} = liveTelemetry();
   const sessionId = snapshot?.state?.session_id || '';
+  const settings = (mode, width, height, samples, denoise, device, seconds) => `<div class="blender-setting-grid" data-blender-settings="${mode}">
+    <label>Ширина, px<input name="${mode}.width" type="number" min="${mode === 'preview' ? 128 : 256}" max="${mode === 'preview' ? 2048 : 8192}" value="${width}"></label>
+    <label>Высота, px<input name="${mode}.height" type="number" min="${mode === 'preview' ? 128 : 256}" max="${mode === 'preview' ? 2048 : 8192}" value="${height}"></label>
+    <label>Разрешение, %<input name="${mode}.resolution_percentage" type="number" min="10" max="100" value="100"></label>
+    <label>Samples<input name="${mode}.samples" type="number" min="1" max="4096" value="${samples}"></label>
+    <label>Cycles device<select name="${mode}.device"><option value="CPU" ${device === 'CPU' ? 'selected' : ''}>CPU</option><option value="GPU">GPU (если поддерживается Blender)</option></select></label>
+    <label class="blender-setting-check"><input name="${mode}.denoise" type="checkbox" ${denoise ? 'checked' : ''}> Denoise для Cycles</label>
+    <label>Лимит операции, секунд<input name="${mode}.time_limit_seconds" type="number" min="15" max="1800" value="${seconds}"></label>
+  </div>`;
   return `<section class="section-screen live-blender">
-    <h1>Blender · текущий чат</h1>
-    <p>Desktop использует только путь к уже установленному <code>blender.exe</code>; он не скачивает Blender. Выбор пути сам по себе не запускает программу. Каждая операция, включая просмотр версий и отмену задачи, требует отдельного подтверждения.</p>
+    <h1>Blender · настройки модуля</h1>
+    <p>Здесь выбираются установленный Blender и отдельные пользовательские лимиты preview/final. Само действие инициирует Agent из чата: preview добавляет стандартные ракурсы и все камеры в подписанный атлас; final создаёт отдельный PNG активной камеры сцены. Движок и режим выбирает агент, но устройство и качество — только эти настройки.</p>
     <section class="settings-card">
-      <h2>Выбор исполняемого файла</h2>
-      <p>Путь хранится в настройках Desktop, а не в проекте. Проверяется обычный файл с именем <code>blender.exe</code>; версия и совместимость не проверяются до запуска.</p>
+      <h2>Подключение</h2>
+      <p>Путь хранится только в данных Desktop. Выбор не запускает Blender и не проверяет версию; приложение ничего не скачивает.</p>
       <form id="live-blender-executable-form">
-        <label for="live-blender-executable">Абсолютный путь</label>
-        <input id="live-blender-executable" name="path" type="text" maxlength="4000" autocomplete="off" placeholder="Абсолютный путь к уже установленному blender.exe">
+        <label for="live-blender-executable">Абсолютный путь к установленному blender.exe</label>
+        <input id="live-blender-executable" name="path" type="text" maxlength="4000" autocomplete="off" placeholder="Абсолютный путь к blender.exe">
         <div class="live-blender-actions"><button type="button" id="live-blender-executable-browse">Выбрать файл…</button><button type="submit" id="live-blender-executable-save">Сохранить путь</button><button type="button" id="live-blender-executable-clear">Сбросить путь</button></div>
       </form>
       <p id="live-blender-status" role="status" aria-live="polite">Чтение состояния…</p>
       <button type="button" id="live-blender-refresh">Обновить статус</button>
       <p id="live-blender-session">Текущий чат: ${escapeHtml(sessionId || 'загрузка…')}</p>
     </section>
+    <form class="settings-card" id="live-blender-settings-form">
+      <h2>Preview · атлас</h2>
+      <p>Качество применяется независимо от final. Размеры preview ограничены до 4 мегапикселей; device действует только для Cycles.</p>
+      ${settings('preview', 512, 512, 16, false, 'CPU', 300)}
+      <h2>Final · активная камера сцены</h2>
+      <p>Сохраняется отдельный PNG (не атлас). Размеры final ограничены до 32 мегапикселей; device действует только для Cycles.</p>
+      ${settings('final', 1920, 1080, 64, true, 'CPU', 1800)}
+      <button type="submit" id="live-blender-settings-save">Сохранить настройки Blender</button>
+      <p id="live-blender-settings-status" role="status" aria-live="polite">Загрузка пользовательских настроек…</p>
+    </form>
     <section class="settings-card">
-      <h2>Подтверждаемая операция</h2>
-      <form id="live-blender-action-form">
-        <label for="live-blender-action">Операция</label>
-        <select id="live-blender-action" name="action">
-          <option value="inspect">Данные сцены без рендера</option>
-          <option value="render">Создать рендер-атлас</option>
-          <option value="python">Выполнить Blender Python API</option>
-          <option value="snapshot">Сохранить копию .blend</option>
-          <option value="snapshot_packed">Упаковать ресурсы и сохранить копию</option>
-          <option value="restore">Восстановить версию в новую копию</option>
-          <option value="versions">Показать версии этого чата</option>
-        </select>
-        <label class="live-blender-field" data-blender-blend-field>Файл .blend (относительный путь от папки чата или абсолютный путь)
-          <input id="live-blender-blend" name="blend" type="text" maxlength="4000" autocomplete="off" placeholder="scene.blend">
-        </label>
-        <p id="live-blender-blend-help" hidden>Для Python API поле можно оставить пустым: тогда будет создана новая пустая сцена.</p>
-        <label class="live-blender-field" data-blender-python-field hidden>Python-код Blender (до 12 000 символов)
-          <textarea id="live-blender-code" name="code" rows="8" maxlength="12000" spellcheck="false" placeholder="print(bpy.data.filepath)"></textarea>
-        </label>
-        <div class="live-blender-field" data-blender-render-field hidden>
-          <label for="live-blender-level">Уровень рендера</label>
-          <select id="live-blender-level" name="level"><option value="solid">Solid</option><option value="eevee">Eevee</option><option value="cycles">Cycles</option></select>
-          <label for="live-blender-views">Ракурсы, через запятую</label>
-          <input id="live-blender-views" name="views" type="text" maxlength="300" value="front,back,left,right,top">
-        </div>
-        <label class="live-blender-field" data-blender-version-field hidden>ID версии из списка этого чата
-          <input id="live-blender-version" name="version" type="text" maxlength="32" autocomplete="off" placeholder="32 шестнадцатеричных символа">
-        </label>
-        <button type="submit" id="live-blender-prepare" disabled>Проверить детали и запросить подтверждение</button>
-      </form>
-      <p>Выполнение запускается только из подтверждения ниже. Код Blender — не песочница ОС: он может читать и менять файлы вне папки чата. Даже обычные действия с абсолютным путём могут затронуть внешние файлы.</p>
+      <h2>Ограничения и выполнение</h2>
+      <p>Каждая операция запускается только через Agent в чате и требует действующее подтверждение. Stop текущего хода отменяет принадлежащий запрос; статус и результаты видны в чате и «Фоновых задачах».</p>
+      <p>Исходная сцена не перезаписывается ради preview/final. Отсутствующая активная камера или недоступный движок завершают операцию ошибкой без подмены атласа.</p>
+      <p>Blender Python и абсолютные пути к сценам не изолированы операционной системой; код и выбранные сцены могут обращаться к файлам вне workspace.</p>
     </section>
-    <section class="settings-card">
-      <h2>Задача текущего чата</h2>
-      <p id="live-blender-job" role="status" aria-live="polite">Активной задачи нет или статус загружается.</p>
-      <button type="button" id="live-blender-stop" disabled>Подтвердить остановку</button>
-      <pre id="live-blender-result" hidden></pre>
-    </section>
-    <dialog class="b1-live-dialog" id="live-blender-confirm">
-      <h2 id="live-blender-confirm-title">Подтвердите операцию Blender</h2>
-      <p>Проверьте точные параметры. Ничего не будет запущено, пока вы не отметите подтверждение и не нажмёте кнопку.</p>
-      <pre id="live-blender-confirm-details" class="b1-live-pre"></pre>
-      <label class="live-blender-ack"><input type="checkbox" id="live-blender-confirm-ack"> Я проверил детали и отдельно разрешаю это действие для указанного чата.</label>
-      <div class="live-blender-actions"><button type="button" id="live-blender-confirm-cancel">Не выполнять</button><button type="button" id="live-blender-confirm-accept" disabled>Подтвердить и выполнить</button></div>
-    </dialog>
   </section>`;
 }
 function formatLocalGiB(value) {
@@ -606,203 +586,109 @@ async function mountLiveLocalModels() {
   if (contentScroller) contentScroller.scrollTop = scrollTop;
   await refreshLocalModelServerStatus();
 }
-let liveBlenderPollTimer = null;
-let liveBlenderActionInFlight = false;
-let liveBlenderPendingConfirmation = null;
 function liveBlenderSessionId() { return liveTelemetry().snapshot?.state?.session_id || ''; }
-function liveBlenderActionNeedsExecutable(action) {
-  return ['python', 'render', 'inspect', 'snapshot_packed'].includes(action);
+function liveBlenderUiAllowed() {
+  const snapshot = liveTelemetry().snapshot;
+  const disabled = new Set(snapshot?.state?.effective_disabled_components || []);
+  return !disabled.has('blender') && window.currentLiveBlenderStatus?.component_installed !== false;
 }
-function syncLiveBlenderFields() {
-  const action = document.getElementById('live-blender-action')?.value || 'inspect';
-  const blend = document.querySelector('[data-blender-blend-field]');
-  const python = document.querySelector('[data-blender-python-field]');
-  const render = document.querySelector('[data-blender-render-field]');
-  const version = document.querySelector('[data-blender-version-field]');
-  const blendHelp = document.getElementById('live-blender-blend-help');
-  if (blend) blend.hidden = !['python','render','inspect','snapshot','snapshot_packed'].includes(action);
-  if (blendHelp) blendHelp.hidden = action !== 'python';
-  if (python) python.hidden = action !== 'python';
-  if (render) render.hidden = action !== 'render';
-  if (version) version.hidden = action !== 'restore';
-  updateLiveBlenderControls();
+function syncLiveModuleNavigation() {
+  if (!desktopLive) return;
+  const item = app.querySelector('.desktop-nav [data-page="blender"]');
+  if (item) item.hidden = !liveBlenderUiAllowed();
+  if (!liveBlenderUiAllowed() && state.page === 'blender') {
+    state.page = 'chat';
+    renderContent();
+  }
 }
 function updateLiveBlenderControls() {
   const status = window.currentLiveBlenderStatus;
   const snapshot = liveTelemetry().snapshot;
-  const state = snapshot?.state || {};
-  const action = document.getElementById('live-blender-action')?.value || 'inspect';
-  const otherBusy = Boolean(state.busy || state.translation_busy || state.voice_busy);
-  const jobRunning = status?.job?.status === 'running';
-  const busy = liveBlenderActionInFlight || otherBusy || Boolean(status?.busy) || jobRunning;
-  const hasExecutable = Boolean(status?.configured && status?.executable_exists);
-  const executableRequired = liveBlenderActionNeedsExecutable(action);
-  const canRun = Boolean(status?.component_available && liveBlenderSessionId() && !busy
-    && (!executableRequired || hasExecutable));
-  const prepare = document.getElementById('live-blender-prepare');
-  if (prepare) prepare.disabled = !canRun;
-  const stop = document.getElementById('live-blender-stop');
-  if (stop) stop.disabled = !jobRunning || liveBlenderActionInFlight;
-  for (const id of ['live-blender-executable-browse','live-blender-executable-save','live-blender-executable-clear']) {
+  const stateSnapshot = snapshot?.state || {};
+  const busy = Boolean(snapshot?.active || stateSnapshot.busy || stateSnapshot.translation_busy
+    || stateSnapshot.voice_busy || stateSnapshot.blender_busy || status?.busy);
+  const enabled = Boolean(status?.component_available && !busy);
+  for (const id of ['live-blender-executable','live-blender-executable-browse',
+                    'live-blender-executable-save','live-blender-executable-clear',
+                    'live-blender-settings-save']) {
     const control = document.getElementById(id);
-    if (control) control.disabled = !status || busy;
+    if (control) control.disabled = !status || !enabled;
   }
-  const ack = document.getElementById('live-blender-confirm-ack');
-  const accept = document.getElementById('live-blender-confirm-accept');
-  if (accept) accept.disabled = !ack?.checked || liveBlenderActionInFlight;
+  const settingsForm = document.getElementById('live-blender-settings-form');
+  if (settingsForm) for (const field of settingsForm.elements) field.disabled = !status || !enabled;
+  const refresh = document.getElementById('live-blender-refresh');
+  if (refresh) refresh.disabled = !status;
 }
-function liveBlenderActionLabel(action) {
-  return ({inspect:'Данные сцены без рендера', render:'Рендер-атлас', python:'Blender Python API',
-    snapshot:'Копия .blend', snapshot_packed:'Упаковка ресурсов и копия',
-    restore:'Восстановление в новую копию', versions:'Список версий'})[action] || action;
+function populateLiveBlenderSettings(settings) {
+  const form = document.getElementById('live-blender-settings-form');
+  if (!form || form.dataset.settingsLoaded === '1') return;
+  for (const mode of ['preview','final']) {
+    const values = settings?.[mode] || {};
+    for (const key of ['width','height','resolution_percentage','samples','time_limit_seconds','device','denoise']) {
+      const field = form.elements.namedItem(`${mode}.${key}`);
+      if (!field || values[key] === undefined) continue;
+      if (key === 'denoise') field.checked = Boolean(values[key]);
+      else field.value = String(values[key]);
+    }
+  }
+  form.dataset.settingsLoaded = '1';
 }
-function liveBlenderConfirmationDetails(action, args, sessionId) {
-  const state = liveTelemetry().snapshot?.state || {};
-  const status = window.currentLiveBlenderStatus || {};
-  const lines = [
-    `Действие: ${liveBlenderActionLabel(action)}`,
-    `ID текущего чата: ${sessionId}`,
-    `Рабочая папка чата: ${state.workspace_dir || 'не сообщена'}`,
-    `Выбранный blender.exe: ${status.executable || 'не выбран'}`,
-    `Параметры, отправляемые ядру:\n${JSON.stringify(args, null, 2)}`,
-  ];
-  if (action === 'python') lines.push('Выполняется произвольный Blender Python. Он может читать и изменять файлы вне папки чата; это не песочница ОС.');
-  else if (action === 'render') lines.push('Будет запущен Blender; результаты рендера сохраняются в папке рабочего пространства текущего чата. Входной абсолютный путь может быть вне неё.');
-  else if (action === 'inspect') lines.push('Будет запущен Blender для чтения указанной сцены и записи отчёта в папку текущего чата.');
-  else if (action === 'snapshot' || action === 'snapshot_packed') lines.push('Создаётся отдельная версия в папке текущего чата; исходная сцена не перезаписывается. Упаковка поддерживает не все типы внешних ресурсов.');
-  else if (action === 'restore') lines.push('Сохранённая версия будет скопирована в новый файл; исходная версия не перезаписывается.');
-  else if (action === 'versions') lines.push('Операция только читает каталог версий текущего чата.');
-  lines.push('Путь к приложению не является границей безопасности. Проверки и разрешения ОС остаются вне этого инструмента.');
-  return lines.join('\n\n');
-}
-function showLiveBlenderConfirmation(kind, sessionId, args = null, jobId = '') {
-  const dialog = document.getElementById('live-blender-confirm');
-  const details = document.getElementById('live-blender-confirm-details');
-  const title = document.getElementById('live-blender-confirm-title');
-  const ack = document.getElementById('live-blender-confirm-ack');
-  const accept = document.getElementById('live-blender-confirm-accept');
-  if (!dialog || !details || !title || !ack || !accept || dialog.open) return false;
-  liveBlenderPendingConfirmation = {kind, sessionId, args, jobId};
-  title.textContent = kind === 'stop' ? 'Подтвердите остановку Blender' : 'Подтвердите операцию Blender';
-  const activeJob = window.currentLiveBlenderStatus?.job;
-  details.textContent = kind === 'stop'
-    ? `Запросить остановку задачи ${jobId} (${liveBlenderActionLabel(activeJob?.action || 'Blender')}) для чата ${sessionId}. Уже выполненные изменения не откатываются; временные файлы могут остаться.`
-    : liveBlenderConfirmationDetails(args.action, args, sessionId);
-  ack.checked = false;
-  accept.textContent = kind === 'stop' ? 'Подтвердить остановку' : 'Подтвердить и выполнить';
-  accept.disabled = true;
-  dialog.showModal();
-  return true;
+async function refreshLiveBlenderGate() {
+  try {
+    const status = await getLiveBlenderStatus();
+    window.currentLiveBlenderStatus = status;
+    syncLiveModuleNavigation();
+    updateLiveBlenderControls();
+    return status;
+  } catch (_) { return null; }
 }
 async function refreshLiveBlenderStatus() {
   const target = document.getElementById('live-blender-status');
   if (!target?.isConnected) return;
-  if (liveBlenderPollTimer) { clearTimeout(liveBlenderPollTimer); liveBlenderPollTimer = null; }
+  const sessionText = document.getElementById('live-blender-session');
+  const settingsText = document.getElementById('live-blender-settings-status');
   try {
-    const sessionId = liveBlenderSessionId();
-    const status = await getLiveBlenderStatus(sessionId || undefined);
+    const status = await getLiveBlenderStatus();
     if (!target.isConnected) return;
-    const currentId = liveBlenderSessionId();
-    if (currentId && status.session_id !== currentId) return;
     window.currentLiveBlenderStatus = status;
-    const reason = status.unavailable_reason === 'component_not_installed' ? 'поддержка Blender не включена в поставку'
-      : status.unavailable_reason === 'disabled_by_session_or_project' ? 'отключён политикой чата или проекта' : 'доступен';
-    target.textContent = `Компонент: ${reason}. Файл: ${status.executable || (status.configuration_invalid ? 'сохранённая настройка повреждена' : 'не выбран')} · существует как обычный файл: ${status.executable_exists ? 'да' : 'нет'} · проверка версии не выполнялась. Путь хранится в настройках Desktop.`;
+    const reason = status.unavailable_reason === 'component_not_installed' ? 'поддержка отсутствует в поставке'
+      : status.unavailable_reason === 'disabled_by_session_or_project' ? 'отключён политикой чата/проекта' : 'доступен';
+    target.textContent = `Компонент: ${reason}. Файл: ${status.executable || (status.configuration_invalid ? 'сохранённая настройка повреждена' : 'не выбран')} · обычный файл: ${status.executable_exists ? 'да' : 'нет'} · версия не проверялась.`;
     const executableInput = document.getElementById('live-blender-executable');
-    if (executableInput && !executableInput.dataset.userEdited && document.activeElement !== executableInput)
+    if (executableInput && document.activeElement !== executableInput)
       executableInput.value = status.executable || '';
-    const session = document.getElementById('live-blender-session');
-    if (session) session.textContent = `Текущий чат: ${status.session_id} · политика проекта: ${status.project_id || 'не назначена'} · область задачи: только этот чат; каталог данных Desktop хранит путь к Blender.`;
-    const job = document.getElementById('live-blender-job');
-    const output = document.getElementById('live-blender-result');
-    if (status.job) {
-      if (job) job.textContent = `Задача ${status.job.id} · ${liveBlenderActionLabel(status.job.action)} · ${status.job.status}${status.job.started_at ? ` · начата ${status.job.started_at}` : ''}${status.job.finished_at ? ` · завершена ${status.job.finished_at}` : ''}`;
-      if (output) { output.hidden = !status.job.result; output.textContent = status.job.result || ''; }
-    } else {
-      if (job) job.textContent = 'Для этого чата нет сохранённой задачи Blender.';
-      if (output) { output.hidden = true; output.textContent = ''; }
-    }
+    if (sessionText) sessionText.textContent = `Чат: ${status.session_id} · проект: ${status.project_id || 'не назначен'} · операции выполняются через Agent в этом чате.`;
+    populateLiveBlenderSettings(status.render_settings);
+    if (settingsText) settingsText.textContent = status.render_settings_invalid
+      ? 'Файл настроек повреждён или небезопасен; показаны безопасные значения по умолчанию. Сохранение заменит только этот файл Desktop.'
+      : 'Настройки хранятся отдельно в данных Desktop и не отправляются модели.';
+    syncLiveModuleNavigation();
     updateLiveBlenderControls();
-    if (status.busy && target.isConnected)
-      liveBlenderPollTimer = setTimeout(refreshLiveBlenderStatus, 900);
   } catch (error) {
-    if (target.isConnected) {
-      target.textContent = error?.message || 'Не удалось получить статус Blender.';
-      updateLiveBlenderControls();
-      liveBlenderPollTimer = setTimeout(refreshLiveBlenderStatus, 1800);
-    }
+    if (target.isConnected) target.textContent = error?.message || 'Не удалось получить локальное состояние Blender.';
+    updateLiveBlenderControls();
   }
 }
 function mountLiveBlender() {
-  if (liveBlenderPollTimer) { clearTimeout(liveBlenderPollTimer); liveBlenderPollTimer = null; }
-  document.getElementById('live-blender-confirm')?.addEventListener('close', () => {
-    liveBlenderPendingConfirmation = null;
-  });
   window.currentLiveBlenderStatus = null;
-  syncLiveBlenderFields();
   refreshLiveBlenderStatus();
 }
-function collectLiveBlenderArgs() {
-  const action = document.getElementById('live-blender-action')?.value || '';
-  const args = {action};
-  if (['python','render','inspect','snapshot','snapshot_packed'].includes(action)) {
-    const blend = String(document.getElementById('live-blender-blend')?.value || '').trim();
-    if (!blend && action !== 'python') throw new Error('Укажите файл .blend для этой операции.');
-    if (blend) args.blend = blend;
-  }
-  if (action === 'python') {
-    const code = String(document.getElementById('live-blender-code')?.value || '');
-    if (!code.trim() || code.length > 12000) throw new Error('Введите Blender Python-код длиной до 12 000 символов.');
-    args.code = code;
-  }
-  if (action === 'render') {
-    args.level = document.getElementById('live-blender-level')?.value || 'solid';
-    args.views = String(document.getElementById('live-blender-views')?.value || '').trim();
-    if (!args.views) throw new Error('Укажите хотя бы один ракурс.');
-  }
-  if (action === 'restore') {
-    args.version = String(document.getElementById('live-blender-version')?.value || '').trim();
-    if (!/^[0-9a-f]{32}$/.test(args.version)) throw new Error('Введите полный ID версии из 32 шестнадцатеричных символов.');
-  }
-  if (!['python','render','inspect','snapshot','snapshot_packed','restore','versions'].includes(action))
-    throw new Error('Выберите поддерживаемое действие Blender.');
-  return args;
-}
-async function confirmLiveBlenderAction() {
-  const pending = liveBlenderPendingConfirmation;
-  const dialog = document.getElementById('live-blender-confirm');
-  const ack = document.getElementById('live-blender-confirm-ack');
-  const accept = document.getElementById('live-blender-confirm-accept');
-  if (!pending || !ack?.checked || liveBlenderActionInFlight) return;
-  if (pending.sessionId !== liveBlenderSessionId()) {
-    liveBlenderPendingConfirmation = null;
-    dialog?.close();
-    const job = document.getElementById('live-blender-job');
-    if (job) job.textContent = 'Чат изменился до подтверждения; операция не запускалась. Откройте Blender ещё раз для текущего чата.';
-    return;
-  }
-  liveBlenderPendingConfirmation = null;
-  dialog?.close();
-  liveBlenderActionInFlight = true;
-  if (accept) accept.disabled = true;
-  updateLiveBlenderControls();
-  const job = document.getElementById('live-blender-job');
-  try {
-    if (pending.kind === 'stop') {
-      await stopLiveBlenderAction(pending.sessionId, pending.jobId, true);
-      if (job?.isConnected) job.textContent = 'Запрос остановки принят; проверяю состояние задачи…';
-    } else {
-      if (job?.isConnected) job.textContent = 'Подтверждённая операция отправлена; автоматического повтора не будет.';
-      await startLiveBlenderAction(pending.sessionId, pending.args, true);
+function collectLiveBlenderSettings() {
+  const form = document.getElementById('live-blender-settings-form');
+  if (!form) throw new Error('Форма настроек Blender недоступна.');
+  const value = {};
+  for (const mode of ['preview','final']) {
+    value[mode] = {};
+    for (const key of ['width','height','resolution_percentage','samples','time_limit_seconds']) {
+      const field = form.elements.namedItem(`${mode}.${key}`);
+      const number = Number(field?.value);
+      if (!Number.isInteger(number)) throw new Error(`${mode}: ${key} должен быть целым числом.`);
+      value[mode][key] = number;
     }
-    await refreshLiveBlenderStatus();
-  } catch (error) {
-    if (job?.isConnected) job.textContent = `${error?.message || 'Операция не выполнена.'} Повторно запускать автоматически нельзя; проверяю только статус.`;
-    await refreshLiveBlenderStatus();
-  } finally {
-    liveBlenderActionInFlight = false;
-    updateLiveBlenderControls();
+    value[mode].device = form.elements.namedItem(`${mode}.device`)?.value || 'CPU';
+    value[mode].denoise = Boolean(form.elements.namedItem(`${mode}.denoise`)?.checked);
   }
+  return value;
 }
 function renderLocalModelPlan(target, response) {
   if (!target?.isConnected) return;
@@ -1031,12 +917,13 @@ async function mountLiveTools() {
   try {
     const tools = await listLiveCapabilities();
     if (!target?.isConnected) return;
-    const reasons = {disabled_for_session:'Отключён для чата', disabled_for_project:'Отключён политикой проекта', disabled_in_mode:'Недоступен в текущем режиме', vision_not_configured:'Vision не настроен', not_installed:'Компонент не установлен'};
-    target.innerHTML = tools.map(item => `<section class="settings-card"><h2>${escapeHtml(item.id)}</h2><p>${item.available ? 'Доступен в текущем режиме' : escapeHtml(reasons[item.unavailable_reason] || item.unavailable_reason || 'Недоступен')}</p><p>${escapeHtml(item.instructions || '')}</p><p>Компонент: ${escapeHtml(item.component)} · Проверка: ${escapeHtml(item.permission)}</p>${item.skills?.length ? `<p>Skills: ${item.skills.map(escapeHtml).join(', ')}</p>` : ''}</section>`).join('') || '<p>Реестр пуст.</p>';
+    const available = tools.filter(item => item.available === true);
+    target.innerHTML = available.map(item => `<section class="settings-card"><h2>${escapeHtml(item.id)}</h2><p>Доступен в текущем чате и режиме</p><p>${escapeHtml(item.instructions || '')}</p><p>Компонент: ${escapeHtml(item.component)} · Проверка: ${escapeHtml(item.permission)}</p>${item.skills?.length ? `<p>Skills: ${item.skills.map(escapeHtml).join(', ')}</p>` : ''}</section>`).join('') || '<p>В текущем чате и режиме нет доступных инструментов.</p>';
   } catch (_) { if (target?.isConnected) target.textContent = 'Не удалось получить реестр. Проверьте подключение к ядру и откройте раздел снова.'; }
 }
 function renderContent() {
   if (desktopLive && state.page === "translator") state.page = "modules";
+  if (desktopLive && state.page === 'blender' && !liveBlenderUiAllowed()) state.page = 'chat';
   document.getElementById("page-title").textContent = titleFor(state.page);
   document.getElementById("content").innerHTML =
     state.page === "chat" ? (desktopLive ? liveChatPage() : chatPage()) :
@@ -1206,6 +1093,10 @@ function restorePanels(page) {
   shell?.classList.toggle('right-collapsed', !state.settings.rightOpen);
 }
 function navigate(page) {
+  if (desktopLive && page === 'blender' && !liveBlenderUiAllowed()) {
+    notice('Раздел Blender скрыт: компонент отключён для чата/проекта или отсутствует в поставке.');
+    return;
+  }
   if (desktopLive && page !== 'modules') dictionaryConsent = false;
   if (desktopLive && state.page === 'voice' && page !== 'voice') {
     if (liveVoiceRecording || liveVoiceStopping || liveVoiceBusy) {
@@ -1825,14 +1716,12 @@ document.addEventListener('submit', async event => {
 });
 
 document.addEventListener('input', event => {
-  if (desktopLive && event.target.id === 'live-blender-executable')
-    event.target.dataset.userEdited = '1';
-});
-
-document.addEventListener('change', event => {
   if (!desktopLive) return;
-  if (event.target.id === 'live-blender-action') syncLiveBlenderFields();
-  if (event.target.id === 'live-blender-confirm-ack') updateLiveBlenderControls();
+  if (event.target.id === 'live-blender-executable') event.target.dataset.userEdited = '1';
+  if (event.target.closest('#live-blender-settings-form')) {
+    const form = event.target.closest('#live-blender-settings-form');
+    form.dataset.settingsEdited = '1';
+  }
 });
 
 document.addEventListener('submit', async event => {
@@ -1855,48 +1744,43 @@ document.addEventListener('submit', async event => {
   } finally { updateLiveBlenderControls(); }
 });
 
-document.addEventListener('submit', event => {
+document.addEventListener('submit', async event => {
   const form = event.target;
-  if (!desktopLive || form.id !== 'live-blender-action-form') return;
+  if (!desktopLive || form.id !== 'live-blender-settings-form') return;
   event.preventDefault();
-  if (liveBlenderActionInFlight) return;
+  const sessionId = liveBlenderSessionId();
+  const button = document.getElementById('live-blender-settings-save');
+  const status = document.getElementById('live-blender-settings-status');
+  if (!sessionId) { if (status) status.textContent = 'Текущий чат ещё не загружен; настройки не сохранены.'; return; }
+  button.disabled = true;
   try {
-    const args = collectLiveBlenderArgs();
-    const sessionId = liveBlenderSessionId();
-    if (!sessionId) throw new Error('Текущий чат ещё не загружен.');
-    const status = window.currentLiveBlenderStatus;
-    if (!status?.component_available) throw new Error('Поддержка Blender не установлена или отключена для этого чата/проекта.');
-    if (status.busy || liveTelemetry().snapshot?.active || liveTelemetry().snapshot?.state?.translation_busy
-        || liveTelemetry().snapshot?.state?.voice_busy) throw new Error('Сначала дождитесь завершения текущей операции.');
-    if (liveBlenderActionNeedsExecutable(args.action) && !(status.configured && status.executable_exists))
-      throw new Error('Выберите и сохраните существующий blender.exe перед этим действием.');
-    if (!showLiveBlenderConfirmation('start', sessionId, args))
-      throw new Error('Диалог подтверждения уже открыт.');
+    const settings = collectLiveBlenderSettings();
+    await setLiveBlenderRenderSettings(sessionId, settings);
+    form.dataset.settingsLoaded = '1';
+    form.dataset.settingsEdited = '';
+    if (status) status.textContent = 'Preview и final сохранены отдельно в настройках Desktop. Модель не может менять эти значения.';
+    await refreshLiveBlenderStatus();
   } catch (error) {
-    const job = document.getElementById('live-blender-job');
-    if (job) job.textContent = error?.message || 'Не удалось подготовить подтверждение.';
-  }
+    if (status) status.textContent = error?.message || 'Не удалось сохранить настройки Blender.';
+  } finally { updateLiveBlenderControls(); }
 });
 
 document.addEventListener('click', async event => {
   if (!desktopLive) return;
-  const button = event.target.closest('#live-blender-executable-browse,#live-blender-executable-clear,#live-blender-refresh,#live-blender-stop,#live-blender-confirm-accept,#live-blender-confirm-cancel');
+  const button = event.target.closest('#live-blender-executable-browse,#live-blender-executable-clear,#live-blender-refresh');
   if (!button) return;
-  if (button.id === 'live-blender-confirm-accept') { await confirmLiveBlenderAction(); return; }
-  if (button.id === 'live-blender-confirm-cancel') {
-    liveBlenderPendingConfirmation = null;
-    document.getElementById('live-blender-confirm')?.close();
+  if (button.id === 'live-blender-refresh') {
+    button.disabled = true;
+    try { await refreshLiveBlenderStatus(); } finally { if (button.isConnected) button.disabled = false; }
     return;
   }
-  if (button.id === 'live-blender-refresh') { button.disabled = true; try { await refreshLiveBlenderStatus(); } finally { if (button.isConnected) button.disabled = false; } return; }
   if (button.id === 'live-blender-executable-browse') {
     const note = document.getElementById('live-blender-status');
     const input = document.getElementById('live-blender-executable');
     const bridge = window.pywebview?.api?.choose_blender_executable;
     if (typeof bridge !== 'function') {
       if (note) note.textContent = 'Нативный выбор файла доступен в Desktop; в браузере введите абсолютный путь вручную.';
-      input?.focus();
-      return;
+      input?.focus(); return;
     }
     button.disabled = true;
     try {
@@ -1917,22 +1801,11 @@ document.addEventListener('click', async event => {
       const input = document.getElementById('live-blender-executable');
       if (input) { input.value = ''; input.dataset.userEdited = ''; }
       await refreshLiveBlenderStatus();
-    }
-    catch (error) { const note = document.getElementById('live-blender-status'); if (note) note.textContent = error?.message || 'Не удалось сбросить путь.'; }
-    finally { updateLiveBlenderControls(); }
-    return;
+    } catch (error) {
+      const note = document.getElementById('live-blender-status');
+      if (note) note.textContent = error?.message || 'Не удалось сбросить путь.';
+    } finally { updateLiveBlenderControls(); }
   }
-  if (button.id === 'live-blender-stop') {
-    const sessionId = liveBlenderSessionId();
-    const job = window.currentLiveBlenderStatus?.job;
-    if (!sessionId || !job || job.status !== 'running') return;
-    if (!showLiveBlenderConfirmation('stop', sessionId, null, job.id))
-      notice('Диалог подтверждения уже открыт.');
-  }
-});
-
-document.addEventListener('cancel', event => {
-  if (event.target.id === 'live-blender-confirm') liveBlenderPendingConfirmation = null;
 });
 
 document.addEventListener('submit', async event => {
@@ -2126,6 +1999,7 @@ document.addEventListener('submit', async event => {
       options.stream = form.elements.stream.checked; await saveGenerationOptions(options);
     }
     notice('Настройки сохранены'); if (state.page === 'settings') renderContent();
+    if (form.id === 'live-components') await refreshLiveBlenderGate();
   } catch (error) { notice(`Не сохранено: ${error.message}`); }
   finally { submit.disabled = false; }
 });

@@ -2647,12 +2647,9 @@ class RequestHandler(BaseHTTPRequestHandler):
                     result = adapter.blender_status(data.get("session_id", ""))
                 elif action == "set_blender_executable":
                     result = adapter.set_blender_executable(data.get("session_id", ""), data.get("path", ""))
-                elif action == "blender_start":
-                    result = adapter.start_blender_action(data.get("session_id", ""),
-                                                          data.get("args", {}), data.get("confirmed", False))
-                elif action == "blender_stop":
-                    result = adapter.stop_blender_action(data.get("session_id", ""), data.get("job_id", ""),
-                                                         data.get("confirmed", False))
+                elif action == "set_blender_render_settings":
+                    result = adapter.set_blender_render_settings(data.get("session_id", ""),
+                                                                 data.get("settings"))
                 elif action == "workspace_files":
                     result = adapter.workspace_files(data.get("session_id", ""))
                 elif action == "workspace_file":

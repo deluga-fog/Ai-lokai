@@ -1469,14 +1469,16 @@ TOOLS_SCHEMA = [
 
 BLENDER_SCHEMA = {"type": "function", "function": {
     "name": "blender",
-    "description": "Blender: Python API, сведения о сцене без рендера, один атлас, сохранение/восстановление версии. Каждая операция требует подтверждения.",
+    "description": "Blender: Python API, сведения о сцене, preview-атлас с выбранными ракурсами и камерами, отдельный финальный рендер активной камеры, версии. Каждая операция требует подтверждения в чате. Выбирай action и поддерживаемый движок; разрешение, samples, denoise, CPU/GPU и лимиты берутся только из пользовательских настроек Desktop.",
     "parameters": {"type": "object", "properties": {
-        "action": {"type": "string", "enum": ["python", "render", "inspect", "snapshot", "snapshot_packed", "restore", "versions"]},
-        "blend": {"type": "string", "description": "путь существующего .blend; для новой сцены оставить пустым"},
+        "action": {"type": "string", "enum": ["python", "render", "final_render", "inspect", "snapshot", "snapshot_packed", "restore", "versions"],
+                   "description": "render = preview-атлас; final_render = отдельный PNG с активной камерой сцены"},
+        "blend": {"type": "string", "description": "путь существующего .blend; для новой сцены при Python оставить пустым"},
         "code": {"type": "string", "description": "Python-код для bpy при action=python"},
         "version": {"type": "string", "description": "ID версии для action=restore"},
-        "level": {"type": "string", "enum": ["solid", "eevee", "cycles"]},
-        "views": {"type": "string", "description": "ракурсы через запятую, например front,back,left,right,top"}},
+        "level": {"type": "string", "enum": ["solid", "eevee", "cycles"],
+                  "description": "выбранный движок для render/final_render; ядро проверит, поддерживается ли он Blender"},
+        "views": {"type": "string", "description": "только для preview-атласа render: ракурсы через запятую; все камеры сцены добавляются автоматически"}},
         "required": ["action"]}}}
 
 
@@ -1683,6 +1685,11 @@ def _model_messages_for_policy(messages: list) -> list:
     return clean
 
 
+def _blender_mode_available() -> bool:
+    """CLI Blender mode stays unchanged; B1 enables the same core tool only in its Web Agent mode."""
+    return bool(BLENDER_MODE or (WEB_MODE and os.environ.get('AI_DESKTOP_B1') == '1'))
+
+
 def _tool_unavailable_reason(name: str) -> str | None:
     """The shared execution/schema gate; restrictions never grant permissions."""
     tool = TOOL_REGISTRY.get(name)
@@ -1700,7 +1707,7 @@ def _tool_unavailable_reason(name: str) -> str | None:
     if name == "read_image" and not is_vision_enabled():
         return "vision_not_configured"
     if name == "blender":
-        if not BLENDER_MODE:
+        if not _blender_mode_available():
             return "disabled_in_mode"
         if not _blender_component_present():
             return "not_installed"
@@ -3065,12 +3072,17 @@ def ensure_skill_files():
                 pass
 
 
+_HIDDEN_SKILL_REASONS = {"disabled_for_session", "disabled_for_project", "not_installed", "vision_not_configured"}
+
+
 def desktop_skill_inventory() -> list[dict]:
-    """Read metadata for statically registered built-in skills; never read MY_NOTES."""
+    """Read metadata only for skills not gated off by an absent/disabled component."""
     root = Path(SKILLS_DIR).resolve()
     by_id: dict[str, dict] = {}
     for tool in TOOL_REGISTRY.values():
         reason = _tool_unavailable_reason(tool.id)
+        if reason in _HIDDEN_SKILL_REASONS:
+            continue
         for reference in tool.skills:
             match = re.fullmatch(r"([a-z0-9_-]+)/SKILL\.md", reference)
             if not match or reference not in SKILL_FILES:
@@ -3109,8 +3121,11 @@ def desktop_skill_document(skill_id: str) -> dict:
     """Explicitly read one registered SKILL.md as plain text; never read notes."""
     if not isinstance(skill_id, str) or not re.fullmatch(r"[a-z0-9_-]{1,80}", skill_id):
         raise ValueError("invalid skill id")
-    if not any(ref == f"{skill_id}/SKILL.md" for tool in TOOL_REGISTRY.values() for ref in tool.skills):
+    matching_tools = [tool for tool in TOOL_REGISTRY.values() if f"{skill_id}/SKILL.md" in tool.skills]
+    if not matching_tools:
         raise ValueError("unknown skill")
+    if not any(_tool_unavailable_reason(tool.id) not in _HIDDEN_SKILL_REASONS for tool in matching_tools):
+        raise ValueError("skill component is disabled or not installed")
     root = Path(SKILLS_DIR).resolve()
     folder = root / skill_id
     document = folder / "SKILL.md"
@@ -5852,31 +5867,45 @@ RUNTIME = {"base_url": "", "model": "", "yolo": False}
 
 
 def tool_blender(args: dict, workspace_dir: Path | str | None = None) -> str:
-    if not BLENDER_MODE:
-        return "Инструмент Blender доступен только в режиме Blender."
-    if "blender" in _SESSION_DISABLED.get():
-        return "Компонент Blender отключён для этой сессии."
+    if not _blender_mode_available():
+        return "Инструмент Blender доступен только в режиме Blender или Desktop B1 Agent."
+    if _component_disabled("blender"):
+        return "Компонент Blender отключён для этой сессии или политики проекта."
     blender_tools = _load_blender_component()
     if blender_tools is None:
         return "Компонент Blender не установлен; операция недоступна."
     workspace = Path(workspace_dir).expanduser().resolve() if workspace_dir else ensure_agent_workspace()
     workspace.mkdir(parents=True, exist_ok=True)
     try:
-        try:
-            blender_path = (RuntimePaths.plan(AGENT_DIR).legacy_file("blender_path.txt")).read_text(encoding="utf-8").strip()
-        except OSError:
-            blender_path = ""
-        executable = Path(blender_path)
-        plan = blender_tools.prepare(args, workspace, executable)
-    except (OSError, ValueError, TypeError) as exc:
+        if WEB_MODE and os.environ.get("AI_DESKTOP_B1") == "1":
+            from windows_app.backend.blender_lifecycle import LocalBlenderLifecycle
+            desktop_config = LocalBlenderLifecycle(RUNTIME_PATHS.data, None)
+            needs_executable = isinstance(args, dict) and args.get("action") in {
+                "python", "render", "final_render", "inspect", "snapshot_packed"}
+            executable = desktop_config.executable(required=needs_executable) or Path("blender.exe")
+            render_settings = desktop_config.render_settings()
+        else:
+            try:
+                blender_path = (RuntimePaths.plan(AGENT_DIR).legacy_file("blender_path.txt")).read_text(encoding="utf-8").strip()
+            except OSError:
+                blender_path = ""
+            executable = Path(blender_path)
+            render_settings = blender_tools.DEFAULT_RENDER_SETTINGS
+        plan = blender_tools.prepare(args, workspace, executable, render_settings=render_settings)
+    except (OSError, ValueError, TypeError, ImportError) as exc:
         return f"Blender не запущен: {exc}"
     action = plan['action']
     if action == 'python':
         description = ("Blender Python API\nФайл: " + str(plan['blend'] or '(новая сцена)')
                        + "\nКод:\n" + plan['code'])
     elif action == 'render':
-        description = ("Blender атлас\nФайл: " + str(plan['blend']) + "\nУровень: " + plan['level']
-                       + "\nРакурсы: " + ', '.join(plan['views']) + " и все камеры сцены")
+        description = ("Blender preview-атлас\nФайл: " + str(plan['blend']) + "\nДвижок: " + plan['level']
+                       + "\nРакурсы: " + ', '.join(plan['views']) + " и все камеры сцены"
+                       + "\nНастройки пользователя: " + json.dumps(plan['render_settings'], ensure_ascii=False))
+    elif action == 'final_render':
+        description = ("Отдельный финальный рендер с активной камерой сцены\nФайл: " + str(plan['blend'])
+                       + "\nДвижок: " + plan['level']
+                       + "\nНастройки пользователя: " + json.dumps(plan['render_settings'], ensure_ascii=False))
     elif action == 'restore':
         description = "Восстановить версию в новую копию\nID: " + plan['version']
     elif action == 'snapshot':
@@ -5969,6 +5998,29 @@ def _dispatch_web_fetch(args, yolo, workspace_dir, tool_id):
     return TOOLS["web_fetch"](**{k: str(v) for k, v in args.items()})
 
 
+def _tool_event_status(name: str, result: str) -> str:
+    """Normalize terminal activity states; a green completion is success-only."""
+    text = str(result or '')
+    lower = text.casefold()
+    if any(marker in lower for marker in ('отменена пользователем', 'остановлена пользователем',
+                                         'ход остановлен', 'операция blender остановлена')):
+        return 'stopped'
+    if 'лимит времени' in lower or 'exit_code=' in lower and not re.search(r'exit_code=0(?:\D|$)', lower):
+        return 'error'
+    if any(marker in lower for marker in ('запрещено правилом', 'подтверждение отклонено',
+                                         'подтверждение не получено', 'действие не выполнено',
+                                         'отклонено пользователем', 'отключён для')):
+        return 'blocked'
+    if any(marker in lower for marker in ('ошибка инструмента', 'ошибка blender', 'не удалось выполнить',
+                                         'не удалось запустить', 'ошибка:', 'не запущен:',
+                                         'завершился с кодом 1')):
+        return 'error'
+    exit_code = re.search(r'(?:код выхода|exit_code)\s*[:=]\s*(-?\d+)', lower)
+    if exit_code and int(exit_code.group(1)) != 0:
+        return 'error'
+    return 'done'
+
+
 def run_tool(call: dict, yolo: bool, workspace_dir: Path | str | None = None) -> str:
     name = call.get("name", "")
     args = call.get("args", {}) or {}
@@ -5987,8 +6039,8 @@ def run_tool(call: dict, yolo: bool, workspace_dir: Path | str | None = None) ->
         return result
     if name in TOOL_REGISTRY and not _tool_available(name):
         if name == "blender":
-            result = ("Инструмент Blender доступен только в режиме Blender." if not BLENDER_MODE else
-                      "Компонент Blender отключён для этой сессии." if "blender" in _SESSION_DISABLED.get() else
+            result = ("Инструмент Blender доступен только в режиме Blender или Desktop B1 Agent." if not _blender_mode_available() else
+                      "Компонент Blender отключён для этой сессии или проекта." if _component_disabled("blender") else
                       "Компонент Blender не установлен; операция недоступна.")
         else:
             result = "Инструмент отключён для этой сессии или недоступен в текущем режиме."
@@ -6023,7 +6075,8 @@ def run_tool(call: dict, yolo: bool, workspace_dir: Path | str | None = None) ->
     if not isinstance(result, ReadImageToolResult):
         result = display_result
     _ui_event("tool_end", id=tool_id, name=name, result=display_result,
-              elapsed=time.perf_counter() - started, status="done")
+              elapsed=time.perf_counter() - started,
+              status=_tool_event_status(name, display_result))
     return result
 
 # ---------------------------------------------------------------- откат правок

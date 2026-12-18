@@ -100,13 +100,13 @@
 .is-live .live-voice #live-voice-audio[hidden] { display:none; }
 .is-live .live-local .settings-card { max-width:1000px; padding:20px; margin:12px 0; }
 .is-live .live-blender .settings-card { max-width:1000px; padding:20px; margin:12px 0; }
-.is-live .live-blender form { display:grid; gap:10px; }
+.is-live .live-blender form { display:grid; gap:12px; }
 .is-live .live-blender form label { display:grid; gap:6px; color:#cbd9ce; }
-.is-live .live-blender input:not([type=checkbox]), .is-live .live-blender textarea, .is-live .live-blender select { width:100%; box-sizing:border-box; }
-.is-live .live-blender textarea { resize:vertical; min-height:140px; background:#141a17; color:#e0e9e2; border:1px solid #405047; border-radius:6px; padding:10px 11px; font:12px/1.5 var(--mono); }
+.is-live .live-blender input:not([type=checkbox]), .is-live .live-blender select { width:100%; box-sizing:border-box; }
 .is-live .live-blender .live-blender-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
-.is-live .live-blender .live-blender-ack { display:flex; align-items:flex-start; gap:8px; margin:12px 0; }
-.is-live .live-blender #live-blender-result { max-height:45vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; background:#141a17; border:1px solid #313b35; border-radius:5px; padding:10px; }
+.is-live .live-blender .blender-setting-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin:12px 0 22px; padding:12px; border:1px solid #313b35; border-radius:7px; background:#151c18; }
+.is-live .live-blender .blender-setting-check { display:flex; align-items:center; gap:8px; }
+.is-live .live-blender .blender-setting-check input { flex:none; }
 .is-live .live-blender [hidden] { display:none !important; }
 .is-live .live-local #live-local-plan-form, .is-live .live-local #live-local-directory-form { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
 .is-live .live-local #live-local-plan-form label, .is-live .live-local #live-local-directory-form label { margin:5px 0 0; color:#cbd9ce; }
