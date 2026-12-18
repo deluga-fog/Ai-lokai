@@ -529,6 +529,149 @@ class AdapterTests(unittest.TestCase):
             self.assertFalse(self.adapter.plan_local_model(model.name, 1000)['ok'])
             self.assertEqual(planner.call_count, 1, 'invalid selections must not reach the planner')
 
+    def test_blender_requires_per_action_confirmation_session_scope_and_component_policy(self):
+        from windows_app.backend.blender_lifecycle import LocalBlenderLifecycle
+        sid = self.adapter.state()['state']['session_id']
+        data_dir = Path(self.tmp.name) / 'desktop-data'
+        self.manager.desktop_blender_lifecycle = LocalBlenderLifecycle(data_dir, self.manager)
+        exe = Path(self.tmp.name) / 'blender.exe'
+        exe.write_bytes(b'synthetic placeholder; never executed')
+
+        selected = self.adapter.set_blender_executable(sid, str(exe))
+        self.assertTrue(selected['ok'], selected)
+        self.assertEqual(selected['blender']['executable'], str(exe.resolve()))
+        status = self.adapter.blender_status(sid)
+        self.assertTrue(status['ok'], status)
+        self.assertTrue(status['blender']['component_available'])
+        self.assertTrue(status['blender']['executable_exists'])
+        self.assertFalse(status['blender']['version_probe_performed'])
+        self.assertFalse(self.adapter.blender_status('other-chat')['ok'])
+        self.assertFalse(self.adapter.set_blender_executable('other-chat', str(exe))['ok'])
+
+        with mock.patch.object(agent, '_load_blender_component') as load_component:
+            unconfirmed = self.adapter.start_blender_action(sid, {'action':'versions'}, False)
+            self.assertFalse(unconfirmed['ok'])
+            self.assertEqual(unconfirmed['error']['code'], 'confirmation_required')
+            load_component.assert_not_called()
+        with mock.patch.object(agent, '_component_disabled', return_value=True):
+            disabled = self.adapter.start_blender_action(sid, {'action':'versions'}, True)
+        self.assertFalse(disabled['ok'])
+        self.assertEqual(disabled['error']['code'], 'component_disabled')
+        self.assertFalse(self.manager.blender_busy)
+
+        with mock.patch.object(agent, '_blender_component_present', return_value=False):
+            unavailable = self.adapter.start_blender_action(sid, {'action':'versions'}, True)
+            unavailable_status = self.adapter.blender_status(sid)
+        self.assertFalse(unavailable['ok'])
+        self.assertEqual(unavailable['error']['code'], 'component_not_installed')
+        self.assertFalse(unavailable_status['blender']['component_available'])
+        self.assertEqual(unavailable_status['blender']['unavailable_reason'], 'component_not_installed')
+
+    def test_confirmed_blender_action_is_single_job_and_gate_unlocks_on_completion(self):
+        import blender_tools
+        from windows_app.backend.blender_lifecycle import LocalBlenderLifecycle
+        sid = self.adapter.state()['state']['session_id']
+        lifecycle = LocalBlenderLifecycle(Path(self.tmp.name) / 'desktop-data', self.manager)
+        self.manager.desktop_blender_lifecycle = lifecycle
+        entered = threading.Event()
+        release = threading.Event()
+
+        def execute(_plan, _workspace, _executable, _cancel, _kill_tree, timeout=1800):
+            entered.set()
+            release.wait(3)
+            return 'synthetic versions output'
+
+        with (mock.patch.object(blender_tools, 'execute', side_effect=execute),
+              mock.patch.object(agent, '_load_policy', return_value={'deny':[], 'ask':[], 'allow':[]}),
+              mock.patch.object(agent, '_analysis_rule_hits', return_value=False)):
+            started = self.adapter.start_blender_action(sid, {'action':'versions'}, True)
+            self.assertTrue(started['ok'], started)
+            self.assertTrue(entered.wait(2))
+            self.assertTrue(started['confirmed_once'])
+            self.assertEqual(started['job']['session_id'], sid)
+            self.assertTrue(self.manager.blender_busy)
+            unconfirmed_stop = self.adapter.stop_blender_action(sid, started['job']['job_id'], False)
+            self.assertFalse(unconfirmed_stop['ok'])
+            self.assertEqual(unconfirmed_stop['error']['code'], 'confirmation_required')
+            self.assertFalse(self.adapter.start_blender_action(sid, {'action':'versions'}, True)['ok'])
+            with self.assertRaises(RuntimeError):
+                self.manager.new_session()
+            with self.assertRaises(RuntimeError):
+                self.manager.set_generation_limit(128)
+            self.assertFalse(self.adapter.stop_local_model()['ok'])
+            release.set()
+            worker = lifecycle._worker
+            worker.join(3)
+            self.assertFalse(worker.is_alive())
+
+        final = self.adapter.blender_status(sid)
+        self.assertTrue(final['ok'], final)
+        self.assertFalse(final['blender']['busy'])
+        self.assertEqual(final['blender']['job']['status'], 'completed')
+        self.assertEqual(final['blender']['job']['result'], 'synthetic versions output')
+        self.assertTrue(self.adapter.create_session()['ok'])
+
+    def test_web_manager_close_cancels_and_joins_owned_blender_task(self):
+        import time
+        from windows_app.backend.blender_lifecycle import LocalBlenderLifecycle
+        lifecycle = LocalBlenderLifecycle(Path(self.tmp.name) / 'desktop-data', self.manager)
+        self.manager.desktop_blender_lifecycle = lifecycle
+        entered = threading.Event()
+        observed_cancel = threading.Event()
+
+        def execute(_plan, _workspace, _exe, cancel, _kill_tree, timeout=1800):
+            entered.set()
+            deadline = time.monotonic() + 3
+            while not cancel() and time.monotonic() < deadline:
+                time.sleep(0.005)
+            if cancel(): observed_cancel.set()
+            return 'stopped'
+
+        lifecycle.start(str(self.manager.session['id']), Path(self.manager.session['cwd']),
+                        {'action':'render'}, None, execute, lambda _proc: None)
+        self.assertTrue(entered.wait(2))
+        worker = lifecycle._worker
+        self.manager.close()
+        self.assertTrue(observed_cancel.is_set())
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(self.manager.blender_busy)
+
+    def test_b1_http_blender_status_and_start_confirmation_dispatch(self):
+        import http.client
+        sid = self.adapter.state()['state']['session_id']
+        server = web_app.LocalHTTPServer(('127.0.0.1', 0), web_app.RequestHandler)
+        server.manager = self.manager
+        server.csrf_token = 'synthetic-csrf'
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            self.manager.base_url = 'http://127.0.0.1:5001/v1'
+            with mock.patch.dict(os.environ, {'AI_DESKTOP_B1':'1'}):
+                def post(body):
+                    connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+                    connection.request('POST', '/api/b1', body=json.dumps(body), headers={
+                        'Content-Type':'application/json', 'X-CSRF-Token':'synthetic-csrf'})
+                    response = connection.getresponse()
+                    result = json.loads(response.read())
+                    connection.close()
+                    return result
+                status = post({'action':'blender_status', 'session_id':sid})
+                rejected = post({'action':'blender_start', 'session_id':sid,
+                                 'args':{'action':'versions'}, 'confirmed':False})
+                rejected_stop = post({'action':'blender_stop', 'session_id':sid,
+                                      'job_id':'synthetic-stale-job', 'confirmed':False})
+            self.assertTrue(status['ok'], status)
+            self.assertIn('blender', status)
+            self.assertFalse(rejected['ok'])
+            self.assertEqual(rejected['error']['code'], 'confirmation_required')
+            self.assertFalse(rejected_stop['ok'])
+            self.assertEqual(rejected_stop['error']['code'], 'confirmation_required')
+            self.assertFalse(self.manager.blender_busy)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
+
     def test_b1_http_local_models_action_dispatches_through_local_adapter(self):
         import http.client
         root = Path(self.tmp.name) / 'models'
@@ -591,21 +734,25 @@ class AdapterTests(unittest.TestCase):
             server.server_close()
             thread.join(5)
 
-    def test_b1_watch_and_snapshots_include_translation_and_voice_busy_flags(self):
+    def test_b1_watch_and_snapshots_include_all_auxiliary_busy_flags(self):
         self.manager.translation_busy = True
         self.manager.voice_busy = True
+        self.manager.blender_busy = True
         try:
             watch = self.adapter.watch()
             snapshot = self.adapter.snapshot()
             state = self.adapter.state()['state']
             self.assertTrue(watch['translation_busy'])
             self.assertTrue(watch['voice_busy'])
+            self.assertTrue(watch['blender_busy'])
             for payload in (snapshot['state'], state):
                 self.assertTrue(payload['translation_busy'])
                 self.assertTrue(payload['voice_busy'])
+                self.assertTrue(payload['blender_busy'])
         finally:
             self.manager.translation_busy = False
             self.manager.voice_busy = False
+            self.manager.blender_busy = False
 
     def test_vision_restriction_blocks_attached_image_before_provider_contact(self):
         import base64

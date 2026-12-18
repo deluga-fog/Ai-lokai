@@ -9,6 +9,7 @@ class DesktopNativeApiTests(unittest.TestCase):
     def setUp(self):
         self.webview = Mock()
         self.webview.FOLDER_DIALOG = 2
+        self.webview.OPEN_DIALOG = 1
         self.api = DesktopNativeApi(self.webview)
 
     def test_accepts_pywebview_string_result_without_truncating_path(self):
@@ -33,6 +34,21 @@ class DesktopNativeApiTests(unittest.TestCase):
         self.api._window = None
         del self.webview.FOLDER_DIALOG
         self.assertEqual(self.api.choose_model_directory(), '')
+
+    def test_blender_file_dialog_returns_one_selected_path_or_cancel(self):
+        self.api._window = Mock()
+        self.api._window.create_file_dialog.side_effect = (
+            r'C:\Program Files\Blender Foundation\Blender 4.2\blender.exe',
+            [r'C:\Program Files\Blender Foundation\Blender 4.3\blender.exe'],
+            [], None,
+        )
+        self.assertEqual(self.api.choose_blender_executable(),
+                         r'C:\Program Files\Blender Foundation\Blender 4.2\blender.exe')
+        self.assertEqual(self.api.choose_blender_executable(),
+                         r'C:\Program Files\Blender Foundation\Blender 4.3\blender.exe')
+        self.assertEqual(self.api.choose_blender_executable(), '')
+        self.assertEqual(self.api.choose_blender_executable(), '')
+        self.api._window.create_file_dialog.assert_called_with(1, allow_multiple=False)
 
 
 if __name__ == '__main__':

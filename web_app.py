@@ -530,6 +530,7 @@ class WebManager:
         self.busy = False
         self.translation_busy = False
         self.voice_busy = False
+        self.blender_busy = False
         self.closed = False
         self.shutdown_requested = False
         self.restart_exit = False
@@ -586,6 +587,10 @@ class WebManager:
                 self.resource_sampler = ResourceSampler.optional().start()
             except Exception:
                 self.resource_sampler = None
+
+    def _operation_busy(self) -> bool:
+        return bool(getattr(self, "busy", False) or getattr(self, "translation_busy", False)
+                    or getattr(self, "voice_busy", False) or getattr(self, "blender_busy", False))
 
     @staticmethod
     def _initial_session(workspace_root=None) -> dict:
@@ -901,7 +906,7 @@ class WebManager:
     def set_default_workspace_root(self, value):
         root = None if value is None or value == "" else self._validate_workspace_root(value)
         with self.lock:
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Дождитесь завершения запроса.")
             path = self.workspace_settings_file
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -936,7 +941,7 @@ class WebManager:
     def set_local_connection(self, base_url, model):
         base_url, model = self._validate_local_connection(base_url, model)
         with self.lock:
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Дождитесь завершения запроса.")
             path = self.connection_file
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -977,7 +982,7 @@ class WebManager:
     def set_generation_options(self, options):
         checked = self._validate_generation_options(options)
         with self.lock:
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Дождитесь завершения запроса.")
             new = dict(self.generation_options)
             new.update(checked)
@@ -1004,8 +1009,8 @@ class WebManager:
             self.set_generation_options({"max_tokens": value})
             return value
         with self.lock:
-            if self.busy:
-                raise RuntimeError("Дождитесь завершения генерации.")
+            if self._operation_busy():
+                raise RuntimeError("Дождитесь завершения текущей операции.")
             path = self.generation_limit_file
             path.parent.mkdir(parents=True, exist_ok=True)
             temporary = path.with_name(path.name + "." + secrets.token_hex(8) + ".tmp")
@@ -1216,8 +1221,7 @@ class WebManager:
         with self.lock:
             if getattr(self, "closed", False) or getattr(self, "shutdown_requested", False):
                 raise RuntimeError("Веб-чат закрывается.")
-            if (getattr(self, "busy", False) or getattr(self, "translation_busy", False)
-                    or getattr(self, "voice_busy", False)):
+            if self._operation_busy():
                 raise RuntimeError("Дождитесь завершения текущего запроса к локальной модели.")
             self.voice_busy = True
 
@@ -1354,7 +1358,7 @@ class WebManager:
         with self.lock:
             if self.closed or self.shutdown_requested:
                 raise RuntimeError("Веб-чат закрывается.")
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Дождитесь завершения текущего запроса к модели.")
             self.translation_busy = True
             model = self.model
@@ -1503,7 +1507,7 @@ class WebManager:
         with self.lock:
             if self.closed or self.shutdown_requested:
                 raise RuntimeError("Веб-чат закрывается.")
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Дождись завершения текущего запроса к модели.")
             if expected_session_id is not None and str(self.session.get("id", "")) != expected_session_id:
                 raise ValueError("Активная сессия изменилась; запрос не отправлен.")
@@ -1644,7 +1648,7 @@ class WebManager:
         with self.lock:
             if self.closed or self.shutdown_requested:
                 raise RuntimeError("Веб-чат закрывается.")
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Дождись завершения текущего ответа перед загрузкой файлов.")
             session_id = str(self.session.get("id", ""))
             if expected_session_id is not None and session_id != expected_session_id:
@@ -1876,7 +1880,7 @@ class WebManager:
         if not isinstance(disabled, list) or any(not isinstance(x, str) or x not in agent_core._SCOPED_COMPONENTS for x in disabled):
             raise ValueError("Неизвестный компонент.")
         with self.lock:
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Нельзя изменять компоненты во время операции.")
             if str(self.session.get("id", "")) != session_id:
                 raise ValueError("Сначала выберите нужную сессию.")
@@ -1893,19 +1897,19 @@ class WebManager:
 
     def create_project(self, disabled: list[str]):
         with self.lock:
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Операция занята.")
             return agent_core.project_policy.create_policy(agent_core.project_data_root(), disabled)
 
     def update_project(self, project_id: str, disabled: list[str]):
         with self.lock:
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Операция занята.")
             return agent_core.project_policy.write_policy(agent_core.project_data_root(), project_id, disabled)
 
     def assign_project(self, session_id: str, project_id: str | None):
         with self.lock:
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Операция занята.")
             if str(self.session.get("id", "")) != session_id:
                 raise ValueError("Сначала выберите нужный чат.")
@@ -1943,7 +1947,7 @@ class WebManager:
 
     def new_session(self):
         with self.lock:
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Сначала дождись завершения текущей операции.")
             self.session = agent_core._start_new_chat(self.session, getattr(self, "default_workspace_root", None))
             self._attach_session_runtime()
@@ -1961,7 +1965,7 @@ class WebManager:
         if session_id not in allowed:
             raise ValueError("Чат не найден.")
         with self.lock:
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Нельзя переключать чаты во время текущей операции.")
             if not agent_core.save_session(self.session):
                 raise OSError("Не удалось сохранить текущий чат.")
@@ -1972,7 +1976,7 @@ class WebManager:
 
     def create_history_session(self):
         with self.lock:
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Дождитесь завершения операции.")
             if not agent_core.save_session(self.session):
                 raise OSError("Не удалось сохранить текущий чат.")
@@ -1991,7 +1995,7 @@ class WebManager:
         if not isinstance(title, str) or not title.strip() or len(title.strip()) > 120 or any(ord(ch) < 32 for ch in title):
             raise ValueError("Недопустимое название чата.")
         with self.lock:
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Дождитесь завершения операции.")
             current = session_id == str(self.session.get("id", ""))
             if not current and session_id not in {str(m.get("id")) for m in agent_core.list_sessions()}:
@@ -2009,7 +2013,7 @@ class WebManager:
         if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id):
             raise ValueError("Чат не найден.")
         with self.lock:
-            if self.busy or self.translation_busy or getattr(self, "voice_busy", False):
+            if self._operation_busy():
                 raise RuntimeError("Дождитесь завершения операции.")
             current = session_id == str(self.session.get("id", ""))
             allowed = {str(m.get("id")) for m in agent_core.list_sessions()}
@@ -2055,6 +2059,7 @@ class WebManager:
             busy = self.busy
             translation_busy = bool(getattr(self, "translation_busy", False))
             voice_busy = bool(getattr(self, "voice_busy", False))
+            blender_busy = bool(getattr(self, "blender_busy", False))
             active = self.active_request if busy else None
             details = self.turn_details or {}
             if active:
@@ -2079,7 +2084,7 @@ class WebManager:
             active_snapshot["permission"] = pending
         # Directory traversal, JSON parsing and workspace inspection happen after
         # the checkpoint is copied; the generation lock is not held for I/O.
-        return {"state": self._state_payload_for_session(session, busy, translation_busy, voice_busy), "cursor": cursor,
+        return {"state": self._state_payload_for_session(session, busy, translation_busy, voice_busy, blender_busy), "cursor": cursor,
                 "active": active_snapshot, "terminal": terminal}
 
     def state_payload(self) -> dict:
@@ -2091,10 +2096,12 @@ class WebManager:
             busy = self.busy
             translation_busy = bool(getattr(self, "translation_busy", False))
             voice_busy = bool(getattr(self, "voice_busy", False))
-        return self._state_payload_for_session(session, busy, translation_busy, voice_busy)
+            blender_busy = bool(getattr(self, "blender_busy", False))
+        return self._state_payload_for_session(session, busy, translation_busy, voice_busy, blender_busy)
 
     def _state_payload_for_session(self, session: dict, busy: bool,
-                                   translation_busy: bool = False, voice_busy: bool = False) -> dict:
+                                   translation_busy: bool = False, voice_busy: bool = False,
+                                   blender_busy: bool = False) -> dict:
         session_id = str(session.get("id", ""))
         session_list = agent_core.list_sessions()
         if not any(str(item.get("id")) == session_id for item in session_list):
@@ -2139,6 +2146,7 @@ class WebManager:
             "busy": busy,
             "translation_busy": bool(translation_busy),
             "voice_busy": bool(voice_busy),
+            "blender_busy": bool(blender_busy),
             "primary_model": model_label,
             "connection": {"provider": "koboldcpp", "base_url": getattr(self, "base_url", ""), "model": getattr(self, "model", "")},
             "disabled_components": sorted(agent_core._disabled_component_field(session, "disabled_components")),
@@ -2192,13 +2200,19 @@ class WebManager:
         threading.Thread(target=stop_server, name="web-server-shutdown", daemon=True).start()
 
     def close(self):
-        if getattr(self, "resource_sampler", None) is not None:
-            self.resource_sampler.close()
         with self.lock:
             self.closed = True
             busy = self.busy
             thread = self.turn_thread
             restart_exit = self.restart_exit
+        blender_lifecycle = getattr(self, 'desktop_blender_lifecycle', None)
+        if blender_lifecycle is not None:
+            try:
+                blender_lifecycle.close()  # cancel and join only this manager's Blender job
+            except Exception as exc:
+                print(f"Предупреждение: не удалось корректно завершить задачу Blender ({type(exc).__name__}).", flush=True)
+        if getattr(self, "resource_sampler", None) is not None:
+            self.resource_sampler.close()
         if busy:
             self.request_stop()
         with self.permission_condition:
@@ -2565,6 +2579,16 @@ class RequestHandler(BaseHTTPRequestHandler):
                     result = adapter.start_local_model(data.get("name"), data.get("options"))
                 elif action == "stop_local_model":
                     result = adapter.stop_local_model()
+                elif action == "blender_status":
+                    result = adapter.blender_status(data.get("session_id", ""))
+                elif action == "set_blender_executable":
+                    result = adapter.set_blender_executable(data.get("session_id", ""), data.get("path", ""))
+                elif action == "blender_start":
+                    result = adapter.start_blender_action(data.get("session_id", ""),
+                                                          data.get("args", {}), data.get("confirmed", False))
+                elif action == "blender_stop":
+                    result = adapter.stop_blender_action(data.get("session_id", ""), data.get("job_id", ""),
+                                                         data.get("confirmed", False))
                 elif action == "workspace_files":
                     result = adapter.workspace_files(data.get("session_id", ""))
                 elif action == "workspace_file":

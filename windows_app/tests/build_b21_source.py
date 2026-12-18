@@ -6,16 +6,18 @@ ROOT = Path(__file__).resolve().parents[2]
 FILES = ('B21_BUILD_RU.md', 'B2_1_STATUS_RU.md', 'desktop_exe.py', 'desktop_data.py', 'desktop_telemetry.py',
          'windows_gpu_counters.py', 'b2_launch.py', 'agent.py', 'web_app.py', 'web_ui.html',
          'workspace_ops.py', 'workspace_metrics.py', 'arena_security.py', 'project_policy.py',
-         'runtime_paths.py', 'pick_model.py', 'launcher_common.py', 'LICENSE')
+         'runtime_paths.py', 'pick_model.py', 'launcher_common.py', 'blender_tools.py',
+         'blender_render.py', 'blender_inspect.py', 'LICENSE')
 # PyInstaller scans imports inside functions, but keep these runtime-selected
 # modules explicit so a future refactor cannot silently drop them from the EXE.
 PYINSTALLER_HIDDEN_IMPORTS = (
     'windows_app.backend.adapter', 'windows_app.backend.model_lifecycle',
+    'windows_app.backend.blender_lifecycle',
     'pick_model', 'launcher_common', 'runtime_paths', 'desktop_telemetry',
     'windows_gpu_counters', 'psutil', 'pynvml',
 )
-# Blender source/runtime is intentionally not a required Desktop dependency.
-OPTIONAL_EXTERNALS = ('Blender', 'KoboldCpp.exe', 'GGUF models')
+# The Blender integration scripts ship with Desktop; the application itself is external.
+OPTIONAL_EXTERNALS = ('Blender application (select an installed blender.exe)', 'KoboldCpp.exe', 'GGUF models')
 DIRECTORIES = ('web', 'windows_app/backend', 'windows_app/frontend',
                'windows_app/vendor-licenses', 'windows_app/build')
 

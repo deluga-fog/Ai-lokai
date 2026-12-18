@@ -34,7 +34,7 @@ def claim_mutex():
 
 
 class DesktopNativeApi:
-    """Native dialogs only; selecting a folder never copies or modifies its contents."""
+    """Native folder/file pickers; choosing a path never launches or copies anything."""
     def __init__(self, webview_module):
         self._webview = webview_module
         self._window = None
@@ -42,6 +42,20 @@ class DesktopNativeApi:
     def choose_model_directory(self):
         window = self._window
         dialog = getattr(self._webview, 'FOLDER_DIALOG', None)
+        if window is None or dialog is None:
+            return ''
+        try:
+            selected = window.create_file_dialog(dialog, allow_multiple=False)
+            if isinstance(selected, (list, tuple)):
+                selected = selected[0] if selected else ''
+            return str(selected) if selected else ''
+        except Exception:
+            return ''
+
+    def choose_blender_executable(self):
+        """Let the user select one Blender executable; selecting it never launches it."""
+        window = self._window
+        dialog = getattr(self._webview, 'OPEN_DIALOG', None)
         if window is None or dialog is None:
             return ''
         try:

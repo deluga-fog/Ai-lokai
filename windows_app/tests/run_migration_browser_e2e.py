@@ -151,7 +151,8 @@ def main():
             root.mkdir()
             for name in ('b2_launch.py', 'agent.py', 'web_app.py', 'web_ui.html', 'workspace_ops.py',
                          'workspace_metrics.py', 'arena_security.py', 'project_policy.py', 'runtime_paths.py',
-                         'pick_model.py', 'launcher_common.py'):
+                         'pick_model.py', 'launcher_common.py', 'blender_tools.py',
+                         'blender_render.py', 'blender_inspect.py'):
                 shutil.copy2(ROOT / name, root / name)
             shutil.copytree(ROOT / 'windows_app/frontend', root / 'windows_app/frontend')
             shutil.copytree(ROOT / 'windows_app/backend', root / 'windows_app/backend', ignore=shutil.ignore_patterns('__pycache__'))
@@ -262,7 +263,7 @@ def main():
             assert {path.name for path in existing_models.iterdir()} == {
                 'existing-Q4.gguf', 'mmproj-existing-F16.gguf'}, 'selection wrote files into the existing models folder'
             assert not (models / external_model.name).exists(), 'selecting an existing model copied it into Desktop data'
-            print('Migration browser tests: external GGUF folder selected read-only without copying; real core run_agent exercised with a synthetic provider and active/completed Desktop subagent diagnostics; synthetic local voice permission denial, capture/transcription/manual draft insertion/playback, invalid-catalog rejection, mocked planner UI, translation, vision, reviewer, policy, usage, persistence and workspace retention OK')
+            print('Migration browser tests: external GGUF folder selected read-only without copying; Blender status and separately confirmed versions action; real core run_agent with synthetic provider and active/completed Desktop diagnostics; synthetic local voice permission denial, capture/transcription/manual draft insertion/playback, invalid-catalog rejection, mocked planner UI, translation, vision, reviewer, policy, usage, persistence and workspace retention OK')
     finally:
         provider.shutdown()
         reviewer.shutdown()

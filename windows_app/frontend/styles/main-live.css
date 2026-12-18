@@ -100,6 +100,15 @@
 .is-live .live-subagents .live-subagent-task, .is-live .live-subagents .live-subagent-result { white-space:pre-wrap; overflow-wrap:anywhere; }
 .is-live .live-subagents .live-subagent-result { max-height:360px; overflow:auto; padding:10px; background:#111713; border-radius:5px; }
 .is-live .live-local .settings-card { max-width:1000px; padding:20px; margin:12px 0; }
+.is-live .live-blender .settings-card { max-width:1000px; padding:20px; margin:12px 0; }
+.is-live .live-blender form { display:grid; gap:10px; }
+.is-live .live-blender form label { display:grid; gap:6px; color:#cbd9ce; }
+.is-live .live-blender input:not([type=checkbox]), .is-live .live-blender textarea, .is-live .live-blender select { width:100%; box-sizing:border-box; }
+.is-live .live-blender textarea { resize:vertical; min-height:140px; background:#141a17; color:#e0e9e2; border:1px solid #405047; border-radius:6px; padding:10px 11px; font:12px/1.5 var(--mono); }
+.is-live .live-blender .live-blender-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.is-live .live-blender .live-blender-ack { display:flex; align-items:flex-start; gap:8px; margin:12px 0; }
+.is-live .live-blender #live-blender-result { max-height:45vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; background:#141a17; border:1px solid #313b35; border-radius:5px; padding:10px; }
+.is-live .live-blender [hidden] { display:none !important; }
 .is-live .live-local #live-local-plan-form, .is-live .live-local #live-local-directory-form { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
 .is-live .live-local #live-local-plan-form label, .is-live .live-local #live-local-directory-form label { margin:5px 0 0; color:#cbd9ce; }
 .is-live .live-local #live-local-plan-form button, .is-live .live-local #live-local-directory-form button { justify-self:start; margin-top:6px; }

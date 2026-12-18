@@ -49,12 +49,16 @@ if ($LASTEXITCODE -ne 0) { throw 'Build dependency installation failed.' }
   --distpath $dist --workpath $work --specpath $work `
   --collect-all webview --collect-all pythonnet --collect-all clr_loader `
   --hidden-import windows_app.backend.adapter --hidden-import windows_app.backend.model_lifecycle `
+  --hidden-import windows_app.backend.blender_lifecycle `
   --hidden-import pick_model --hidden-import launcher_common --hidden-import runtime_paths `
   --hidden-import desktop_telemetry --hidden-import windows_gpu_counters `
   --hidden-import psutil --hidden-import pynvml `
   --add-data "$(Join-Path $root 'windows_app/frontend');windows_app/frontend" `
   --add-data "$(Join-Path $root 'windows_app/backend');windows_app/backend" `
   --add-data "$(Join-Path $root 'web');web" --add-data "$(Join-Path $root 'web_ui.html');." `
+  --add-data "$(Join-Path $root 'blender_tools.py');." `
+  --add-data "$(Join-Path $root 'blender_render.py');." `
+  --add-data "$(Join-Path $root 'blender_inspect.py');." `
   --add-data "$(Join-Path $root 'windows_app/vendor-licenses');windows_app/vendor-licenses" (Join-Path $root 'desktop_exe.py')
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed.' }
 Write-Host "Build prepared: $dist\Ai-lokai\Ai-lokai.exe"

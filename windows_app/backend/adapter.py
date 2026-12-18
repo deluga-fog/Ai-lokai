@@ -68,6 +68,32 @@ def _model_call(operation):
         return _error('internal_error', 'Внутренняя ошибка менеджера моделей.')
 
 
+def _blender_policy_details(plan: dict) -> tuple[str, str]:
+    action = plan['action']
+    if action == 'python':
+        description = ('Blender Python API\nФайл: ' + str(plan.get('blend') or '(новая сцена)')
+                       + '\nКод:\n' + str(plan.get('code') or ''))
+    elif action == 'render':
+        description = ('Blender атлас\nФайл: ' + str(plan['blend']) + '\nУровень: ' + plan['level']
+                       + '\nРакурсы: ' + ', '.join(plan['views']) + ' и все камеры сцены')
+    elif action == 'restore':
+        description = 'Восстановить версию в новую копию\nID: ' + plan['version']
+    elif action == 'snapshot':
+        description = 'Сохранить копию версии\nФайл: ' + str(plan['blend'])
+    elif action == 'snapshot_packed':
+        description = ('Blender: сохранить отдельную версию с упаковкой поддерживаемых ресурсов\nФайл: '
+                       + str(plan['blend']))
+    elif action == 'versions':
+        description = 'Показать версии Blender в папке этого чата'
+    else:
+        description = 'Данные Blender без рендера\nФайл: ' + str(plan['blend'])
+    command = 'blender ' + description
+    if len(command) > 15000:
+        raise ValueError('Сократите код или путь: описание действия превышает допустимый размер.')
+    klass = 'read' if action == 'versions' else 'write' if action in ('snapshot', 'restore') else 'exec'
+    return command, klass
+
+
 class BackendAdapter:
     """Wrap an existing manager. It does not construct one or configure hooks."""
 
@@ -90,7 +116,8 @@ class BackendAdapter:
                 return _ok(session_id=str(self._manager.session.get('id', '')), cursor=cursor,
                            active=({'session_id': active[0], 'request_id': active[1]} if active else None),
                            translation_busy=bool(getattr(self._manager, 'translation_busy', False)),
-                           voice_busy=bool(getattr(self._manager, 'voice_busy', False)))
+                           voice_busy=bool(getattr(self._manager, 'voice_busy', False)),
+                           blender_busy=bool(getattr(self._manager, 'blender_busy', False)))
         return _call(read)
 
     def sessions(self):
@@ -124,7 +151,8 @@ class BackendAdapter:
                 runtime = session.get('_b1_runtime')
                 runtime = runtime if isinstance(runtime, dict) else {}
                 busy = bool(self._manager.busy or self._manager.translation_busy
-                            or getattr(self._manager, 'voice_busy', False))
+                            or getattr(self._manager, 'voice_busy', False)
+                            or getattr(self._manager, 'blender_busy', False))
                 context = {
                     'session_id': current_id,
                     'used_tokens': used,
@@ -153,7 +181,8 @@ class BackendAdapter:
                 if not isinstance(session_id, str) or not session_id or session_id != current_id:
                     return _error('session_mismatch', 'Сначала выберите нужный чат.')
                 if (self._manager.busy or self._manager.translation_busy
-                        or getattr(self._manager, 'voice_busy', False)):
+                        or getattr(self._manager, 'voice_busy', False)
+                        or getattr(self._manager, 'blender_busy', False)):
                     raise RuntimeError('compaction is unavailable during an active operation')
                 messages = session.get('messages', [])
                 old_messages = copy.deepcopy(messages)
@@ -223,6 +252,108 @@ class BackendAdapter:
             result = agent.desktop_skill_document(skill_id)
             return _ok(document=result, content_type="text/plain; charset=utf-8")
         return _call(read)
+
+    def _blender_lifecycle(self):
+        lifecycle = getattr(self._manager, 'desktop_blender_lifecycle', None)
+        if lifecycle is not None:
+            return lifecycle
+        import agent
+        from windows_app.backend.blender_lifecycle import LocalBlenderLifecycle
+        lifecycle = LocalBlenderLifecycle(agent.RUNTIME_PATHS.data, self._manager)
+        self._manager.desktop_blender_lifecycle = lifecycle
+        return lifecycle
+
+    def blender_status(self, session_id: str):
+        def read():
+            import agent
+            with self._manager.lock:
+                current_id = str(self._manager.session.get('id', ''))
+                if not isinstance(session_id, str) or not session_id or session_id != current_id:
+                    return _error('session_mismatch', 'Сначала выберите нужный чат.')
+                with agent.session_tool_scope(self._manager.session):
+                    disabled = agent._component_disabled('blender')
+                    project_id = self._manager.session.get('project_id')
+                installed = agent._blender_component_present()
+                status = self._blender_lifecycle().status(current_id)
+                status['component_installed'] = installed
+                status['component_available'] = installed and not disabled
+                status['unavailable_reason'] = (
+                    'component_not_installed' if not installed else
+                    'disabled_by_session_or_project' if disabled else None)
+                status['project_id'] = project_id
+                return _ok(blender=status)
+        return _model_call(read)
+
+    def set_blender_executable(self, session_id: str, path: str):
+        def save():
+            with self._manager.lock:
+                current_id = str(self._manager.session.get('id', ''))
+                if not isinstance(session_id, str) or not session_id or session_id != current_id:
+                    return _error('session_mismatch', 'Сначала выберите нужный чат.')
+                if (self._manager.busy or self._manager.translation_busy
+                        or getattr(self._manager, 'voice_busy', False)
+                        or getattr(self._manager, 'blender_busy', False)):
+                    raise RuntimeError('Дождитесь завершения текущей операции.')
+                selected = self._blender_lifecycle().set_executable(path)
+                return _ok(blender=selected, legacy_configuration_touched=False,
+                           scope='desktop_data_only')
+        return _model_call(save)
+
+    def start_blender_action(self, session_id: str, args: dict, confirmed: bool = False):
+        def start():
+            import agent
+            if confirmed is not True:
+                return _error('confirmation_required', 'Каждая операция Blender требует отдельного подтверждения в UI.')
+            if not agent._blender_component_present():
+                return _error('component_not_installed', 'Поддержка Blender отсутствует в этой поставке Desktop.')
+            blender_tools = agent._load_blender_component()
+            if blender_tools is None:
+                return _error('component_not_installed', 'Поддержка Blender отсутствует в этой поставке Desktop.')
+            if not isinstance(args, dict) or set(args) - {'action', 'blend', 'code', 'version', 'level', 'views'}:
+                raise ValueError('Некорректные аргументы Blender.')
+            with self._manager.lock:
+                current_id = str(self._manager.session.get('id', ''))
+                if not isinstance(session_id, str) or not session_id or session_id != current_id:
+                    return _error('session_mismatch', 'Сначала выберите нужный чат.')
+                if (self._manager.busy or self._manager.translation_busy
+                        or getattr(self._manager, 'voice_busy', False)
+                        or getattr(self._manager, 'blender_busy', False)):
+                    raise RuntimeError('Дождитесь завершения текущей операции.')
+                session = self._manager.session
+                with agent.session_tool_scope(session):
+                    if agent._component_disabled('blender'):
+                        return _error('component_disabled', 'Blender отключён для этого чата политикой сессии или проекта.')
+                lifecycle = self._blender_lifecycle()
+                action = args.get('action')
+                if not isinstance(action, str):
+                    raise ValueError('Укажите действие Blender.')
+                needs_executable = action in {'python', 'render', 'inspect', 'snapshot_packed'}
+                executable = lifecycle.executable(required=needs_executable)
+                prepare_executable = executable or Path('blender.exe')
+                workspace = Path(agent._prepare_session_workspace(session)).resolve(strict=True)
+                plan = blender_tools.prepare(dict(args), workspace, prepare_executable)
+                command, klass = _blender_policy_details(plan)
+                policy = agent._load_policy()
+                for rule in list(agent.DEFAULT_DENY) + policy['deny']:
+                    if agent._analysis_rule_hits(rule, command, 'blender', klass):
+                        return _error('permission_denied', 'Blender заблокирован постоянным запрещающим правилом ядра.')
+
+                def execute_job(job_plan, job_workspace, selected_executable, cancel, kill_tree, timeout=1800):
+                    return blender_tools.execute(job_plan, job_workspace, selected_executable,
+                                                 cancel, kill_tree, timeout=timeout)
+
+                job = lifecycle.start(current_id, workspace, plan, executable,
+                                      execute_job, agent._kill_command_tree)
+                return _ok(job=job, confirmed_once=True,
+                           warning='Код Blender не изолирован и может обращаться к файлам вне папки чата.')
+        return _model_call(start)
+
+    def stop_blender_action(self, session_id: str, job_id: str, confirmed: bool = False):
+        def stop():
+            if confirmed is not True:
+                return _error('confirmation_required', 'Остановка задачи Blender требует отдельного подтверждения в UI.')
+            return _ok(**self._blender_lifecycle().stop(session_id, job_id))
+        return _model_call(stop)
 
     def _model_lifecycle(self):
         lifecycle = getattr(self._manager, 'local_model_lifecycle', None)
@@ -397,6 +528,7 @@ class BackendAdapter:
                 with self._manager.lock:
                     if (not self._manager.busy and not getattr(self._manager, 'translation_busy', False)
                             and not getattr(self._manager, 'voice_busy', False)
+                            and not getattr(self._manager, 'blender_busy', False)
                             and (self._manager.base_url != target or self._manager.model != result['model_name'])):
                         self._manager.set_local_connection(target, result['model_name'])
                         result['connection_updated'] = True
@@ -411,8 +543,9 @@ class BackendAdapter:
                 raise ValueError('Выберите модель из безопасного каталога GGUF.')
             with self._manager.lock:
                 if (self._manager.busy or getattr(self._manager, 'translation_busy', False)
-                        or getattr(self._manager, 'voice_busy', False)):
-                    raise RuntimeError('Дождитесь завершения чата, перевода или голосовой операции.')
+                        or getattr(self._manager, 'voice_busy', False)
+                        or getattr(self._manager, 'blender_busy', False)):
+                    raise RuntimeError('Дождитесь завершения чата, перевода, голоса или Blender.')
                 inventory = self._local_model_inventory()
                 if not any(item['name'] == name for item in inventory['models']):
                     raise ValueError('Модель не найдена в выбранной папке; обновите каталог.')
@@ -425,8 +558,9 @@ class BackendAdapter:
         def stop():
             with self._manager.lock:
                 if (self._manager.busy or getattr(self._manager, 'translation_busy', False)
-                        or getattr(self._manager, 'voice_busy', False)):
-                    raise RuntimeError('Дождитесь завершения чата, перевода или голосовой операции.')
+                        or getattr(self._manager, 'voice_busy', False)
+                        or getattr(self._manager, 'blender_busy', False)):
+                    raise RuntimeError('Дождитесь завершения чата, перевода, голоса или Blender.')
                 return _ok(**self._model_lifecycle().stop())
         return _model_call(stop)
 
@@ -520,7 +654,8 @@ class BackendAdapter:
             import agent
             with self._manager.lock:
                 if (self._manager.busy or self._manager.translation_busy
-                        or getattr(self._manager, "voice_busy", False)):
+                        or getattr(self._manager, "voice_busy", False)
+                        or getattr(self._manager, "blender_busy", False)):
                     raise RuntimeError("permission policy cannot change during an active operation")
                 policy = agent.update_user_permission_policy(action, effect, rule)
             return _ok(permission_policy=policy, scope="global_installation",

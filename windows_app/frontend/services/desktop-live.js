@@ -143,6 +143,32 @@ export async function startLiveLocalModel(name, options) {
 export async function stopLiveLocalModel() {
   return api('stop_local_model');
 }
+export async function getLiveBlenderStatus(session_id = snapshot?.state?.session_id) {
+  if (!session_id) {
+    await refreshSnapshot();
+    session_id = snapshot?.state?.session_id;
+  }
+  if (!session_id) throw new Error('Нет выбранного чата.');
+  const result = await api('blender_status', {session_id});
+  if (snapshot?.state?.session_id === session_id)
+    snapshot.state.blender_busy = Boolean(result.blender?.busy);
+  notifyTelemetry();
+  return result.blender;
+}
+export async function setLiveBlenderExecutable(session_id, path) {
+  return (await api('set_blender_executable', {session_id, path})).blender;
+}
+export async function startLiveBlenderAction(session_id, args, confirmed) {
+  if (confirmed !== true) throw new Error('Для запуска требуется отдельное подтверждение.');
+  const result = await api('blender_start', {session_id, args, confirmed:true});
+  if (snapshot?.state?.session_id === session_id) snapshot.state.blender_busy = true;
+  notifyTelemetry();
+  return result;
+}
+export async function stopLiveBlenderAction(session_id, job_id, confirmed) {
+  if (confirmed !== true) throw new Error('Для остановки требуется отдельное подтверждение.');
+  return api('blender_stop', {session_id, job_id, confirmed:true});
+}
 export async function getLiveVoiceStatus() {
   const response = await fetch('/api/voice/status', {cache:'no-store'});
   const result = await response.json().catch(() => ({}));
@@ -190,7 +216,8 @@ async function api(action, fields = {}) {
 }
 function uncertain() { return Boolean(sessionStorage.getItem(uncertaintyKey)); }
 function auxiliaryBusy() {
-  return translationPending || Boolean(snapshot?.state?.translation_busy || snapshot?.state?.voice_busy);
+  return translationPending || Boolean(snapshot?.state?.translation_busy
+    || snapshot?.state?.voice_busy || snapshot?.state?.blender_busy);
 }
 function statusText() {
   if (!online) return 'Нет связи с ядром. Восстанавливаем состояние без повторной отправки.';
@@ -199,6 +226,7 @@ function statusText() {
   if (snapshot?.active) return 'Запрос выполняется · восстановление состояния включено';
   if (translationPending || snapshot?.state?.translation_busy) return 'Перевод выполняется локальной моделью.';
   if (snapshot?.state?.voice_busy) return 'Выполняется операция голосового сервиса.';
+  if (snapshot?.state?.blender_busy) return 'Выполняется подтверждённая операция Blender.';
   const terminal = snapshot?.terminal;
   if (terminal && terminal.session_id === snapshot.state.session_id)
     return `Завершение: ${terminal.status} · ${terminal.finish_reason}`;
@@ -508,7 +536,8 @@ async function poll() {
       const result = await api('watch');
       if (result.session_id !== snapshot.state.session_id || result.active || result.cursor !== snapshot.cursor ||
           Boolean(result.translation_busy) !== Boolean(snapshot.state.translation_busy) ||
-          Boolean(result.voice_busy) !== Boolean(snapshot.state.voice_busy)) next = await api('snapshot');
+          Boolean(result.voice_busy) !== Boolean(snapshot.state.voice_busy) ||
+          Boolean(result.blender_busy) !== Boolean(snapshot.state.blender_busy)) next = await api('snapshot');
     }
     if (version === mutation && !actionBusy) {
       if (next) snapshot = next;

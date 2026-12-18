@@ -247,6 +247,23 @@ function releaseSyntheticSubagent() {
    assert.equal((await api('snapshot')).state.messages.length, messagesBeforeCompaction,
                 'the synthetic UI acknowledgement must not change history');
    await page.unroute('**/api/b1');
+   await nav('blender');
+   await page.waitForFunction(() => document.querySelector('#live-blender-status')?.textContent.includes('Компонент: доступен'));
+   const blenderStatus = await api('blender_status', {session_id:memorySession});
+   assert.equal(blenderStatus.blender.component_available, true);
+   assert.equal(blenderStatus.blender.executable_exists, false, 'no Blender binary is part of the synthetic test');
+   await page.locator('#live-blender-action').selectOption('versions');
+   await page.locator('#live-blender-action-form button[type=submit]').click();
+   await page.locator('#live-blender-confirm').waitFor({state:'visible'});
+   assert.match(await page.locator('#live-blender-confirm-details').textContent(), /\"action\": \"versions\"/);
+   assert.equal(await page.locator('#live-blender-confirm-accept').isDisabled(), true,
+                'each Blender action must remain blocked until its separate checkbox confirmation');
+   assert.equal((await api('blender_status', {session_id:memorySession})).blender.job, null,
+                'opening the confirmation dialog must not start the action');
+   await page.locator('#live-blender-confirm-ack').check();
+   await page.locator('#live-blender-confirm-accept').click();
+   await page.waitForFunction(() => document.querySelector('#live-blender-job')?.textContent.includes('completed'));
+   await page.locator('#live-blender-result').getByText('Сохранённых версий Blender в этом чате пока нет.', {exact:true}).waitFor();
    const searchSnapshot = await api('search_diagnostics', {session_id:memorySession});
    assert.equal(searchSnapshot.probes_network, false, 'diagnostics snapshot must not make a network probe');
    assert.ok(!JSON.stringify(searchSnapshot).includes('PRIVATE-SEARCH-QUERY'));

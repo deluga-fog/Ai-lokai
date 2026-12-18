@@ -47,9 +47,11 @@ class B21SourceArchiveTests(unittest.TestCase):
             'desktop_exe.py', 'desktop_data.py', 'b2_launch.py', 'web_app.py', 'web_ui.html',
             'agent.py', 'runtime_paths.py', 'project_policy.py', 'arena_security.py',
             'workspace_ops.py', 'workspace_metrics.py', 'pick_model.py', 'launcher_common.py',
+            'blender_tools.py', 'blender_render.py', 'blender_inspect.py',
             'desktop_telemetry.py', 'windows_gpu_counters.py',
             'windows_app/backend/__init__.py', 'windows_app/backend/adapter.py',
-            'windows_app/backend/model_lifecycle.py', 'windows_app/frontend/index.html',
+            'windows_app/backend/model_lifecycle.py', 'windows_app/backend/blender_lifecycle.py',
+            'windows_app/frontend/index.html',
             'windows_app/frontend/app.js', 'windows_app/frontend/services/desktop-live.js',
             'windows_app/frontend/styles/main-live.css', 'web/static/app.js', 'web/static/app.css',
         }
@@ -58,7 +60,8 @@ class B21SourceArchiveTests(unittest.TestCase):
         roots = (
             'desktop_exe', 'b2_launch', 'web_app', 'agent', 'pick_model',
             'desktop_telemetry', 'windows_gpu_counters', 'windows_app.backend.adapter',
-            'windows_app.backend.model_lifecycle',
+            'windows_app.backend.model_lifecycle', 'windows_app.backend.blender_lifecycle',
+            'blender_tools',
         )
         pending = list(roots)
         visited = set()
@@ -93,7 +96,10 @@ class B21SourceArchiveTests(unittest.TestCase):
         requirements = (ROOT / 'windows_app/build/requirements.txt').read_text(encoding='utf-8').lower()
         self.assertIn('psutil==', requirements)
         self.assertIn('nvidia-ml-py==', requirements)  # ships the optional `pynvml` runtime module
-        self.assertNotIn('blender_tools.py', shipped)
+        self.assertTrue({'blender_tools.py', 'blender_render.py', 'blender_inspect.py'} <= shipped)
+        build_script = (ROOT / 'windows_app/build/build_windows.ps1').read_text(encoding='utf-8')
+        for name in ('blender_tools.py', 'blender_render.py', 'blender_inspect.py'):
+            self.assertIn(f"(Join-Path $root '{name}');.", build_script)
         self.assertFalse(any(name.lower().endswith(('.exe', '.gguf')) for name in shipped))
         self.assertFalse(any('/models/' in ('/' + name.lower()) for name in shipped))
 
@@ -122,7 +128,8 @@ sys.path.insert(0, str(root))
 modules = ('desktop_exe', 'desktop_data', 'b2_launch', 'web_app', 'agent', 'runtime_paths',
            'project_policy', 'arena_security', 'workspace_ops', 'workspace_metrics',
            'pick_model', 'launcher_common', 'desktop_telemetry', 'windows_gpu_counters',
-           'windows_app.backend.adapter', 'windows_app.backend.model_lifecycle')
+           'windows_app.backend.adapter', 'windows_app.backend.model_lifecycle',
+           'windows_app.backend.blender_lifecycle', 'blender_tools')
 loaded = {name: importlib.import_module(name) for name in modules}
 for module in loaded.values():
     origin = getattr(module, '__file__', None)
@@ -130,7 +137,7 @@ for module in loaded.values():
         assert Path(origin).resolve().is_relative_to(root), (origin, root)
 agent = loaded['agent']
 picker = loaded['pick_model']
-assert agent._blender_component_present() is False  # optional source is intentionally absent
+assert agent._blender_component_present() is True  # integration scripts ship; the Blender binary remains external
 assert not any(root.rglob('*.exe')) and not any(root.rglob('*.gguf'))
 from web_app import WebManager
 from windows_app.backend.adapter import BackendAdapter
@@ -142,6 +149,10 @@ try:
     assert adapter.skills()['ok']
     assert adapter.projects()['ok']
     session_id = adapter.state()['state']['session_id']
+    blender_status = adapter.blender_status(session_id)
+    assert blender_status['ok'] and blender_status['blender']['component_available'], blender_status
+    assert blender_status['blender']['executable_exists'] is False
+    assert blender_status['blender']['version_probe_performed'] is False
     assert adapter.workspace_files(session_id)['ok']
     selected = adapter.set_local_models_directory(str(model_dir))
 finally:
