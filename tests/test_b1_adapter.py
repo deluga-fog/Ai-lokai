@@ -450,6 +450,36 @@ class AdapterTests(unittest.TestCase):
         readiness.assert_not_called()
         opener.assert_not_called()
 
+    def test_b1_http_translate_action_dispatches_to_local_model(self):
+        import http.client
+        import io
+        self.manager.base_url = 'http://127.0.0.1:5001/v1'
+        response = io.BytesIO(json.dumps({'choices':[{'message':{'content':'synthetic перевод'}}]}).encode())
+        response.__enter__ = lambda: response
+        response.__exit__ = lambda *_args: None
+        server = web_app.LocalHTTPServer(('127.0.0.1', 0), web_app.RequestHandler)
+        server.manager = self.manager
+        server.csrf_token = 'synthetic-csrf'
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with mock.patch.dict(os.environ, {'AI_DESKTOP_B1':'1'}):
+                with mock.patch.object(web_app.urllib.request, 'build_opener') as opener:
+                    opener.return_value.open.return_value = response
+                    connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+                    body = json.dumps({'action':'translate', 'text':'hello', 'context':'greeting'}).encode()
+                    connection.request('POST', '/api/b1', body=body,
+                                      headers={'Content-Type':'application/json', 'X-CSRF-Token':'synthetic-csrf'})
+                    result = json.loads(connection.getresponse().read())
+                    connection.close()
+            self.assertTrue(result['ok'], result)
+            self.assertEqual(result['translation'], 'synthetic перевод')
+            self.assertEqual(opener.return_value.open.call_count, 1)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
+
     def test_b1_watch_and_snapshots_include_translation_and_voice_busy_flags(self):
         self.manager.translation_busy = True
         self.manager.voice_busy = True
