@@ -601,6 +601,59 @@ async function mountLiveHistory() {
 function liveTasksPage() {
   return `<section class="section-screen live-tasks"><h1>Фоновые задачи</h1><p>Очередь фоновых заданий в старом ядре отсутствует. Здесь отображается только единственный активный ход текущего чата; новая задача не запускается автоматически.</p><section class="settings-card"><h2>Текущая операция</h2><p id="live-task-none" role="status">Нет активного хода.</p><div id="live-task-active" hidden><p id="live-task-state"></p><p>Сессия: <code id="live-task-session"></code></p><p>Запрос: <code id="live-task-request"></code></p><p>Время выполнения: <span id="live-task-elapsed"></span></p><p>Инструменты текущего хода:</p><ul id="live-task-tools"></ul><p id="live-task-permission"></p><button type="button" id="live-task-stop">Остановить текущий ход</button></div></section><p>Подтверждения и ограничения остаются в общем интерфейсе чата. Параллельные задания и отдельная очередь не реализованы.</p></section>`;
 }
+function liveSubagentsPage() {
+  return `<section class="section-screen live-subagents"><h1>Субагенты</h1>
+    <p>Монитор встроенного <code>run_agent</code> в текущем чате. Субагент выполняется внутри того же запроса, использует выбранный workspace и действующие разрешения; вложенный запуск запрещён.</p>
+    <section class="settings-card"><h2>Активные вызовы</h2><p id="live-subagents-current-empty" role="status" aria-live="polite">Получение состояния…</p><div id="live-subagents-current"></div><p>Если субагент ждёт подтверждение инструмента, откройте чат. Остановить можно весь текущий ход в разделе «Фоновые задачи».</p><button type="button" data-page="chat">Открыть чат и подтверждения</button> <button type="button" data-page="tasks">Открыть фоновые задачи</button></section>
+    <section class="settings-card"><h2>Вызовы текущего чата</h2><div id="live-subagents-history" role="status" aria-live="polite">Получение истории вызовов…</div></section>
+    <p>История ограничена текущим чатом; просмотр не запускает субагентов и не добавляет инструментам разрешения.</p>
+  </section>`;
+}
+function makeLiveSubagentCard(tool, active = false, elapsed = null, permissionPending = false) {
+  const entry = document.createElement('article');
+  entry.className = 'live-subagent-entry';
+  const status = String(tool?.status || (active ? 'running' : 'done'));
+  const statusText = active && permissionPending ? 'Ожидает подтверждение' : status === 'running' ? 'Выполняется' : status === 'blocked' ? 'Заблокирован' : status === 'failed' || status === 'error' ? 'Ошибка' : 'Вызов завершён';
+  const heading = document.createElement('h3'); heading.textContent = `Субагент · ${statusText}`;
+  const task = document.createElement('p'); task.className = 'live-subagent-task';
+  task.textContent = String(tool?.args?.task || 'Задача не передана').slice(0, 4000);
+  entry.append(heading, task);
+  const measured = typeof tool?.elapsed === 'number' && Number.isFinite(tool.elapsed) ? tool.elapsed : elapsed;
+  if (typeof measured === 'number' && Number.isFinite(measured) && measured >= 0) {
+    const duration = document.createElement('small'); duration.textContent = `Время: ${measured.toFixed(1)} с`; entry.append(duration);
+  }
+  const result = String(tool?.result || '');
+  if (result) { const output = document.createElement('pre'); output.className = 'live-subagent-result'; output.textContent = result.slice(0, 24000); entry.append(output); }
+  return entry;
+}
+function renderLiveSubagents() {
+  const activeRoot = document.getElementById('live-subagents-current');
+  const empty = document.getElementById('live-subagents-current-empty');
+  const history = document.getElementById('live-subagents-history');
+  if (!activeRoot?.isConnected || !empty?.isConnected || !history?.isConnected) return;
+  const {snapshot, elapsed} = liveTelemetry();
+  const active = Array.isArray(snapshot?.active?.tools) ? snapshot.active.tools.filter(tool => tool?.name === 'run_agent') : [];
+  const currentFingerprint = JSON.stringify([snapshot?.active?.request_id || '', active.map(tool => [tool.id, tool.status, tool.args?.task, tool.result]),
+    snapshot?.active?.permission?.id || '', active.length ? Math.floor(Number(elapsed) || 0) : -1]);
+  if (activeRoot.dataset.fingerprint !== currentFingerprint) {
+    activeRoot.dataset.fingerprint = currentFingerprint; activeRoot.replaceChildren();
+    for (const tool of active) activeRoot.append(makeLiveSubagentCard(tool, true, elapsed, Boolean(snapshot?.active?.permission)));
+  }
+  empty.textContent = !snapshot ? 'Подключение к локальному ядру…' : active.length ? '' : snapshot.active
+    ? 'В текущем ходе пока нет вызовов run_agent.' : 'Нет активного вызова субагента.';
+  const completed = [];
+  for (const message of (snapshot?.state?.messages || []).slice(-300)) {
+    const tools = Array.isArray(message?.details?.tools) ? message.details.tools : [];
+    for (const tool of tools) if (tool?.name === 'run_agent') completed.push(tool);
+  }
+  const recent = completed.slice(-50);
+  const historyFingerprint = JSON.stringify(recent.map(tool => [tool.id, tool.status, tool.args?.task, tool.result, tool.elapsed]));
+  if (history.dataset.fingerprint !== historyFingerprint) {
+    history.dataset.fingerprint = historyFingerprint; history.replaceChildren();
+    for (const tool of recent.slice().reverse()) history.append(makeLiveSubagentCard(tool));
+    if (!recent.length) history.textContent = snapshot ? 'В текущем чате ещё нет вызовов субагента.' : 'История появится после подключения.';
+  }
+}
 function renderLiveTaskSnapshot() {
   const current = document.getElementById('live-task-active');
   const empty = document.getElementById('live-task-none');
@@ -625,7 +678,9 @@ function renderLiveTaskSnapshot() {
   document.getElementById('live-task-elapsed').textContent = `${seconds} с`;
   const list = document.getElementById('live-task-tools'); list.replaceChildren();
   for (const tool of tools) {
-    const row = document.createElement('li'); row.textContent = `${tool.name || 'Инструмент'} · ${tool.status || 'выполняется'}`; list.append(row);
+    const row = document.createElement('li');
+    const label = tool.name === 'run_agent' ? 'Субагент' : tool.name || 'Инструмент';
+    row.textContent = `${label} · ${tool.status || 'выполняется'}`; list.append(row);
   }
   if (!tools.length) list.textContent = 'Инструменты пока не запускались.';
   document.getElementById('live-task-permission').textContent = active.permission
@@ -660,10 +715,12 @@ function renderContent() {
     state.page === "chat" ? (desktopLive ? liveChatPage() : chatPage()) :
       state.page === "translator" ? (desktopLive ? liveTranslatorPage() : sectionPage("translator")) :
       state.page === "voice" ? (desktopLive ? liveVoicePage() : sectionPage("voice")) :
+      state.page === "agents" ? (desktopLive ? liveSubagentsPage() : sectionPage("agents")) :
       (desktopLive ? (state.page === "settings" ? liveSettings() : state.page === "tools" ? liveToolsPage() : state.page === "skills" ? liveSkillsPage() : state.page === "tasks" ? liveTasksPage() : state.page === "history" ? liveHistoryPage() : state.page === "projects" ? liveProjectsPage() : state.page === "diagnostics" ? liveDiagnosticsPage() : state.page === "local" ? liveLocalModelsPage() : state.page === "cost" ? liveCostPage() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
   if (desktopLive && state.page === "chat") mountLiveChat();
   if (desktopLive && state.page === "translator") syncLiveTranslatorUi();
   if (desktopLive && state.page === "voice") { syncLiveVoiceUi(); mountLiveVoice(); }
+  if (desktopLive && state.page === "agents") renderLiveSubagents();
   if (desktopLive && state.page === "tools") mountLiveTools();
   if (desktopLive && state.page === "skills") mountLiveSkills();
   if (desktopLive && state.page === "tasks") renderLiveTaskSnapshot();
@@ -788,6 +845,7 @@ window.addEventListener('b2-telemetry', () => {
     }
   }
   if (state.page === 'tasks') renderLiveTaskSnapshot();
+  if (state.page === 'agents') renderLiveSubagents();
   if (state.page === 'translator') syncLiveTranslatorUi();
   if (state.page === 'voice') syncLiveVoiceUi();
 });

@@ -1,7 +1,17 @@
 const assert = require('node:assert/strict');
+const http = require('node:http');
 const { attachBrowserDiagnostics } = require('./browser_diagnostics.cjs');
 const { chromium } = require('playwright-core');
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/mV0AAAAASUVORK5CYII=', 'base64');
+function releaseSyntheticSubagent() {
+ return new Promise((resolve, reject) => {
+  const request = http.get('http://127.0.0.1:5001/__synthetic__/release-subagent', response => {
+   response.resume(); response.on('end', resolve);
+  });
+  request.setTimeout(3000, () => request.destroy(new Error('synthetic subagent release timed out')));
+  request.on('error', reject);
+ });
+}
 (async () => {
  const context = await chromium.launchPersistentContext(process.env.B21_PROFILE, {
   executablePath: process.env.CHROMIUM_PATH, args:['--no-sandbox'], headless:true, viewport:{width:1600,height:1000},
@@ -170,6 +180,32 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await page.locator('#live-voice-speech-status').getByText(/Аудио готово/).waitFor();
    assert.match(await page.locator('#live-voice-audio').getAttribute('src'), /^blob:/);
    await page.waitForFunction(() => !document.querySelector('#live-voice-speak').disabled);
+   await nav('chat');
+   await api('set_generation_options', {options:{stream:false}});
+   await page.locator('#b1-prompt').fill('synthetic subagent request');
+   await page.locator('#b1-composer button[type=submit]').click();
+   await page.waitForFunction(async () => {
+    const csrf=document.querySelector('meta[name=b1-csrf]').content;
+    const response=await fetch('/api/b1',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({action:'snapshot'})});
+    const data=await response.json();
+    return data.active?.tools?.some(tool=>tool.name==='run_agent'&&tool.status==='running');
+   }, null, {timeout:10000});
+   await nav('agents');
+   const activeSubagent = page.locator('#live-subagents-current .live-subagent-entry').first();
+   await activeSubagent.getByText('Synthetic task', {exact:false}).waitFor();
+   await activeSubagent.getByText('Субагент · Выполняется', {exact:true}).waitFor();
+   assert.equal(await page.locator('#live-subagents-current img').count(), 0, 'subagent task text must not create HTML');
+   await releaseSyntheticSubagent();
+   const completedSubagent = page.locator('#live-subagents-history .live-subagent-entry').first();
+   await completedSubagent.getByText('Синтетический отчёт субагента.', {exact:true}).waitFor();
+   assert.equal(await page.locator('#live-subagents-history img').count(), 0, 'subagent result must render as text');
+   await page.waitForFunction(async () => {
+    const csrf=document.querySelector('meta[name=b1-csrf]').content;
+    const response=await fetch('/api/b1',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({action:'snapshot'})});
+    const data=await response.json();
+    return !data.active && data.state.messages.some(message=>message.role==='assistant'&&message.content==='Synthetic parent final answer after subagent.');
+   }, null, {timeout:10000});
+   await api('set_generation_options', {options:{stream:true}});
    const beforeTranslation = (await api('snapshot')).state.messages;
    await nav('translator');
    await page.locator('#live-translator').waitFor();

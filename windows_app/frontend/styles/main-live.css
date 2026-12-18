@@ -95,6 +95,10 @@
 .is-live .live-voice .live-voice-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
 .is-live .live-voice #live-voice-audio { display:block; width:min(640px,100%); margin-top:10px; }
 .is-live .live-voice #live-voice-audio[hidden] { display:none; }
+.is-live .live-subagents .live-subagent-entry { border-left:2px solid #7bb58a; margin:12px 0; padding:10px 14px; background:#171e19; }
+.is-live .live-subagents .live-subagent-entry h3 { margin:0 0 8px; font-size:14px; }
+.is-live .live-subagents .live-subagent-task, .is-live .live-subagents .live-subagent-result { white-space:pre-wrap; overflow-wrap:anywhere; }
+.is-live .live-subagents .live-subagent-result { max-height:360px; overflow:auto; padding:10px; background:#111713; border-radius:5px; }
 .is-live .live-local .settings-card { max-width:1000px; padding:20px; margin:12px 0; }
 .is-live .live-local #live-local-plan-form, .is-live .live-local #live-local-directory-form { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
 .is-live .live-local #live-local-plan-form label, .is-live .live-local #live-local-directory-form label { margin:5px 0 0; color:#cbd9ce; }

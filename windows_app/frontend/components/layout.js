@@ -14,6 +14,7 @@ const items = [
   ["tools", "tool", "Инструменты"],
   ["skills", "tool", "Навыки"],
   ["tasks", "task", "Фоновые задачи"],
+  ["agents", "tool", "Субагенты"],
   ["cost", "chart", "Расходы"],
   ["diagnostics", "activity", "Диагностика"],
   ["modules", "tool", "Модули"],

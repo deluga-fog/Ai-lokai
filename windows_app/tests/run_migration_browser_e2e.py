@@ -31,7 +31,10 @@ def synthetic_wav():
 
 class MigrationProvider(Provider):
     def do_GET(self):
-        if self.path == '/api/extra/version':
+        if self.path == '/__synthetic__/release-subagent':
+            self.server.subagent_release.set()
+            self.respond(b'released', 'text/plain')
+        elif self.path == '/api/extra/version':
             self.respond(json.dumps({'version':'synthetic-voice', 'transcribe':True, 'tts':True}).encode(), 'application/json')
         elif self.path == '/v1/audio/voices':
             self.respond(json.dumps({'voices':[{'voice_id':'synthetic-voice'}]}).encode(), 'application/json')
@@ -54,6 +57,36 @@ class MigrationProvider(Provider):
             self.end_headers()
             self.wfile.write(wav)
             return
+        if self.path.endswith('/chat/completions'):
+            messages = payload.get('messages', [])
+            system = str(messages[0].get('content', '')) if messages and isinstance(messages[0], dict) else ''
+            if 'Ты субагент:' in system:
+                self.server.inputs.append(payload)
+                self.server.subagent_requests.append(payload)
+                self.server.subagent_started.set()
+                self.server.subagent_release.wait(12)
+                result = {'choices':[{'message':{'role':'assistant','content':'Синтетический отчёт субагента.'},'finish_reason':'stop'}]}
+                self.respond(json.dumps(result, ensure_ascii=False).encode(), 'application/json')
+                return
+            has_subagent_trigger = any(isinstance(item, dict) and item.get('role') == 'user'
+                                        and 'synthetic subagent request' in str(item.get('content', ''))
+                                        for item in messages)
+            last = messages[-1] if messages and isinstance(messages[-1], dict) else {}
+            last_content = str(last.get('content', ''))
+            is_new_subagent_trigger = last.get('role') == 'user' and 'synthetic subagent request' in last_content
+            is_subagent_tool_result = last.get('role') in {'user', 'tool'} and last_content.startswith('Результат инструмента run_agent:')
+            if is_new_subagent_trigger or (has_subagent_trigger and is_subagent_tool_result):
+                self.server.inputs.append(payload)
+                if is_subagent_tool_result:
+                    self.server.subagent_followups += 1
+                    content = 'Synthetic parent final answer after subagent.'
+                else:
+                    self.server.subagent_tool_calls += 1
+                    self.server.subagent_task = 'Synthetic task <img src=x onerror=alert(1)>'
+                    content = '<tool>' + json.dumps({'name':'run_agent','args':{'task':self.server.subagent_task}}, ensure_ascii=False) + '</tool>'
+                result = {'choices':[{'message':{'role':'assistant','content':content},'finish_reason':'tool_calls' if is_new_subagent_trigger else 'stop'}]}
+                self.respond(json.dumps(result, ensure_ascii=False).encode(), 'application/json')
+                return
         if 'background browser stop' in json.dumps(payload.get('messages', [])):
             self.server.inputs.append(payload)
             self.send_response(200)
@@ -100,6 +133,12 @@ def main():
     provider.inputs = []
     provider.voice_transcriptions = []
     provider.voice_speech = []
+    provider.subagent_started = threading.Event()
+    provider.subagent_release = threading.Event()
+    provider.subagent_requests = []
+    provider.subagent_tool_calls = 0
+    provider.subagent_followups = 0
+    provider.subagent_task = ''
     provider.slow_started = threading.Event()
     provider.slow_release = threading.Event()
     reviewer = Server(('127.0.0.1', 5002), ReviewerProvider)
@@ -162,8 +201,10 @@ def main():
                                        env=dict(env, B21_PHASE=phase), check=True, timeout=120)
                         if phase == 'first':
                             assert provider.slow_started.is_set(), 'active task stop scenario did not reach the provider'
+                            assert provider.subagent_started.is_set(), 'synthetic core subagent never reached its child model'
                     finally:
                         provider.slow_release.set()
+                        provider.subagent_release.set()
                 finally:
                     proc.terminate()
                     try:
@@ -180,6 +221,12 @@ def main():
             speech = provider.voice_speech[0]
             assert speech.get('input') == 'Synthetic local speech.' and speech.get('voice') == 'synthetic-voice', speech
             assert speech.get('language') == 'ru' and speech.get('response_format') == 'wav', speech
+            assert provider.subagent_tool_calls == 1, provider.subagent_tool_calls
+            assert provider.subagent_followups == 1, provider.subagent_followups
+            assert len(provider.subagent_requests) == 1, provider.subagent_requests
+            subagent_user = next(message.get('content') for message in provider.subagent_requests[0]['messages']
+                                 if message.get('role') == 'user')
+            assert subagent_user == provider.subagent_task, subagent_user
             vision_payloads = []
             policy_payloads = []
             translation_payloads = []
@@ -215,7 +262,7 @@ def main():
             assert {path.name for path in existing_models.iterdir()} == {
                 'existing-Q4.gguf', 'mmproj-existing-F16.gguf'}, 'selection wrote files into the existing models folder'
             assert not (models / external_model.name).exists(), 'selecting an existing model copied it into Desktop data'
-            print('Migration browser tests: external GGUF folder selected read-only without copying; synthetic local voice permission denial, capture/transcription/manual draft insertion/playback, invalid-catalog rejection, mocked planner UI, translation, vision, reviewer, policy, usage, persistence and workspace retention OK')
+            print('Migration browser tests: external GGUF folder selected read-only without copying; real core run_agent exercised with a synthetic provider and active/completed Desktop subagent diagnostics; synthetic local voice permission denial, capture/transcription/manual draft insertion/playback, invalid-catalog rejection, mocked planner UI, translation, vision, reviewer, policy, usage, persistence and workspace retention OK')
     finally:
         provider.shutdown()
         reviewer.shutdown()

@@ -228,9 +228,14 @@ function renderDetails(node, details = {}) {
   if (details.reasoning) add('reasoning', 'Размышление', details.reasoning);
   if (details.review) add('review', 'Проверка Reviewer · не гарантия истинности', details.review);
   (details.tools || []).forEach((tool, i) => {
-    const args = JSON.stringify(tool.args || {}, null, 2);
-    add(`tool-${i}`, `Инструмент: ${tool.name || 'инструмент'} · ${tool.status || ''}`,
-        [args, tool.streamText, tool.result].filter(Boolean).join('\n\n'));
+    const name = String(tool.name || 'инструмент');
+    const title = name === 'run_agent' ? 'Субагент' : `Инструмент: ${name}`;
+    const status = String(tool.status || '');
+    const input = name === 'run_agent'
+      ? `ЗАДАЧА\n${String(tool.args?.task || 'Не указана')}`
+      : JSON.stringify(tool.args || {}, null, 2);
+    const output = name === 'run_agent' && tool.result ? `РЕЗУЛЬТАТ СУБАГЕНТА\n${tool.result}` : tool.result;
+    add(`tool-${i}`, `${title} · ${status}`, [input, tool.streamText, output].filter(Boolean).join('\n\n'));
   });
   const u = details.usage || {};
   const parts = [['prompt_tokens', 'промпт'], ['completion_tokens', 'ответ'], ['total_tokens', 'всего'], ['reasoning_tokens', 'thinking']]
