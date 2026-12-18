@@ -959,14 +959,21 @@ def _restricted_system_prompt(workspace: Path, prompt_only: bool = False) -> str
 
 
 def _filter_legacy_vision_prompt(text: str) -> str:
+    """Remove stale image-tool instructions when the vision capability is unavailable."""
     if _tool_available("read_image"):
         return text
-    text = "\n".join(line for line in text.split("\n") if not line.startswith('- read_image {'))
-    text = text.replace(" Просмотр изображений через read_image — отдельная функция.", "")
-    text = text.replace("read_image/SKILL.md, ", "")
-    text = text.replace("Если пользователь просит посмотреть локальную картинку по пути, вызывай read_image; не пытайся читать бинарные данные через run_command. При выключенном vision не обходи это base64/командами, сообщи, что изображение не передано.",
-                        "При недоступном vision не обходи это base64/командами; сообщи, что изображение не передано.")
-    return text
+    lines = []
+    for line in str(text).splitlines():
+        if line.lstrip().startswith("- read_image {"):
+            continue
+        line = re.sub(r"read_image/SKILL\.md(?:,\s*|\s+и\s*)", "", line)
+        line = re.sub(r"\s*Просмотр изображений через read_image — отдельная функция\.", "", line)
+        line = re.sub(r"Если пользователь просит посмотреть локальную картинку[^.]*\.\s*", "", line)
+        line = re.sub(r"Передавай атлас через read_image при доступном vision\.",
+                      "Просмотр атласа моделью недоступен без настроенного vision.", line)
+        line = re.sub(r"\bread_image\b", "", line)
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def system_prompt_for_workspace(workspace_dir: Path | None = None) -> str:
