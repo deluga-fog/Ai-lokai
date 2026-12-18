@@ -285,6 +285,7 @@ class PermissionTimeoutTests(unittest.TestCase):
                  mock.patch.object(agent, "_auto_compact", return_value=""):
                 manager = web_app.WebManager()
                 manager.model_readiness = lambda: {"ready": True, "message": "test model"}
+                manager.set_session_interaction_mode(str(manager.session["id"]), "Agent")
                 manager.send("Создай result.txt")
                 thread = manager.turn_thread
                 self.assertIsNotNone(thread)

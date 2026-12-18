@@ -28,6 +28,7 @@ class AdapterTests(unittest.TestCase):
         self.patches = [
             mock.patch.dict(os.environ, {'AI_CHAT_DIR': str(root / 'chats')}),
             mock.patch.object(agent, 'PERMISSIONS_FILE', root / 'permissions.json'),
+            mock.patch.object(agent, 'DEFAULT_CHAT_MODE_FILE', root / 'default-chat-mode.txt'),
             mock.patch.object(agent, 'AGENT_WORKSPACE_DIR', root / 'workspaces'),
             mock.patch.object(agent, 'WEB_MODE', False),
             mock.patch.object(agent, 'WEB_EVENT_HOOK', None),
@@ -46,6 +47,10 @@ class AdapterTests(unittest.TestCase):
         self.manager = web_app.WebManager()
         self.manager.model_readiness = lambda: {'ready': True, 'message': 'fake'}
         self.adapter = BackendAdapter(self.manager)
+        # These legacy adapter tests exercise tools/policies; Chat-mode behavior has
+        # dedicated coverage in test_chat_agent_modes.py and is now the default.
+        self.adapter.set_default_interaction_mode('Agent')
+        self.adapter.set_session_interaction_mode(str(self.manager.session['id']), 'Agent')
 
     def tearDown(self):
         self.manager.close()
