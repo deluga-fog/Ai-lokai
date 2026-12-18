@@ -60,6 +60,10 @@
 
 Реальная KoboldCpp, GGUF, внешние API, Blender и Windows/WebView2 остаются отдельными программными/средовыми проверками и не превращаются в «оборудование» в количественном срезе. Mock provider, synthetic fixture, fake `Popen` и archive smoke подтверждают только обозначенные критерии.
 
+## Дополнительный обязательный scope после испытания третьей Windows-сборки
+
+Пользователь добавил обязательную отдельную работу по универсальным Windows-путям, стабильным per-user данным, Portable-режиму, безопасной миграции и подготовке Inno Setup. Полные требования и критерии приёмки записаны в `WINDOWS_PATHS_REQUIREMENTS_RU.md`. Эта работа не входит в приведённый срез 28 направлений и не реализована в `e33dcbb`; начинать её следует после приёмки третьей Windows-сборки. До этого сохранять legacy `D:\AI` без автоматического перемещения данных.
+
 ## BUG-010 / source archive
 
 `windows_app/tests/build_b21_source.py` включает `pick_model.py` и `launcher_common.py` — транзитивную цепочку `adapter -> pick_model -> launcher_common -> runtime_paths`, а также Blender integration scripts и `windows_app/backend/blender_lifecycle.py`. Сборочный PowerShell задаёт hidden imports для динамически выбираемых adapter/lifecycle/picker и optional telemetry (`desktop_telemetry`, `windows_gpu_counters`, `psutil`, `pynvml`); `webview`, `pythonnet` и `clr_loader` продолжают собираться с `--collect-all`. Скрипты Blender поставляются как payload, но приложение Blender, KoboldCpp и модели не становятся обязательными build dependencies.

@@ -147,6 +147,12 @@ Unit-тесты используют временные заголовки и п
 1. На целевом Windows отдельно испытать существующий KoboldCpp CLI/API и владение собственным child process; текущие unit/B2 synthetic E2E не подтверждают CLI, драйверы, GPU или реальные модели.
 2. Передать `B21_BUILD_SOURCE.zip` на целевую Windows-машину и выполнить третий build по `B21_BUILD_RU.md`; проверить запуск, перенос и WebView2. Не выдавать Linux archive smoke за успешную Windows-сборку и не менять workflow.
 3. Продолжить обязательные будущие направления Cloud Arena и менеджер модулей только после отдельного safe design с consent/secret/billing и signed-package/rollback критериями.
-4. Получить результаты целевого Windows/WebView2/Blender/KoboldCpp прогона и внести их в статус/матрицу.
+4. Получить результаты целевого Windows/WebView2/Blender/KoboldCpp прогона и внести их в статус/матрицу. После приёмки третьей Windows-сборки начать отдельный обязательный этап путей Windows по `WINDOWS_PATHS_REQUIREMENTS_RU.md`.
+
+## Обязательный следующий этап после испытания третьей Windows-сборки: пути и установка
+
+Пользователь добавил обязательные критерии для per-user путей, Known Folders, стабильного хранилища без номера версии, Portable-режима, сохранения legacy `D:\AI`, safe-copy миграции B2.1 data, проверки доступа/свободного места, Unicode, путей Blender/KoboldCpp/Python/GGUF/mmproj и подготовки Inno Setup. Полная спецификация и acceptance checklist записаны в `WINDOWS_PATHS_REQUIREMENTS_RU.md`.
+
+Это отдельный scope следующего этапа, не реализованный в третьем source archive и не подтверждён текущими тестами. На текущем `e33dcbb` resolver и launchers всё ещё содержат legacy default `D:\AI`, data path ещё включает `B2.1`, а `desktop_data.py` требует `LOCALAPPDATA`; до начала следующего этапа эти ограничения нельзя описывать как устранённые. Этот commit не меняет runtime paths и пользовательские данные. Любая миграция старых данных остаётся только по отдельному явному подтверждению; источник не удалять.
 
 Каждый завершённый этап: тесты, обновление матрицы и журнала, commit, обычный push только в текущую ветку и проверка удалённого коммита. GitHub Actions workflow, PR и merge без согласования не менять/не выполнять.
