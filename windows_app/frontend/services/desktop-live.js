@@ -6,7 +6,7 @@ export const desktopLive = Boolean(csrf);
 const byId = (id) => document.getElementById(id);
 const uncertaintyKey = 'b1-main-uncertain-send';
 let stagedFiles = []; // File objects stay in memory, scoped to the chat that received each upload.
-let snapshot = null, online = false, actionBusy = false, timer = null, polling = false;
+let snapshot = null, online = false, actionBusy = false, translationPending = false, timer = null, polling = false;
 let lastError = '', permissionInFlight = false, mutation = 0;
 let readinessTimer = null, resourceTimer = null, resourceEpoch = 0, resourcesStarted = false;
 let providerInfo = null, resourceInfo = null, contextSize = null;
@@ -15,7 +15,17 @@ export function liveTelemetry() {
   const active = snapshot?.active;
   if (active && Number.isFinite(active.elapsed_seconds) && !Number.isFinite(active._observed)) active._observed = performance.now();
   const elapsed = active && Number.isFinite(active._observed) ? active.elapsed_seconds + (performance.now()-active._observed)/1000 : null;
-  return {provider:providerInfo, resources:resourceInfo, snapshot, elapsed, contextSize, generationHistory};
+  return {provider:providerInfo, resources:resourceInfo, snapshot, elapsed, contextSize, generationHistory,
+          translationPending};
+}
+export async function translateLive(text, context = '') {
+  if (translationPending) throw new Error('Перевод уже выполняется.');
+  translationPending = true; notifyTelemetry();
+  try {
+    const result = await api('translate', {text, context});
+    try { snapshot = await api('snapshot'); online = true; } catch (_) { /* Keep the translation result even if recovery polling briefly fails. */ }
+    return result;
+  } finally { translationPending = false; notifyTelemetry(); }
 }
 export async function saveGenerationOptions(options) {
   const result = await api('set_generation_options', {options});
@@ -78,14 +88,14 @@ function notifyWorkspaceChanged(session_id) {
 
 export async function listLiveProjects() { return api('projects'); }
 export async function mutateLiveProject(action, fields = {}) {
-  if (!online || actionBusy || snapshot?.active || uncertain()) throw new Error('Операция сейчас недоступна.');
+  if (!online || actionBusy || snapshot?.active || auxiliaryBusy() || uncertain()) throw new Error('Операция сейчас недоступна.');
   actionBusy = true; mutation++; render();
   try { const result = await api(action, fields); await refreshSnapshot(); return result; }
   finally { mutation++; actionBusy = false; render(); }
 }
 export async function listLiveSessions() { return api('sessions'); }
 export async function mutateLiveSession(action, fields = {}) {
-  if (!online || actionBusy || snapshot?.active || uncertain() || stagedFiles.length) throw new Error('Уберите вложения из очереди и проверьте активный запрос и историю.');
+  if (!online || actionBusy || snapshot?.active || auxiliaryBusy() || uncertain() || stagedFiles.length) throw new Error('Уберите вложения из очереди и проверьте активный запрос и историю.');
   actionBusy = true; mutation++; render();
   try {
     const result = await api(action, fields);
@@ -112,11 +122,16 @@ async function api(action, fields = {}) {
   return result;
 }
 function uncertain() { return Boolean(sessionStorage.getItem(uncertaintyKey)); }
+function auxiliaryBusy() {
+  return translationPending || Boolean(snapshot?.state?.translation_busy || snapshot?.state?.voice_busy);
+}
 function statusText() {
   if (!online) return 'Нет связи с ядром. Восстанавливаем состояние без повторной отправки.';
   if (uncertain()) return 'Неизвестен результат отправки или загрузки. Проверьте историю и сохранённые файлы; автоматического повтора не будет.';
   if (lastError) return lastError;
   if (snapshot?.active) return 'Запрос выполняется · восстановление состояния включено';
+  if (translationPending || snapshot?.state?.translation_busy) return 'Перевод выполняется локальной моделью.';
+  if (snapshot?.state?.voice_busy) return 'Выполняется операция голосового сервиса.';
   const terminal = snapshot?.terminal;
   if (terminal && terminal.session_id === snapshot.state.session_id)
     return `Завершение: ${terminal.status} · ${terminal.finish_reason}`;
@@ -300,7 +315,7 @@ function render() {
   notifyTelemetry();
   if (!byId('b1-chat')) return;
   setPlainText(byId('b1-status'), statusText());
-  const locked = !online || actionBusy || Boolean(snapshot?.active) || uncertain();
+  const locked = !online || actionBusy || Boolean(snapshot?.active) || auxiliaryBusy() || uncertain();
   byId('b1-send').disabled = locked;
   byId('b1-new').disabled = locked || stagedFiles.length > 0;
   byId('b1-file').disabled = locked;
@@ -318,7 +333,7 @@ function render() {
   files.querySelectorAll('button').forEach(button => { button.disabled = actionBusy; });
   byId('b1-stop').disabled = !online || !snapshot?.active;
   byId('b1-ack').hidden = !uncertain();
-  byId('b1-ack').disabled = !online || actionBusy || Boolean(snapshot?.active);
+  byId('b1-ack').disabled = !online || actionBusy || Boolean(snapshot?.active) || auxiliaryBusy();
   if (!snapshot) return;
   const savedFiles = byId('b1-saved-files');
   const savedKey = JSON.stringify([snapshot.state.session_id, snapshot.state.uploaded_files || []]);
@@ -419,7 +434,9 @@ async function poll() {
       }
     } else {
       const result = await api('watch');
-      if (result.session_id !== snapshot.state.session_id || result.active || result.cursor !== snapshot.cursor) next = await api('snapshot');
+      if (result.session_id !== snapshot.state.session_id || result.active || result.cursor !== snapshot.cursor ||
+          Boolean(result.translation_busy) !== Boolean(snapshot.state.translation_busy) ||
+          Boolean(result.voice_busy) !== Boolean(snapshot.state.voice_busy)) next = await api('snapshot');
     }
     if (version === mutation && !actionBusy) {
       if (next) snapshot = next;
@@ -441,7 +458,7 @@ export function mountLiveChat() {
   if (!polling && !timer) poll();
 }
 async function operation(action, fields = {}) {
-  if (!online || actionBusy || snapshot?.active || uncertain() || stagedFiles.length) return;
+  if (!online || actionBusy || snapshot?.active || auxiliaryBusy() || uncertain() || stagedFiles.length) return;
   actionBusy = true; mutation++; lastError = ''; render();
   let completed = false;
   try {
@@ -463,7 +480,7 @@ if (desktopLive) {
     if (event.target.id !== 'b1-composer') return;
     event.preventDefault();
     const prompt = byId('b1-prompt'), text = prompt.value.trim();
-    if ((!text && !stagedFiles.length) || !online || actionBusy || snapshot?.active || uncertain() || !snapshot?.state?.session_id) return;
+    if ((!text && !stagedFiles.length) || !online || actionBusy || snapshot?.active || auxiliaryBusy() || uncertain() || !snapshot?.state?.session_id) return;
     const sessionId = snapshot.state.session_id;
     if (stagedFiles.some(file => file.session_id !== sessionId)) { lastError = 'Очередь относится к другому чату. Уберите вложения, прежде чем продолжить.'; render(); return; }
     actionBusy = true; mutation++; lastError = ''; render();
@@ -497,7 +514,7 @@ if (desktopLive) {
   document.addEventListener('change', async event => {
     if (event.target.id !== 'b1-file') return;
     const chosen = Array.from(event.target.files || []); event.target.value = '';
-    if (!chosen.length || !online || actionBusy || snapshot?.active || uncertain() || !snapshot?.state?.session_id) return;
+    if (!chosen.length || !online || actionBusy || snapshot?.active || auxiliaryBusy() || uncertain() || !snapshot?.state?.session_id) return;
     if (chosen.length > 20 || chosen.some(f => f.size > 25 * 1024 * 1024) || chosen.reduce((n,f) => n + f.size, 0) > 100 * 1024 * 1024) { lastError = 'Лимит: 20 файлов, 25 МБ на файл, 100 МБ на загрузку.'; render(); return; }
     const sid = snapshot.state.session_id;
     if (stagedFiles.some(f => f.session_id !== sid)) { lastError = 'Очередь относится к другому чату.'; render(); return; }

@@ -1,4 +1,4 @@
-import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, listLiveWorkspaceFiles, readLiveWorkspaceFile, stopLiveTurn } from "./services/desktop-live.js";
+import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, translateLive, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, listLiveWorkspaceFiles, readLiveWorkspaceFile, stopLiveTurn } from "./services/desktop-live.js";
 import {
   state,
   defaults,
@@ -39,6 +39,7 @@ const app = document.getElementById("app");
 let workspaceFileCache = new Map();
 let workspaceFileListRequest = 0;
 let workspaceFilePreviewRequest = 0;
+let translatorDraftText = '', translatorDraftContext = '', translatorResult = '', translatorMessage = '', translationInFlight = false;
 
 function renderShell() {
   app.innerHTML = shell();
@@ -89,6 +90,36 @@ function liveCostPage() {
   };
   const show = key => !known(key) ? 'Не передано' : total(key) === null ? 'Сумма слишком велика для точного счёта' : String(total(key));
   return `<section class="section-screen live-cost"><h1>Использование и расходы</h1><p>Сводка только по текущему чату и только по точным счётчикам, переданным провайдером. Другие чаты не перечитываются.</p><section class="settings-card"><h2>Провайдер: ${escapeHtml(provider?.model_id || snapshot?.state?.connection?.model || 'локальный KoboldCpp')}</h2><p>Ответов с данными usage: ${usageRows.length} из ${assistant.length}. Старые ходы без точных счётчиков и ответы без usage не оцениваются.</p><dl class="live-cost-grid"><dt>Промпт-токены</dt><dd id="live-cost-prompt">${show('prompt_tokens')}</dd><dt>Токены ответа</dt><dd id="live-cost-completion">${show('completion_tokens')}</dd><dt>Всего токенов</dt><dd id="live-cost-total">${show('total_tokens')}</dd><dt>Reasoning tokens</dt><dd id="live-cost-reasoning">${show('reasoning_tokens')}</dd></dl><p><strong>Денежная стоимость: не рассчитана.</strong> Локальный KoboldCpp не сообщает тарифы или цену; стоимость не считается нулевой. Облачные вызовы и интеграция `arena_ledger.py` в Desktop не включены.</p></section></section>`;
+}
+function liveTranslatorPage() {
+  return `<section class="section-screen live-translator"><h1>Переводчик</h1><p>English → русский · офлайн через текущий локальный KoboldCpp. Текст и контекст передаются только локальной модели; перевод не добавляется в историю чата и не использует инструменты.</p><section class="settings-card"><p id="live-translate-model" role="status">Проверка локальной модели…</p><form id="live-translator"><label>Английское слово, фраза или текст<textarea id="live-translate-text" name="text" rows="6" maxlength="8000" placeholder="Например: I’m feeling blue today.">${escapeHtml(translatorDraftText)}</textarea><small>До 8 000 символов. Для длинного текста сервер применит свой предел.</small></label><label>Контекст (необязательно)<textarea id="live-translate-context" name="context" rows="3" maxlength="4000" placeholder="Предложение или ситуация, где встретилось слово">${escapeHtml(translatorDraftContext)}</textarea></label><p>Нажмите Ctrl+Enter для перевода. Контекст помогает выбрать значение многозначных слов.</p><div class="live-translate-actions"><button type="submit" id="live-translate-submit">Перевести локально</button><button type="button" id="live-translate-clear">Очистить</button></div><p id="live-translate-status" role="status" aria-live="polite"></p></form><section id="live-translate-result-wrap" ${translatorResult ? '' : 'hidden'}><div class="live-translate-result-head"><h2>Перевод</h2><button type="button" id="live-translate-copy">Копировать</button></div><pre id="live-translate-result"></pre></section></section><p>Одновременно выполняется только одно действие с локальной моделью. Облачные API не вызываются.</p></section>`;
+}
+function syncLiveTranslatorUi() {
+  const form = document.getElementById('live-translator');
+  if (!form) return;
+  const {provider, snapshot, translationPending} = liveTelemetry();
+  const busy = Boolean(snapshot?.active || snapshot?.state?.busy || snapshot?.state?.translation_busy || snapshot?.state?.voice_busy);
+  const inFlight = translationInFlight || translationPending || Boolean(snapshot?.state?.translation_busy);
+  const ready = provider?.ready === true;
+  const text = form.elements.text;
+  const context = form.elements.context;
+  const submit = document.getElementById('live-translate-submit');
+  const clear = document.getElementById('live-translate-clear');
+  const status = document.getElementById('live-translate-status');
+  const resultWrap = document.getElementById('live-translate-result-wrap');
+  const result = document.getElementById('live-translate-result');
+  document.getElementById('live-translate-model').textContent = ready
+    ? `Локальная модель готова: ${provider.model_id || 'имя не сообщено'}`
+    : 'Нужен готовый локальный KoboldCpp; перевод не отправляется в облако.';
+  text.disabled = inFlight; context.disabled = inFlight;
+  submit.disabled = !ready || busy || inFlight || !text.value.trim();
+  clear.disabled = inFlight;
+  if (status) status.textContent = inFlight ? 'Перевожу локальной моделью…'
+    : busy ? 'Локальная модель занята чатом или другой операцией; попробуйте после завершения.'
+    : !ready ? 'Для перевода нужна готовая локальная модель KoboldCpp.'
+    : translatorMessage || 'Офлайн: отправляется только текст и контекст этого поля.';
+  if (result && result.textContent !== translatorResult) result.textContent = translatorResult;
+  if (resultWrap) resultWrap.hidden = !translatorResult;
 }
 function liveLocalModelsPage() {
   const {provider, snapshot, contextSize} = liveTelemetry();
@@ -189,8 +220,10 @@ function renderContent() {
   document.getElementById("page-title").textContent = titleFor(state.page);
   document.getElementById("content").innerHTML =
     state.page === "chat" ? (desktopLive ? liveChatPage() : chatPage()) :
+      state.page === "translator" ? (desktopLive ? liveTranslatorPage() : sectionPage("translator")) :
       (desktopLive ? (state.page === "settings" ? liveSettings() : state.page === "tools" ? liveToolsPage() : state.page === "skills" ? liveSkillsPage() : state.page === "tasks" ? liveTasksPage() : state.page === "history" ? liveHistoryPage() : state.page === "projects" ? liveProjectsPage() : state.page === "diagnostics" ? liveDiagnosticsPage() : state.page === "local" ? liveLocalModelsPage() : state.page === "cost" ? liveCostPage() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
   if (desktopLive && state.page === "chat") mountLiveChat();
+  if (desktopLive && state.page === "translator") syncLiveTranslatorUi();
   if (desktopLive && state.page === "tools") mountLiveTools();
   if (desktopLive && state.page === "skills") mountLiveSkills();
   if (desktopLive && state.page === "tasks") renderLiveTaskSnapshot();
@@ -314,6 +347,7 @@ window.addEventListener('b2-telemetry', () => {
     }
   }
   if (state.page === 'tasks') renderLiveTaskSnapshot();
+  if (state.page === 'translator') syncLiveTranslatorUi();
 });
 function rememberPanels() {
   if (!desktopLive) return;
@@ -548,6 +582,17 @@ document.addEventListener("click", async (event) => {
     document.querySelectorAll('[data-settings-pane]').forEach(node => { node.hidden = node.dataset.settingsPane !== state.settings.settingsTab; });
     return;
   }
+  if (desktopLive && event.target.closest('#live-translate-clear')) {
+    if (translationInFlight || liveTelemetry().translationPending) return;
+    translatorDraftText = ''; translatorDraftContext = ''; translatorResult = ''; translatorMessage = '';
+    const form = document.getElementById('live-translator'); form?.reset(); syncLiveTranslatorUi();
+    document.getElementById('live-translate-text')?.focus(); return;
+  }
+  if (desktopLive && event.target.closest('#live-translate-copy')) {
+    try { await navigator.clipboard.writeText(translatorResult); notice('Перевод скопирован.'); }
+    catch (_) { notice('Буфер обмена недоступен.'); }
+    return;
+  }
   if (desktopLive && event.target.closest('#live-files-refresh')) {
     event.preventDefault(); await mountLiveWorkspaceFiles(true); return;
   }
@@ -759,6 +804,13 @@ document.addEventListener("input", (event) => {
     document.querySelectorAll('#live-files-list [data-workspace-file-path]').forEach(row => {
       row.hidden = !row.textContent.toLowerCase().includes(el.value.toLowerCase());
     });
+  if (el.id === 'live-translate-text' || el.id === 'live-translate-context') {
+    if (el.id === 'live-translate-text') translatorDraftText = el.value;
+    else translatorDraftContext = el.value;
+    translatorResult = ''; translatorMessage = '';
+    const wrap = document.getElementById('live-translate-result-wrap'); if (wrap) wrap.hidden = true;
+    syncLiveTranslatorUi();
+  }
   if (el.id === "model-search" || el.id === "history-search")
     document
       .querySelectorAll("tbody tr")
@@ -832,6 +884,10 @@ document.addEventListener("change", (event) => {
 });
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") closeModal();
+  if (desktopLive && (event.ctrlKey || event.metaKey) && event.key === 'Enter' &&
+      event.target.matches('#live-translate-text,#live-translate-context')) {
+    event.preventDefault(); document.getElementById('live-translator')?.requestSubmit(); return;
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "n") {
     event.preventDefault();
     if (desktopLive) {

@@ -2053,6 +2053,8 @@ class WebManager:
             session["ui_details"] = copy.deepcopy(self.session.get("ui_details", []))
             session["uploaded_files"] = copy.deepcopy(self.session.get("uploaded_files", []))
             busy = self.busy
+            translation_busy = self.translation_busy
+            voice_busy = bool(getattr(self, "voice_busy", False))
             active = self.active_request if busy else None
             details = self.turn_details or {}
             if active:
@@ -2077,7 +2079,7 @@ class WebManager:
             active_snapshot["permission"] = pending
         # Directory traversal, JSON parsing and workspace inspection happen after
         # the checkpoint is copied; the generation lock is not held for I/O.
-        return {"state": self._state_payload_for_session(session, busy), "cursor": cursor,
+        return {"state": self._state_payload_for_session(session, busy, translation_busy, voice_busy), "cursor": cursor,
                 "active": active_snapshot, "terminal": terminal}
 
     def state_payload(self) -> dict:
@@ -2087,9 +2089,12 @@ class WebManager:
             session["ui_details"] = copy.deepcopy(self.session.get("ui_details", []))
             session["uploaded_files"] = copy.deepcopy(self.session.get("uploaded_files", []))
             busy = self.busy
-        return self._state_payload_for_session(session, busy)
+            translation_busy = self.translation_busy
+            voice_busy = bool(getattr(self, "voice_busy", False))
+        return self._state_payload_for_session(session, busy, translation_busy, voice_busy)
 
-    def _state_payload_for_session(self, session: dict, busy: bool) -> dict:
+    def _state_payload_for_session(self, session: dict, busy: bool,
+                                   translation_busy: bool = False, voice_busy: bool = False) -> dict:
         session_id = str(session.get("id", ""))
         session_list = agent_core.list_sessions()
         if not any(str(item.get("id")) == session_id for item in session_list):
@@ -2132,7 +2137,8 @@ class WebManager:
             "uploaded_files": session.get("uploaded_files", []),
             "sessions": session_list[:100],
             "busy": busy,
-            "voice_busy": bool(getattr(self, "voice_busy", False)),
+            "translation_busy": bool(translation_busy),
+            "voice_busy": bool(voice_busy),
             "primary_model": model_label,
             "connection": {"provider": "koboldcpp", "base_url": getattr(self, "base_url", ""), "model": getattr(self, "model", "")},
             "disabled_components": sorted(agent_core._disabled_component_field(session, "disabled_components")),
@@ -2533,6 +2539,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                     result = adapter.skills()
                 elif action == "skill_document":
                     result = adapter.skill_document(data.get("skill_id", ""))
+                elif action == "translate":
+                    result = adapter.translate(data.get("text", ""), data.get("context", ""))
                 elif action == "workspace_files":
                     result = adapter.workspace_files(data.get("session_id", ""))
                 elif action == "workspace_file":

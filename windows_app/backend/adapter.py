@@ -68,7 +68,9 @@ class BackendAdapter:
                 with self._manager.hub.condition:
                     cursor = self._manager.hub.sequence
                 return _ok(session_id=str(self._manager.session.get('id', '')), cursor=cursor,
-                           active=({'session_id': active[0], 'request_id': active[1]} if active else None))
+                           active=({'session_id': active[0], 'request_id': active[1]} if active else None),
+                           translation_busy=bool(self._manager.translation_busy),
+                           voice_busy=bool(getattr(self._manager, 'voice_busy', False)))
         return _call(read)
 
     def sessions(self):
@@ -111,6 +113,9 @@ class BackendAdapter:
             result = agent.desktop_skill_document(skill_id)
             return _ok(document=result, content_type="text/plain; charset=utf-8")
         return _call(read)
+
+    def translate(self, text: str, context: str = ""):
+        return _call(lambda: _ok(**self._manager.translate(text, context)))
 
     def workspace_files(self, session_id: str):
         def read():
