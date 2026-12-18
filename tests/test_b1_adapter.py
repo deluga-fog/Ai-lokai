@@ -494,7 +494,7 @@ class AdapterTests(unittest.TestCase):
                          {'empty', 'invalid_header', 'unsupported_version'})
         if (root / 'linked.gguf').is_symlink():
             self.assertNotIn('linked.gguf', json.dumps(result))
-        self.assertNotIn(str(root), json.dumps(result))
+        self.assertEqual(result['models_directory'], str(root))
         self.assertTrue(result['read_only'])
 
     def test_local_model_planner_uses_allowlisted_filename_and_returns_read_only_estimate(self):
@@ -555,7 +555,7 @@ class AdapterTests(unittest.TestCase):
                 connection.close()
             self.assertTrue(result['ok'], result)
             self.assertEqual(result['models'][0]['name'], model.name)
-            self.assertNotIn(str(root), json.dumps(result))
+            self.assertEqual(result['models_directory'], str(root))
         finally:
             server.shutdown()
             server.server_close()

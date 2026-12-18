@@ -1,0 +1,189 @@
+"""Verify the shipped B2.1 source archive, not imports from the repository tree."""
+from __future__ import annotations
+
+import ast
+import importlib.util
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILDER_PATH = ROOT / 'windows_app' / 'tests' / 'build_b21_source.py'
+SPEC = importlib.util.spec_from_file_location('b21_source_builder_test', BUILDER_PATH)
+BUILDER = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(BUILDER)
+
+
+class B21SourceArchiveTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='b21-source-archive-')
+        self.temp_root = Path(self.tmp.name)
+        self.archive_path = self.temp_root / 'B21_BUILD_SOURCE.zip'
+        self.extracted = self.temp_root / 'clean-extract'
+        self.extracted.mkdir()
+        BUILDER.build_archive(self.archive_path)
+        with ZipFile(self.archive_path) as archive:
+            archive.extractall(self.extracted)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    @staticmethod
+    def _module_path(root: Path, module: str) -> Path | None:
+        path = root.joinpath(*module.split('.'))
+        if path.with_suffix('.py').is_file():
+            return path.with_suffix('.py')
+        init = path / '__init__.py'
+        return init if init.is_file() else None
+
+    def test_static_runtime_dependency_closure_and_optional_pyinstaller_imports(self):
+        with ZipFile(self.archive_path) as archive:
+            shipped = set(archive.namelist())
+        required = {
+            'desktop_exe.py', 'desktop_data.py', 'b2_launch.py', 'web_app.py', 'web_ui.html',
+            'agent.py', 'runtime_paths.py', 'project_policy.py', 'arena_security.py',
+            'workspace_ops.py', 'workspace_metrics.py', 'pick_model.py', 'launcher_common.py',
+            'desktop_telemetry.py', 'windows_gpu_counters.py',
+            'windows_app/backend/__init__.py', 'windows_app/backend/adapter.py',
+            'windows_app/backend/model_lifecycle.py', 'windows_app/frontend/index.html',
+            'windows_app/frontend/app.js', 'windows_app/frontend/services/desktop-live.js',
+            'windows_app/frontend/styles/main-live.css', 'web/static/app.js', 'web/static/app.css',
+        }
+        self.assertTrue(required <= shipped, sorted(required - shipped))
+
+        roots = (
+            'desktop_exe', 'b2_launch', 'web_app', 'agent', 'pick_model',
+            'desktop_telemetry', 'windows_gpu_counters', 'windows_app.backend.adapter',
+            'windows_app.backend.model_lifecycle',
+        )
+        pending = list(roots)
+        visited = set()
+        missing = set()
+        while pending:
+            module = pending.pop()
+            if module in visited:
+                continue
+            visited.add(module)
+            source = self._module_path(ROOT, module)
+            if source is None:
+                continue
+            rel = source.relative_to(ROOT).as_posix()
+            if rel not in shipped:
+                missing.add(rel)
+                continue
+            tree = ast.parse(source.read_text(encoding='utf-8'), filename=rel)
+            for node in ast.walk(tree):
+                modules = []
+                if isinstance(node, ast.Import):
+                    modules.extend(alias.name for alias in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    modules.append(node.module)
+                for imported in modules:
+                    if self._module_path(ROOT, imported) is not None:
+                        pending.append(imported)
+        self.assertFalse(missing, f'Project-local imports omitted from archive: {sorted(missing)}')
+
+        build_script = (ROOT / 'windows_app/build/build_windows.ps1').read_text(encoding='utf-8')
+        for module in BUILDER.PYINSTALLER_HIDDEN_IMPORTS:
+            self.assertIn(f'--hidden-import {module}', build_script)
+        requirements = (ROOT / 'windows_app/build/requirements.txt').read_text(encoding='utf-8').lower()
+        self.assertIn('psutil==', requirements)
+        self.assertIn('nvidia-ml-py==', requirements)  # ships the optional `pynvml` runtime module
+        self.assertNotIn('blender_tools.py', shipped)
+        self.assertFalse(any(name.lower().endswith(('.exe', '.gguf')) for name in shipped))
+        self.assertFalse(any('/models/' in ('/' + name.lower()) for name in shipped))
+
+    def test_imports_catalog_and_real_planner_from_clean_extraction(self):
+        data = self.temp_root / 'isolated-data'
+        existing_models = self.temp_root / 'existing-models'
+        existing_models.mkdir()
+        model_bytes = b'GGUF' + (3).to_bytes(4, 'little') + b'isolated synthetic header only'
+        model_path = existing_models / 'existing-Q4.gguf'
+        model_path.write_bytes(model_bytes)
+        script = r'''
+import importlib, json, os, sys
+from pathlib import Path
+root = Path(sys.argv[1]).resolve()
+data = Path(sys.argv[2]).resolve()
+model_dir = Path(sys.argv[3]).resolve()
+assert os.environ.get('PYTHONPATH') is None
+assert not any('/home/user/Ai-lokai' in str(entry) for entry in sys.path)
+os.environ['AI_DATA_DIR'] = str(data)
+os.environ['AI_CHAT_DIR'] = str(data / 'chats')
+os.environ['AGENT_WORKSPACE_DIR'] = str(data / 'workspaces')
+os.environ['AI_PERMISSIONS'] = str(data / 'permissions.json')
+os.environ['AI_DESKTOP_B1'] = '1'
+os.environ['AI_RESOURCE_MONITOR'] = '0'
+sys.path.insert(0, str(root))
+modules = ('desktop_exe', 'desktop_data', 'b2_launch', 'web_app', 'agent', 'runtime_paths',
+           'project_policy', 'arena_security', 'workspace_ops', 'workspace_metrics',
+           'pick_model', 'launcher_common', 'desktop_telemetry', 'windows_gpu_counters',
+           'windows_app.backend.adapter', 'windows_app.backend.model_lifecycle')
+loaded = {name: importlib.import_module(name) for name in modules}
+for module in loaded.values():
+    origin = getattr(module, '__file__', None)
+    if origin:
+        assert Path(origin).resolve().is_relative_to(root), (origin, root)
+agent = loaded['agent']
+picker = loaded['pick_model']
+assert agent._blender_component_present() is False  # optional source is intentionally absent
+assert not any(root.rglob('*.exe')) and not any(root.rglob('*.gguf'))
+from web_app import WebManager
+from windows_app.backend.adapter import BackendAdapter
+manager = WebManager()
+try:
+    adapter = BackendAdapter(manager)
+    assert adapter.state()['ok']
+    assert adapter.capabilities()['ok']
+    assert adapter.skills()['ok']
+    assert adapter.projects()['ok']
+    session_id = adapter.state()['state']['session_id']
+    assert adapter.workspace_files(session_id)['ok']
+    selected = adapter.set_local_models_directory(str(model_dir))
+finally:
+    manager.close()
+assert selected['ok'], selected
+catalog = adapter.local_models()
+assert catalog['ok'] and catalog['directory_exists'], catalog
+assert catalog['models_directory'] == str(model_dir)
+assert [row['name'] for row in catalog['models']] == ['existing-Q4.gguf']
+picker.vram_free_gb = lambda: None
+picker.ram_available_gb = lambda: None
+estimate = adapter.plan_local_model('existing-Q4.gguf', 4096)
+assert estimate['ok'], estimate
+assert estimate['context_tokens'] == 4096
+assert estimate['plan']['scope'] == 'read_only_host_memory_estimate'
+assert estimate['plan']['vram_measured'] is False
+assert model_dir.joinpath('existing-Q4.gguf').read_bytes() == b'GGUF' + (3).to_bytes(4, 'little') + b'isolated synthetic header only'
+
+# The optional telemetry providers can be absent; core imports still succeed.
+class BlockOptionalImports:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split('.')[0] in {'psutil', 'pynvml'}:
+            raise ModuleNotFoundError(fullname)
+sys.meta_path.insert(0, BlockOptionalImports())
+from desktop_telemetry import ResourceSampler
+sampler = ResourceSampler.optional()
+assert sampler.psutil is None and sampler.nvml is None
+sampler.close()
+print(json.dumps({'imports': len(loaded), 'catalog': catalog['models'][0]['name'],
+                  'plan_scope': estimate['plan']['scope'], 'optional_telemetry': 'graceful'}))
+'''
+        # -I ignores PYTHONPATH and the current working directory. Only the
+        # extracted payload is inserted explicitly into this clean child process.
+        env = {key: os.environ[key] for key in ('PATH', 'SYSTEMROOT', 'TEMP', 'TMP', 'HOME')
+               if key in os.environ}
+        result = subprocess.run(
+            [sys.executable, '-I', '-c', script, str(self.extracted), str(data), str(existing_models)],
+            cwd=self.temp_root, env=env, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
+        self.assertIn('read_only_host_memory_estimate', result.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

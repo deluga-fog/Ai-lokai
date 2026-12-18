@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FILES = (
     'B2_START.bat', 'B2_README_RU.md', 'b2_launch.py', 'agent.py', 'web_app.py',
     'web_ui.html', 'workspace_ops.py', 'workspace_metrics.py', 'arena_security.py',
-    'project_policy.py', 'runtime_paths.py', 'LICENSE',
+    'project_policy.py', 'runtime_paths.py', 'pick_model.py', 'launcher_common.py', 'LICENSE',
 )
 DIRECTORIES = ('web', 'windows_app/backend', 'windows_app/frontend', 'windows_app/vendor-licenses')
 

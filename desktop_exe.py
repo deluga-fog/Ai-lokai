@@ -33,6 +33,24 @@ def claim_mutex():
     return handle
 
 
+class DesktopNativeApi:
+    """Native dialogs only; selecting a folder never copies or modifies its contents."""
+    def __init__(self, webview_module):
+        self._webview = webview_module
+        self._window = None
+
+    def choose_model_directory(self):
+        window = self._window
+        dialog = getattr(self._webview, 'FOLDER_DIALOG', None)
+        if window is None or dialog is None:
+            return ''
+        try:
+            selected = window.create_file_dialog(dialog)
+            return str(selected[0]) if selected else ''
+        except Exception:
+            return ''
+
+
 class DesktopBackend:
     def __init__(self, web):
         self.web = web
@@ -131,7 +149,10 @@ def main():
         url = backend.start()
         webview.settings['OPEN_EXTERNAL_LINKS_IN_BROWSER'] = False
         geometry = data / 'window.json'
-        window = webview.create_window('Ai-lokai', url, min_size=(800, 600), **_geometry(geometry))
+        native_api = DesktopNativeApi(webview)
+        window = webview.create_window('Ai-lokai', url, min_size=(800, 600), js_api=native_api,
+                                       **_geometry(geometry))
+        native_api._window = window
         def save_window():
             try:
                 geometry.write_text(json.dumps({'x':window.x, 'y':window.y, 'width':window.width, 'height':window.height}), encoding='utf-8')

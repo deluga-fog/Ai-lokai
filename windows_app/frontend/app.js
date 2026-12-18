@@ -1,4 +1,4 @@
-import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, translateLive, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveLocalModels, planLiveLocalModel, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, listLiveWorkspaceFiles, readLiveWorkspaceFile, stopLiveTurn } from "./services/desktop-live.js";
+import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, translateLive, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveLocalModels, planLiveLocalModel, setLiveModelDirectory, getLiveModelServerStatus, startLiveLocalModel, stopLiveLocalModel, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, listLiveWorkspaceFiles, readLiveWorkspaceFile, stopLiveTurn } from "./services/desktop-live.js";
 import {
   state,
   defaults,
@@ -125,29 +125,52 @@ function liveLocalModelsPage() {
   const {provider, snapshot, contextSize} = liveTelemetry();
   const models = [...new Set([snapshot?.state?.connection?.model, ...(provider?.models || [])].filter(Boolean))];
   return `<section class="section-screen live-local"><h1>Локальные модели</h1>
-    <section class="settings-card"><h2>Подключённый KoboldCpp</h2>
+    <section class="settings-card"><h2>Подключённый сервер</h2>
       <p>${provider?.ready ? 'Сервер отвечает' : 'Сервер не готов или недоступен'}</p>
       <p>Модель, сообщённая сервером: ${escapeHtml(provider?.model_id || 'не сообщена')}</p>
       <p>Идентификатор в запросах: ${escapeHtml(snapshot?.state?.connection?.model || 'не задан')}</p>
       <p>Серверный предел контекста: ${escapeHtml(contextSize ?? 'не сообщён')}</p>
-      <p>Список ниже сообщён KoboldCpp и не доказывает, какой файл загружен. KoboldCpp может игнорировать идентификатор запроса.</p>
+      <p>Подключённый сервер отображается отдельно от выбранного GGUF. Если он внешний, Desktop не меняет его модель и не останавливает процесс.</p>
       <ul>${models.map(model => `<li>${escapeHtml(model)}</li>`).join('') || '<li>Список не сообщён.</li>'}</ul>
-      <button type="button" id="live-local-refresh">Проверить сервер</button> <button type="button" data-page="settings">Настроить подключение</button>
+      <button type="button" id="live-local-refresh">Проверить подключение</button> <button type="button" data-page="settings">Настроить адрес</button>
     </section>
-    <section class="settings-card" id="live-local-catalog"><h2>Локальная библиотека GGUF</h2>
-      <p>Поиск только в верхнем уровне папки моделей Ai-lokai; проверяется сигнатура GGUF и версия заголовка, но не загрузка/полнота весов. Выдаются только имена файлов, без абсолютных путей. Ничего не запускается и не меняется.</p>
-      <p id="live-local-catalog-status" role="status" aria-live="polite">Сканирование локального каталога…</p>
+    <section class="settings-card" id="live-local-catalog"><h2>Каталог GGUF и запуск модели</h2>
+      <p>Каталог читает верхний уровень выбранной папки без копирования файлов. Вы можете выбрать существующую, например <code>D:\AI\models</code>. Ни Blender, ни KoboldCpp, ни модели не скачиваются или не устанавливаются приложением.</p>
+      <form id="live-local-directory-form">
+        <label for="live-local-model-directory">Папка с GGUF</label>
+        <input id="live-local-model-directory" name="path" type="text" maxlength="2048" autocomplete="off" placeholder="D:\AI\models" required>
+        <div class="live-local-directory-actions"><button type="button" id="live-local-directory-browse">Выбрать папку…</button><button type="button" id="live-local-legacy-directory">Использовать D:\AI\models</button><button type="submit" id="live-local-directory-save">Использовать эту папку</button></div>
+      </form>
+      <p id="live-local-directory-note" role="status">Папка доступна только для чтения; выбор не перемещает и не меняет файлы.</p>
+      <p id="live-local-catalog-status" role="status" aria-live="polite">Сканирование каталога…</p>
       <button type="button" id="live-local-catalog-refresh">Обновить каталог</button>
       <form id="live-local-plan-form">
         <label for="live-local-model-select">GGUF-модель</label>
         <select id="live-local-model-select" name="model" required disabled><option value="">Нет моделей</option></select>
         <label for="live-local-context">Контекст (токены)</label>
-        <input id="live-local-context" name="context" type="number" min="512" max="32768" step="256" value="8192" required disabled>
-        <button type="submit" id="live-local-plan-submit" disabled>Рассчитать размещение памяти</button>
+        <input id="live-local-context" name="context_tokens" type="number" min="512" max="32768" step="256" value="8192" required disabled>
+        <button type="button" id="live-local-plan-submit" disabled>Рассчитать авторазмещение памяти</button>
+        <details class="local-model-options" open><summary>Параметры явного запуска</summary>
+          <label for="live-local-gpu-backend">Backend</label>
+          <select id="live-local-gpu-backend" name="gpu_backend"><option value="auto">Авто (как legacy picker)</option><option value="cuda">CUDA</option><option value="vulkan">Vulkan</option><option value="cpu">Только CPU</option></select>
+          <label class="local-model-check"><input id="live-local-gpu-auto" name="gpu_auto" type="checkbox" checked> Автоматически рассчитать GPU offload по доступной памяти</label>
+          <label for="live-local-gpu-layers">GPU-слои (если авто выключено; 0–99)</label>
+          <input id="live-local-gpu-layers" name="gpu_layers" type="number" min="0" max="99" step="1" value="0" disabled>
+          <label for="live-local-threads">Потоки CPU (1–256)</label><input id="live-local-threads" name="threads" type="number" min="1" max="256" value="4">
+          <label for="live-local-batch">Размер batch (8–8192)</label><input id="live-local-batch" name="batch_size" type="number" min="8" max="8192" value="512">
+          <label for="live-local-kv">Квантизация KV</label><select id="live-local-kv" name="kv_quant"><option value="0">F16 (0)</option><option value="1" selected>Q8 (1)</option><option value="2">Q4 (2)</option></select>
+          <label for="live-local-smartcache">SmartCache slots (0–8)</label><input id="live-local-smartcache" name="smartcache_slots" type="number" min="0" max="8" value="2">
+          <label class="local-model-check"><input id="live-local-flash" name="flash_attention" type="checkbox" checked> Flash Attention</label>
+          <label class="local-model-check"><input id="live-local-mmproj" name="mmproj_enabled" type="checkbox" checked> Подключить найденный парный mmproj, если он есть</label>
+          <label for="live-local-jinja">Jinja template</label><select id="live-local-jinja" name="jinja_mode"><option value="auto">Авто по имени модели</option><option value="on">Включить</option><option value="off">Выключить</option></select>
+          <label for="live-local-executable">Путь к уже установленному KoboldCpp.exe (необязательно)</label><input id="live-local-executable" name="executable_path" type="text" maxlength="2048" autocomplete="off" placeholder="D:\AI\koboldcpp.exe">
+        </details>
+        <button type="submit" id="live-local-start-submit" disabled>Явно запустить выбранную модель</button>
       </form>
       <div id="live-local-model-details"></div>
       <div id="live-local-plan-result" role="status" aria-live="polite"></div>
-      <p class="local-models-caveat">Планировщик только оценивает память текущей ОС/оборудования и не запускает GGUF. Сигнатура в заголовке не подтверждает полноту весов; результат не гарантирует загрузку. VRAM может быть не измерена, веса — оценены по размеру/имени. Выбор здесь не изменяет запущенную модель или настройки подключения.</p>
+      <section class="local-model-server" aria-live="polite"><h3>Жизненный цикл KoboldCpp</h3><p id="live-local-server-status">Проверка локального сервера…</p><button type="button" id="live-local-server-refresh">Обновить статус</button> <button type="button" id="live-local-server-stop" disabled>Остановить только экземпляр Ai-lokai</button></section>
+      <p class="local-models-caveat">Авторасчёт памяти остаётся доступен и применяется при запуске, если включён авто-offload. Запуск — только по явному нажатию, при свободном локальном порту и найденном KoboldCpp.exe. Если сервер уже отвечает или порт занят, второй экземпляр не запускается. Остановить можно только прямой дочерний процесс, для которого текущий Desktop удерживает Popen handle; имя процесса, PID-файл или внешний KoboldCpp для остановки не используются. При закрытии Desktop завершается только такой собственный процесс. Оценка GGUF не доказывает полноту весов, совместимость mmproj, наличие GPU или успешную загрузку.</p>
     </section>
   </section>`;
 }
@@ -155,47 +178,101 @@ function formatLocalGiB(value) {
   if (value === null || value === undefined || value === '') return 'не измерено';
   return Number.isFinite(Number(value)) ? `${Number(value).toFixed(2)} ГиБ` : 'не измерено';
 }
+let modelServerPollTimer = null;
+async function refreshLocalModelServerStatus() {
+  const target = document.getElementById('live-local-server-status');
+  if (!target?.isConnected) return;
+  if (modelServerPollTimer) { clearTimeout(modelServerPollTimer); modelServerPollTimer = null; }
+  try {
+    const status = await getLiveModelServerStatus();
+    if (!target.isConnected) return;
+    if (!status.ok) throw new Error(status.error?.message || 'Статус сервера недоступен.');
+    window.currentLocalModelServerStatus = status;
+    target.textContent = status.message || status.state || 'Состояние неизвестно.';
+    const stop = document.getElementById('live-local-server-stop');
+    if (stop) stop.disabled = !status.can_stop;
+    const start = document.getElementById('live-local-start-submit');
+    const model = document.getElementById('live-local-model-select')?.value;
+    const exe = document.getElementById('live-local-executable')?.value.trim();
+    if (start) start.disabled = !(model && status.state === 'stopped' && (status.executable_available || exe));
+    if (status.connection_updated) await refreshLocalProvider();
+    if (status.state === 'starting' && target.isConnected)
+      modelServerPollTimer = setTimeout(() => refreshLocalModelServerStatus(), 1500);
+  } catch (error) {
+    if (target.isConnected) target.textContent = error?.message || 'Не удалось проверить жизненный цикл локальной модели.';
+  }
+}
 async function mountLiveLocalModels() {
   const root = document.getElementById('live-local-catalog');
   const status = document.getElementById('live-local-catalog-status');
   const select = document.getElementById('live-local-model-select');
   const context = document.getElementById('live-local-context');
-  const submit = document.getElementById('live-local-plan-submit');
+  const planButton = document.getElementById('live-local-plan-submit');
   const details = document.getElementById('live-local-model-details');
   const result = document.getElementById('live-local-plan-result');
-  if (!root || !status || !select || !context || !submit || !details || !result) return;
+  const directoryInput = document.getElementById('live-local-model-directory');
+  if (!root || !status || !select || !context || !planButton || !details || !result) return;
   try {
     const catalog = await listLiveLocalModels();
     if (!root.isConnected) return;
     const models = catalog.models || [];
+    if (directoryInput && catalog.models_directory) directoryInput.value = catalog.models_directory;
     select.innerHTML = '<option value="">Выберите модель…</option>' + models.map((model, index) =>
       `<option value="${escapeHtml(model.name)}" data-index="${index}" data-context="${Number(model.default_context_tokens) || 8192}">${escapeHtml(model.name)} · ${formatWorkspaceFileSize(model.size_bytes)}</option>`
     ).join('');
     select.disabled = !models.length;
     context.disabled = !models.length;
-    submit.disabled = !models.length;
+    planButton.disabled = !models.length;
     if (models.length) {
       const preferred = models.find(item => item.name === catalog.last_selected_name) || models[0];
       select.value = preferred.name;
       context.value = String(preferred.default_context_tokens || 8192);
     }
+    const launchForm = document.getElementById('live-local-plan-form');
+    if (launchForm && !launchForm.dataset.savedOptionsLoaded) {
+      const saved = catalog.launch_options || {};
+      if (Number.isInteger(saved.context_tokens)) context.value = String(saved.context_tokens);
+      if (saved.gpu_backend) launchForm.elements.gpu_backend.value = saved.gpu_backend;
+      const autoLayers = document.getElementById('live-local-gpu-auto');
+      const manualLayers = document.getElementById('live-local-gpu-layers');
+      if (autoLayers) autoLayers.checked = saved.gpu_layers === undefined || saved.gpu_layers === 'auto';
+      if (manualLayers) {
+        manualLayers.value = String(Number.isInteger(saved.gpu_layers) ? saved.gpu_layers : Number.isInteger(saved.gpu_layers_resolved) ? saved.gpu_layers_resolved : 0);
+        manualLayers.disabled = Boolean(autoLayers?.checked);
+      }
+      for (const [key, id] of [['threads','live-local-threads'],['batch_size','live-local-batch'],
+                               ['kv_quant','live-local-kv'],['smartcache_slots','live-local-smartcache'],
+                               ['jinja_mode','live-local-jinja'],['executable_path','live-local-executable']]) {
+        const field = document.getElementById(id);
+        if (field && saved[key] !== undefined) field.value = String(saved[key]);
+      }
+      const flash = document.getElementById('live-local-flash');
+      const mmproj = document.getElementById('live-local-mmproj');
+      if (flash && saved.flash_attention !== undefined) flash.checked = Boolean(saved.flash_attention);
+      if (mmproj && saved.mmproj_enabled !== undefined) mmproj.checked = Boolean(saved.mmproj_enabled);
+      launchForm.dataset.savedOptionsLoaded = '1';
+    }
     const renderSelected = () => {
       const model = models.find(item => item.name === select.value);
       details.innerHTML = model ? `<p>${escapeHtml(model.description || '')}</p><p>GGUF v${Number(model.gguf_version)} · ${formatWorkspaceFileSize(model.size_bytes)} · метаданные ${model.metadata_supported ? 'поддерживаются планировщиком' : 'будут рассчитаны fallback-оценкой'} · контекст по умолчанию: ${Number(model.default_context_tokens) || 8192}</p><p>${model.has_matching_projector ? 'Найден файл mmproj с совпадающим именем; его фактическая совместимость отдельно не проверялась.' : 'Парный mmproj-файл не найден.'}</p>` : '';
       result.replaceChildren();
+      const start = document.getElementById('live-local-start-submit');
+      if (start && !select.value) start.disabled = true;
     };
     select.onchange = () => {
       const option = select.selectedOptions[0];
       context.value = option?.dataset.context || '8192';
       renderSelected();
+      refreshLocalModelServerStatus();
     };
     renderSelected();
     const projectors = catalog.projectors || [];
     const ignored = catalog.ignored || [];
     const summary = catalog.directory_exists
       ? `${models.length} файлов-кандидатов с GGUF-заголовком · ${projectors.length} mmproj · просмотрено записей: ${catalog.scanned_entries}${catalog.truncated ? ' · список ограничен' : ''}`
-      : 'Папка models/ отсутствует; сканер ничего не создавал.';
-    status.textContent = models.length ? summary : `${summary} · подходящие GGUF не найдены.`;
+      : 'Выбранная папка отсутствует; сканер ничего не создавал.';
+    status.textContent = `${summary}${catalog.models_directory ? ` · ${catalog.models_directory}` : ''}`;
+    if (!models.length) status.textContent += ' · подходящие GGUF не найдены.';
     if (catalog.ignored_count) {
       const reasons = {empty:'пустой файл', invalid_header:'не GGUF или заголовок повреждён', unsupported_version:'некорректная версия GGUF'};
       status.textContent += ` Исключено файлов: ${catalog.ignored_count}.`;
@@ -205,8 +282,9 @@ async function mountLiveLocalModels() {
       details.insertAdjacentHTML('beforeend', `<p>Проекторы mmproj: ${projectors.map(item => `${escapeHtml(item.name)} (${formatWorkspaceFileSize(item.size_bytes)})`).join(', ')}</p>`);
     }
   } catch (_) {
-    if (root.isConnected) status.textContent = 'Не удалось безопасно просканировать локальную папку моделей.';
+    if (root.isConnected) status.textContent = 'Не удалось безопасно просканировать выбранную папку моделей.';
   }
+  await refreshLocalModelServerStatus();
 }
 function renderLocalModelPlan(target, response) {
   if (!target?.isConnected) return;
@@ -1056,26 +1134,150 @@ document.addEventListener('submit', async event => {
 
 document.addEventListener('submit', async event => {
   const form = event.target;
+  if (!desktopLive || form.id !== 'live-local-directory-form') return;
+  event.preventDefault();
+  const input = form.elements.path;
+  const button = document.getElementById('live-local-directory-save');
+  const note = document.getElementById('live-local-directory-note');
+  button.disabled = true;
+  try {
+    const saved = await setLiveModelDirectory(String(input.value || '').trim());
+    if (!saved.ok) throw new Error(saved.error?.message || 'Не удалось выбрать папку.');
+    if (note?.isConnected) note.textContent = `Выбрана папка ${saved.models_directory}. GGUF не копировались; исходная установка не изменена.`;
+    await mountLiveLocalModels();
+  } catch (error) {
+    if (note?.isConnected) note.textContent = error?.message || 'Папка не сохранена. Укажите существующий абсолютный путь.';
+  } finally { if (button?.isConnected) button.disabled = false; }
+});
+
+document.addEventListener('submit', async event => {
+  const form = event.target;
   if (!desktopLive || form.id !== 'live-local-plan-form') return;
   event.preventDefault();
   const model = String(form.elements.model.value || '');
-  const contextTokens = Number(form.elements.context.value);
-  const button = document.getElementById('live-local-plan-submit');
+  const contextTokens = Number(form.elements.context_tokens.value);
+  const button = document.getElementById('live-local-start-submit');
   const output = document.getElementById('live-local-plan-result');
   if (!model || !Number.isInteger(contextTokens) || contextTokens < 512 || contextTokens > 32768 || contextTokens % 256) {
     if (output) output.textContent = 'Выберите GGUF и контекст, кратный 256, от 512 до 32768 токенов.';
     return;
   }
-  if (button) button.disabled = true;
-  if (output) output.textContent = 'Чтение метаданных GGUF и оценка текущей памяти…';
-  try {
-    const response = await planLiveLocalModel(model, contextTokens);
-    renderLocalModelPlan(output, response);
-  } catch (error) {
-    if (output?.isConnected) output.textContent = error?.message || 'Не удалось оценить размещение модели.';
-  } finally {
-    if (button?.isConnected) button.disabled = !document.getElementById('live-local-model-select')?.value;
+  const numberFields = ['threads', 'batch_size', 'smartcache_slots'];
+  if (numberFields.some(key => !Number.isInteger(Number(form.elements[key].value)))) {
+    if (output) output.textContent = 'Проверьте целочисленные параметры запуска.';
+    return;
   }
+  const manualLayers = Number(form.elements.gpu_layers.value);
+  if (!form.elements.gpu_auto.checked && (!Number.isInteger(manualLayers) || manualLayers < 0 || manualLayers > 99)) {
+    if (output) output.textContent = 'GPU offload должен быть от 0 до 99 слоёв.';
+    return;
+  }
+  const options = {
+    context_tokens:contextTokens,
+    gpu_layers:form.elements.gpu_auto.checked ? 'auto' : manualLayers,
+    gpu_backend:form.elements.gpu_backend.value,
+    threads:Number(form.elements.threads.value),
+    batch_size:Number(form.elements.batch_size.value),
+    kv_quant:Number(form.elements.kv_quant.value),
+    smartcache_slots:Number(form.elements.smartcache_slots.value),
+    flash_attention:form.elements.flash_attention.checked,
+    mmproj_enabled:form.elements.mmproj_enabled.checked,
+    jinja_mode:form.elements.jinja_mode.value,
+    executable_path:String(form.elements.executable_path.value || '').trim(),
+  };
+  if (button) button.disabled = true;
+  if (output) output.textContent = 'Запуск выполняется только после явного выбора; ожидание API KoboldCpp…';
+  try {
+    const response = await startLiveLocalModel(model, options);
+    if (!response.ok) throw new Error(response.error?.message || 'Не удалось запустить модель.');
+    if (output?.isConnected) output.textContent = `${response.message || 'Запуск начат.'}${response.warnings?.length ? ' ' + response.warnings.join(' ') : ''}`;
+    await refreshLocalModelServerStatus();
+  } catch (error) {
+    if (output?.isConnected) output.textContent = error?.message || 'Не удалось запустить выбранную модель.';
+    await refreshLocalModelServerStatus();
+  } finally {
+    if (button?.isConnected) button.disabled = true;
+  }
+});
+
+document.addEventListener('click', async event => {
+  if (!desktopLive) return;
+  const button = event.target.closest('#live-local-plan-submit,#live-local-directory-browse,#live-local-legacy-directory,#live-local-server-refresh,#live-local-server-stop');
+  if (!button) return;
+  if (button.id === 'live-local-plan-submit') {
+    const form = document.getElementById('live-local-plan-form');
+    const model = String(form?.elements.model.value || '');
+    const contextTokens = Number(form?.elements.context_tokens.value);
+    const output = document.getElementById('live-local-plan-result');
+    if (!model || !Number.isInteger(contextTokens) || contextTokens < 512 || contextTokens > 32768 || contextTokens % 256) {
+      if (output) output.textContent = 'Выберите GGUF и контекст, кратный 256, от 512 до 32768 токенов.';
+      return;
+    }
+    button.disabled = true;
+    if (output) output.textContent = 'Чтение метаданных GGUF и оценка доступной памяти…';
+    try {
+      const response = await planLiveLocalModel(model, contextTokens);
+      if (!response.ok) throw new Error(response.error?.message || 'Не удалось рассчитать память.');
+      renderLocalModelPlan(output, response);
+      const layers = document.getElementById('live-local-gpu-layers');
+      if (layers && Number.isInteger(response.plan?.gpu_layers_auto)) layers.value = String(response.plan.gpu_layers_auto);
+    } catch (error) {
+      if (output?.isConnected) output.textContent = error?.message || 'Не удалось оценить размещение модели.';
+    } finally { if (button?.isConnected) button.disabled = !document.getElementById('live-local-model-select')?.value; }
+    return;
+  }
+  if (button.id === 'live-local-directory-browse') {
+    const input = document.getElementById('live-local-model-directory');
+    const note = document.getElementById('live-local-directory-note');
+    const bridge = window.pywebview?.api?.choose_model_directory;
+    if (typeof bridge !== 'function') {
+      if (note) note.textContent = 'В обычном браузере введите абсолютный путь вручную. Нативный выбор папки доступен в окне Desktop.';
+      input?.focus();
+      return;
+    }
+    button.disabled = true;
+    try {
+      const chosen = await bridge();
+      if (chosen && input) { input.value = chosen; if (note) note.textContent = 'Папка выбрана. Нажмите «Использовать эту папку»; файлы не копируются.'; }
+      else if (note) note.textContent = 'Выбор отменён; сохранённая папка не менялась.';
+    } catch (_) { if (note) note.textContent = 'Нативный диалог недоступен; введите абсолютный путь вручную.'; }
+    finally { if (button.isConnected) button.disabled = false; }
+    return;
+  }
+  if (button.id === 'live-local-legacy-directory') {
+    const input = document.getElementById('live-local-model-directory');
+    if (input) input.value = 'D:\\AI\\models';
+    document.getElementById('live-local-directory-note').textContent = 'Путь D:\\AI\\models выбран как вариант. Нажмите «Использовать эту папку»; приложение ничего не меняет в старой установке.';
+    return;
+  }
+  button.disabled = true;
+  try {
+    if (button.id === 'live-local-server-stop') {
+      const stopped = await stopLiveLocalModel();
+      if (!stopped.ok) throw new Error(stopped.error?.message || 'Внешний сервер не остановлен.');
+      const output = document.getElementById('live-local-plan-result');
+      if (output) output.textContent = stopped.message;
+      await refreshLocalProvider();
+    }
+    await refreshLocalModelServerStatus();
+  } catch (error) {
+    const target = document.getElementById('live-local-server-status');
+    if (target?.isConnected) target.textContent = error?.message || 'Операция управления моделью не выполнена.';
+  } finally { if (button.isConnected) button.disabled = false; }
+});
+
+document.addEventListener('change', event => {
+  if (!desktopLive || event.target.id !== 'live-local-gpu-auto') return;
+  const manual = document.getElementById('live-local-gpu-layers');
+  if (manual) manual.disabled = event.target.checked;
+});
+document.addEventListener('input', event => {
+  if (!desktopLive || event.target.id !== 'live-local-executable') return;
+  const start = document.getElementById('live-local-start-submit');
+  const status = window.currentLocalModelServerStatus;
+  const selected = document.getElementById('live-local-model-select')?.value;
+  if (start && status?.state === 'stopped' && selected)
+    start.disabled = !(status.executable_available || event.target.value.trim());
 });
 
 document.addEventListener('submit', async event => {

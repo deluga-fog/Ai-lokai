@@ -99,9 +99,18 @@ def main():
             # Intentionally invalid byte fixtures: neither is an actual model/projector.
             (models / 'demo-Q4.gguf').write_bytes(b'fixture-not-a-model')
             (models / 'mmproj-demo-F16.gguf').write_bytes(b'fixture-not-a-projector')
+            # A separate selected directory proves the Desktop reads existing files in-place.
+            existing_models = Path(tmp) / 'existing-models'
+            existing_models.mkdir()
+            external_model = existing_models / 'existing-Q4.gguf'
+            external_model_bytes = b'GGUF' + (3).to_bytes(4, 'little') + b'header-only synthetic fixture'
+            external_model.write_bytes(external_model_bytes)
+            (existing_models / 'mmproj-existing-F16.gguf').write_bytes(
+                b'GGUF' + (3).to_bytes(4, 'little') + b'projector header-only synthetic fixture')
             (root / 'primary_server.conf').write_text('model=demo-Q4.gguf\n', encoding='utf-8')
             (root / 'agent_reviewer.conf').write_text('enabled=1\nmodel=synthetic-reviewer\nport=5002\n', encoding='utf-8')
-            env = dict(os.environ, BROWSER='true', B21_PROFILE=str(Path(tmp) / 'browser'))
+            env = dict(os.environ, BROWSER='true', B21_PROFILE=str(Path(tmp) / 'browser'),
+                      B21_MODEL_DIRECTORY=str(existing_models))
             for phase in ('first', 'second'):
                 proc = subprocess.Popen([sys.executable, '-I', '-u', str(root / 'b2_launch.py')], cwd=root,
                                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -161,7 +170,11 @@ def main():
             names = {t.get('function', {}).get('name') for t in policy_payloads[0].get('tools', [])}
             assert not names.intersection({'run_command', 'write_file', 'web_search', 'web_fetch'}), names
             assert len(list((root / 'B2_DATA/workspaces').rglob('browser-image.png'))) == 1
-            print('Migration browser tests: local GGUF-catalog rejection, mocked planner UI, translation, vision, synthetic reviewer, policy, usage, persistence and workspace retention OK')
+            assert external_model.read_bytes() == external_model_bytes, 'selecting an existing model modified its source file'
+            assert {path.name for path in existing_models.iterdir()} == {
+                'existing-Q4.gguf', 'mmproj-existing-F16.gguf'}, 'selection wrote files into the existing models folder'
+            assert not (models / external_model.name).exists(), 'selecting an existing model copied it into Desktop data'
+            print('Migration browser tests: external GGUF folder selected read-only without copying, invalid-catalog rejection, mocked planner UI, translation, vision, synthetic reviewer, policy, usage, persistence and workspace retention OK')
     finally:
         provider.shutdown()
         reviewer.shutdown()

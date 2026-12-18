@@ -82,6 +82,15 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await page.locator('.local-models-ignored').getByText('demo-Q4.gguf', {exact:false}).waitFor();
    assert.equal(await page.locator('#live-local-plan-submit').isDisabled(), true,
                 'the synthetic fixture must not be selected or offered for memory planning');
+   await page.locator('#live-local-model-directory').fill(process.env.B21_MODEL_DIRECTORY);
+   await page.locator('#live-local-directory-form button[type=submit]').click();
+   await page.waitForFunction(() => Array.from(document.querySelector('#live-local-model-select')?.options || []).some(option => option.value === 'existing-Q4.gguf'));
+   await page.locator('#live-local-catalog-status').getByText(process.env.B21_MODEL_DIRECTORY, {exact:false}).waitFor();
+   const selectedCatalog = await api('local_models');
+   assert.equal(selectedCatalog.models_directory, process.env.B21_MODEL_DIRECTORY);
+   assert.deepEqual(selectedCatalog.models.map(item => item.name), ['existing-Q4.gguf']);
+   assert.equal(selectedCatalog.projectors[0]?.name, 'mmproj-existing-F16.gguf');
+   assert.equal(selectedCatalog.read_only, true);
    const syntheticPlannerCalls = [];
    await page.route('**/api/b1', async route => {
     const request = route.request().postDataJSON();

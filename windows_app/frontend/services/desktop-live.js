@@ -111,6 +111,18 @@ export async function listLiveLocalModels() { return api('local_models'); }
 export async function planLiveLocalModel(name, context_tokens) {
   return api('plan_local_model', {name, context_tokens});
 }
+export async function setLiveModelDirectory(path) {
+  return api('set_local_models_directory', {path});
+}
+export async function getLiveModelServerStatus() {
+  return api('local_model_server_status');
+}
+export async function startLiveLocalModel(name, options) {
+  return api('start_local_model', {name, options});
+}
+export async function stopLiveLocalModel() {
+  return api('stop_local_model');
+}
 export async function listLiveSkills() { return (await api('skills')).skills; }
 export async function getLiveSkillDocument(skill_id) { return (await api('skill_document', {skill_id})).document; }
 export async function listLiveWorkspaceFiles(session_id = snapshot?.state?.session_id) {

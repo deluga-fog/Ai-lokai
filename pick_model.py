@@ -278,15 +278,16 @@ def choose_vision_mode(model: Path) -> None:
         print("Зрение отключено: mmproj не загружается; изображения недоступны, его RAM не резервируется.")
 
 
-def find_mmproj(model: Path, respect_setting: bool = True):
+def find_mmproj(model: Path, respect_setting: bool = True, *, models_directory: Path | None = None):
     if respect_setting and not VISION_ENABLED:
         return None
     key = _mmproj_key(model.name)
     if not key:
         return None
+    directory = Path(models_directory) if models_directory is not None else MODELS
     try:
         candidates = sorted(
-            p for p in MODELS.iterdir()
+            p for p in directory.iterdir()
             if is_mmproj_file(p.name) and p.suffix.lower() == ".gguf"
             and p.is_file() and p.stat().st_size > 0
         )
@@ -634,7 +635,7 @@ def _weight_profile(model: Path, n: int) -> dict:
             "note": "fallback: число слоёв/размер оценён по имени и размеру файла"}
 
 
-def memory_placement(model: Path, context: int, layers: int) -> dict:
+def memory_placement(model: Path, context: int, layers: int, *, models_directory: Path | None = None) -> dict:
     """Считает веса и KV отдельно для GPU/CPU.
 
     KoboldCpp/llama.cpp считает offload-слои так: 1 = output, затем блоки с конца;
@@ -643,7 +644,7 @@ def memory_placement(model: Path, context: int, layers: int) -> dict:
     закреплён за CPU/RAM флагом --mmprojcpu.
     """
     size = model.stat().st_size / 1024 ** 3
-    mmproj = find_mmproj(model)
+    mmproj = find_mmproj(model, models_directory=models_directory)
     mmproj_size = mmproj.stat().st_size / 1024 ** 3 if mmproj and mmproj.exists() else 0.0
     n = model_layers(model)
     profile = _weight_profile(model, n)
@@ -758,14 +759,14 @@ def vram_free_gb() -> float | None:
     return None
 
 
-def plan(model: Path, context: int) -> dict:
+def plan(model: Path, context: int, *, models_directory: Path | None = None) -> dict:
     """Оценивает свободные RAM/VRAM, слои GPU, KV-кэш и mmproj.
 
     Точные block_count и размеры blk.N читаются из GGUF. Если GGUF не распарсился,
     остаётся консервативная оценка по имени и размеру файла.
     """
     size = model.stat().st_size / 1024 ** 3
-    mmproj = find_mmproj(model)
+    mmproj = find_mmproj(model, models_directory=models_directory)
     mmproj_size = mmproj.stat().st_size / 1024 ** 3 if mmproj and mmproj.exists() else 0.0
     n = model_layers(model)
     reserve = vram_reserve_gb(model)
@@ -773,13 +774,13 @@ def plan(model: Path, context: int) -> dict:
     ram_value = ram_available_gb()
     ram_known = ram_value is not None
     ram = ram_value if ram_value is not None else 0.0
-    full_placement = memory_placement(model, context, 99)
+    full_placement = memory_placement(model, context, 99, models_directory=models_directory)
     kv_total = full_placement["kv_total"]
     weights_note = full_placement["weights_note"]
     exact_layers = full_placement["exact_layers"]
     if vram is None:
         layers = 0
-        placement = memory_placement(model, context, 0)
+        placement = memory_placement(model, context, 0, models_directory=models_directory)
         vram_display = 0.0
     else:
         vram_display = vram
@@ -789,11 +790,11 @@ def plan(model: Path, context: int) -> dict:
             placement = full_placement
         else:
             layers = 0
-            placement = memory_placement(model, context, 0)
+            placement = memory_placement(model, context, 0, models_directory=models_directory)
             # Позиция 1 = output, затем output + 1..n-1 последних блоков.
             # Полный вариант (output + все n блоков) уже проверен выше.
             for candidate in range(1, n + 1):
-                trial = memory_placement(model, context, candidate)
+                trial = memory_placement(model, context, candidate, models_directory=models_directory)
                 need = trial["gpu_model_part"] + trial["kv_vram"] + reserve
                 if need <= vram:
                     layers, placement = candidate, trial

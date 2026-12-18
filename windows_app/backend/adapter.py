@@ -9,8 +9,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 import os
+import re
 import stat
 import struct
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +53,18 @@ def _call(operation):
     except Exception:
         # Internal exception text may contain paths or credentials.
         return _error('internal_error', 'Внутренняя ошибка адаптера.')
+
+
+def _model_call(operation):
+    """Expose bounded, locally generated model-manager validation messages only."""
+    try:
+        return operation()
+    except (ValueError, RuntimeError, FileNotFoundError) as exc:
+        return _error('unavailable', str(exc)[:300] or 'Операция управления моделью недоступна.')
+    except OSError:
+        return _error('storage_error', 'Не удалось прочитать выбранную папку или сохранить настройки Desktop.')
+    except Exception:
+        return _error('internal_error', 'Внутренняя ошибка менеджера моделей.')
 
 
 class BackendAdapter:
@@ -119,6 +133,20 @@ class BackendAdapter:
             return _ok(document=result, content_type="text/plain; charset=utf-8")
         return _call(read)
 
+    def _model_lifecycle(self):
+        lifecycle = getattr(self._manager, 'local_model_lifecycle', None)
+        if lifecycle is not None:
+            return lifecycle
+        import pick_model
+        from windows_app.backend.model_lifecycle import LocalModelLifecycle
+
+        program_dir = (Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False)
+                       else Path(pick_model.ROOT))
+        lifecycle = LocalModelLifecycle(
+            pick_model.RUNTIME_PATHS.data, program_dir, pick_model.MODELS)
+        self._manager.local_model_lifecycle = lifecycle
+        return lifecycle
+
     @staticmethod
     def _safe_local_gguf_name(name: str) -> bool:
         if (not isinstance(name, str) or not name or len(name) > 255
@@ -133,12 +161,12 @@ class BackendAdapter:
             return False
         return True
 
-    @staticmethod
-    def _local_model_inventory():
-        """Read the top-level user GGUF directory without exposing absolute paths."""
+    def _local_model_inventory(self):
+        """Read the top level of the explicitly selected model directory."""
         import pick_model
 
-        directory = pick_model.MODELS
+        lifecycle = self._model_lifecycle()
+        directory = lifecycle.models_directory()
         max_entries = 5000
         max_files = 1000
         max_ignored = 100
@@ -147,7 +175,8 @@ class BackendAdapter:
         except FileNotFoundError:
             return {'directory_exists': False, 'models': [], 'projectors': [], 'ignored': [],
                     'ignored_count': 0, 'scanned_entries': 0, 'truncated': False,
-                    'last_selected_name': '', 'scope': 'local_models_directory', 'read_only': True}
+                    'last_selected_name': '', 'models_directory': str(directory),
+                    'scope': 'selected_local_models_directory', 'read_only': True}
         reparse_flag = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
         if (not stat.S_ISDIR(root_stat.st_mode)
                 or getattr(root_stat, 'st_file_attributes', 0) & reparse_flag):
@@ -162,7 +191,8 @@ class BackendAdapter:
         except FileNotFoundError:
             return {'directory_exists': False, 'models': [], 'projectors': [], 'ignored': [],
                     'ignored_count': 0, 'scanned_entries': 0, 'truncated': False,
-                    'last_selected_name': '', 'scope': 'local_models_directory', 'read_only': True}
+                    'last_selected_name': '', 'models_directory': str(directory),
+                    'scope': 'selected_local_models_directory', 'read_only': True}
         with listing:
             for entry in listing:
                 if scanned >= max_entries or len(models) + len(projectors) >= max_files:
@@ -216,29 +246,39 @@ class BackendAdapter:
         ignored.sort(key=lambda item: item['name'].casefold())
         model_names = {item['name'] for item in models}
         last_selected = ''
-        try:
-            saved_stat = pick_model.LAST.stat(follow_symlinks=False)
-            if (stat.S_ISREG(saved_stat.st_mode)
-                    and not getattr(saved_stat, 'st_file_attributes', 0) & reparse_flag
-                    and saved_stat.st_size <= 512):
-                with pick_model.LAST.open('rb') as stream:
-                    opened = os.fstat(stream.fileno())
-                    if (opened.st_dev, opened.st_ino) == (saved_stat.st_dev, saved_stat.st_ino):
-                        last_selected = stream.read(513).decode('utf-8').strip()
-                if last_selected not in model_names:
-                    last_selected = ''
-        except (OSError, UnicodeError):
-            last_selected = ''
+        saved_model_files = [directory.parent / 'last_model.txt', pick_model.LAST]
+        for saved_file in dict.fromkeys(saved_model_files):
+            try:
+                saved_stat = saved_file.stat(follow_symlinks=False)
+                if (stat.S_ISREG(saved_stat.st_mode)
+                        and not getattr(saved_stat, 'st_file_attributes', 0) & reparse_flag
+                        and saved_stat.st_size <= 512):
+                    candidate = ''
+                    with saved_file.open('rb') as stream:
+                        opened = os.fstat(stream.fileno())
+                        if (opened.st_dev, opened.st_ino) == (saved_stat.st_dev, saved_stat.st_ino):
+                            candidate = stream.read(513).decode('utf-8').strip()
+                    if candidate in model_names:
+                        last_selected = candidate
+                        break
+            except (OSError, UnicodeError):
+                continue
         projector_keys = {pick_model._mmproj_key(item['name']) for item in projectors}
         last_context = None
-        try:
-            context_file = pick_model.ROOT / 'agent_context.bat'
-            context_stat = context_file.stat(follow_symlinks=False)
-            if (stat.S_ISREG(context_stat.st_mode) and context_stat.st_size <= 1024
-                    and not getattr(context_stat, 'st_file_attributes', 0) & reparse_flag):
-                last_context = pick_model.load_last_context()
-        except OSError:
-            pass
+        context_files = [directory.parent / 'agent_context.bat', pick_model.ROOT / 'agent_context.bat']
+        for context_file in dict.fromkeys(context_files):
+            try:
+                context_stat = context_file.stat(follow_symlinks=False)
+                if (not stat.S_ISREG(context_stat.st_mode) or context_stat.st_size > 1024
+                        or getattr(context_stat, 'st_file_attributes', 0) & reparse_flag):
+                    continue
+                context_text = context_file.read_text(encoding='utf-8', errors='replace')
+                match = re.search(r'(?im)^\s*@?\s*set\s+"?AI_CONTEXT\s*=\s*(\d+)"?\s*$', context_text)
+                if match:
+                    last_context = pick_model.parse_context(match.group(1))
+                    break
+            except (OSError, ValueError):
+                continue
         for item in models:
             item['description'] = pick_model.model_description(Path(item['name']))
             item['has_matching_projector'] = pick_model._mmproj_key(item['name']) in projector_keys
@@ -248,10 +288,56 @@ class BackendAdapter:
                 'ignored': ignored, 'ignored_count': ignored_count,
                 'scanned_entries': scanned, 'truncated': truncated,
                 'last_selected_name': last_selected,
-                'scope': 'local_models_directory', 'read_only': True}
+                'models_directory': str(directory), 'launch_options': lifecycle.launch_options(),
+                'scope': 'selected_local_models_directory', 'read_only': True}
 
     def local_models(self):
-        return _call(lambda: _ok(**self._local_model_inventory()))
+        return _model_call(lambda: _ok(**self._local_model_inventory()))
+
+    def set_local_models_directory(self, path: str):
+        return _model_call(lambda: _ok(**self._model_lifecycle().set_models_directory(path)))
+
+    def local_model_server_status(self):
+        def read_status():
+            lifecycle = self._model_lifecycle()
+            result = lifecycle.status(getattr(self._manager, 'base_url', ''))
+            if result.get('state') == 'running_owned' and result.get('model_name'):
+                target = f"http://127.0.0.1:{result['port']}/v1"
+                with self._manager.lock:
+                    if (not self._manager.busy and not getattr(self._manager, 'translation_busy', False)
+                            and not getattr(self._manager, 'voice_busy', False)
+                            and (self._manager.base_url != target or self._manager.model != result['model_name'])):
+                        self._manager.set_local_connection(target, result['model_name'])
+                        result['connection_updated'] = True
+            return _ok(**result)
+        return _model_call(read_status)
+
+    def start_local_model(self, name: str, options: dict | None = None):
+        def start():
+            import pick_model
+            lifecycle = self._model_lifecycle()
+            if not self._safe_local_gguf_name(name) or Path(name).name != name:
+                raise ValueError('Выберите модель из безопасного каталога GGUF.')
+            with self._manager.lock:
+                if (self._manager.busy or getattr(self._manager, 'translation_busy', False)
+                        or getattr(self._manager, 'voice_busy', False)):
+                    raise RuntimeError('Дождитесь завершения чата, перевода или голосовой операции.')
+                inventory = self._local_model_inventory()
+                if not any(item['name'] == name for item in inventory['models']):
+                    raise ValueError('Модель не найдена в выбранной папке; обновите каталог.')
+                model_path = lifecycle.models_directory() / name
+                result = lifecycle.start(model_path, options, current_base_url=self._manager.base_url)
+            return _ok(**result)
+        return _model_call(start)
+
+    def stop_local_model(self):
+        def stop():
+            with self._manager.lock:
+                if (self._manager.busy or getattr(self._manager, 'translation_busy', False)
+                        or getattr(self._manager, 'voice_busy', False)):
+                    raise RuntimeError('Дождитесь завершения чата, перевода или голосовой операции.')
+                return _ok(**self._model_lifecycle().stop())
+        return _model_call(stop)
 
     def plan_local_model(self, name: str, context_tokens: int):
         def calculate():
@@ -267,10 +353,11 @@ class BackendAdapter:
             model = next((item for item in inventory['models'] if item['name'] == name), None)
             if model is None:
                 raise ValueError('model is not in the local GGUF directory')
-            model_path = pick_model.MODELS / name
+            model_path = self._model_lifecycle().models_directory() / name
             planned_context = pick_model.parse_context(
                 str(context_tokens), pick_model.model_kv_kb_per_token(model_path))
-            result = pick_model.plan(model_path, planned_context)
+            result = pick_model.plan(model_path, planned_context,
+                                     models_directory=model_path.parent)
             number = lambda key: (round(float(result[key]), 4)
                                   if isinstance(result.get(key), (int, float))
                                   and not isinstance(result.get(key), bool)
@@ -296,7 +383,7 @@ class BackendAdapter:
                 'scope': 'read_only_host_memory_estimate',
             }, read_only=True,
                        note='Расчёт не запускает модель и не гарантирует успешный запуск; память и нагрузка могут измениться.')
-        return _call(calculate)
+        return _model_call(calculate)
 
     def translate(self, text: str, context: str = ""):
         return _call(lambda: _ok(**self._manager.translate(text, context)))

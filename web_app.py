@@ -895,7 +895,7 @@ class WebManager:
         if os.name == "nt":
             old = Path(r"D:\AI").resolve()
             if path == old or old in path.parents:
-                raise ValueError("Существующая установка D:\AI не используется.")
+                raise ValueError(r"Существующая установка D:\AI не используется.")
         return path
 
     def set_default_workspace_root(self, value):
@@ -2212,6 +2212,12 @@ class WebManager:
                 thread.join()
         with self.lock:
             agent_core.save_session(self.session)
+        lifecycle = getattr(self, 'local_model_lifecycle', None)
+        if lifecycle is not None:
+            try:
+                lifecycle.close()  # terminates only its still-owned direct Popen child
+            except Exception:
+                pass
         if not restart_exit:
             agent_core._set_agent_activity("idle")
         global _CORE_OWNER
@@ -2545,6 +2551,14 @@ class RequestHandler(BaseHTTPRequestHandler):
                     result = adapter.local_models()
                 elif action == "plan_local_model":
                     result = adapter.plan_local_model(data.get("name"), data.get("context_tokens"))
+                elif action == "set_local_models_directory":
+                    result = adapter.set_local_models_directory(data.get("path"))
+                elif action == "local_model_server_status":
+                    result = adapter.local_model_server_status()
+                elif action == "start_local_model":
+                    result = adapter.start_local_model(data.get("name"), data.get("options"))
+                elif action == "stop_local_model":
+                    result = adapter.stop_local_model()
                 elif action == "workspace_files":
                     result = adapter.workspace_files(data.get("session_id", ""))
                 elif action == "workspace_file":

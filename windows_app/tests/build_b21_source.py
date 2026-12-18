@@ -6,22 +6,43 @@ ROOT = Path(__file__).resolve().parents[2]
 FILES = ('B21_BUILD_RU.md', 'B2_1_STATUS_RU.md', 'desktop_exe.py', 'desktop_data.py', 'desktop_telemetry.py',
          'windows_gpu_counters.py', 'b2_launch.py', 'agent.py', 'web_app.py', 'web_ui.html',
          'workspace_ops.py', 'workspace_metrics.py', 'arena_security.py', 'project_policy.py',
-         'runtime_paths.py', 'LICENSE')
+         'runtime_paths.py', 'pick_model.py', 'launcher_common.py', 'LICENSE')
+# PyInstaller scans imports inside functions, but keep these runtime-selected
+# modules explicit so a future refactor cannot silently drop them from the EXE.
+PYINSTALLER_HIDDEN_IMPORTS = (
+    'windows_app.backend.adapter', 'windows_app.backend.model_lifecycle',
+    'pick_model', 'launcher_common', 'runtime_paths', 'desktop_telemetry',
+    'windows_gpu_counters', 'psutil', 'pynvml',
+)
+# Blender source/runtime is intentionally not a required Desktop dependency.
+OPTIONAL_EXTERNALS = ('Blender', 'KoboldCpp.exe', 'GGUF models')
 DIRECTORIES = ('web', 'windows_app/backend', 'windows_app/frontend',
                'windows_app/vendor-licenses', 'windows_app/build')
 
 
-def main():
+def build_archive(destination: Path) -> tuple[Path, tuple[str, ...]]:
+    """Create the exact source payload consumed by the isolated B2.1 build."""
+    destination = Path(destination).resolve()
     files = set(FILES)
     for directory in DIRECTORIES:
         for path in (ROOT / directory).rglob('*'):
-            if path.is_file() and not path.is_symlink() and '__pycache__' not in path.parts and path.suffix != '.pyc':
+            if (path.is_file() and not path.is_symlink() and '__pycache__' not in path.parts
+                    and path.suffix != '.pyc'):
                 files.add(path.relative_to(ROOT).as_posix())
-    destination = ROOT / 'B21_BUILD_SOURCE.zip'
+    missing = sorted(name for name in files if not (ROOT / name).is_file())
+    if missing:
+        raise FileNotFoundError('Missing B2.1 source inputs: ' + ', '.join(missing))
+    destination.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(destination, 'w', ZIP_DEFLATED, compresslevel=9) as archive:
         for name in sorted(files):
             archive.write(ROOT / name, name)
+    return destination, tuple(sorted(files))
+
+
+def main():
+    destination, files = build_archive(ROOT / 'B21_BUILD_SOURCE.zip')
     print(f'{destination}: {len(files)} files')
 
 
-if __name__ == '__main__': main()
+if __name__ == '__main__':
+    main()

@@ -71,7 +71,8 @@ def main():
                     archive.extractall(copy)
             else:
                 for name in ('b2_launch.py','agent.py','web_app.py','web_ui.html','workspace_ops.py',
-                             'workspace_metrics.py','arena_security.py','project_policy.py','runtime_paths.py'):
+                             'workspace_metrics.py','arena_security.py','project_policy.py','runtime_paths.py',
+                             'pick_model.py','launcher_common.py'):
                     shutil.copy2(ROOT/name, copy/name)
                 shutil.copytree(ROOT/'windows_app/frontend',copy/'windows_app/frontend')
                 shutil.copytree(ROOT/'windows_app/backend',copy/'windows_app/backend', ignore=shutil.ignore_patterns('__pycache__'))

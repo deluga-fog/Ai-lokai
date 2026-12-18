@@ -90,9 +90,16 @@
 .is-live #live-files-status { color:#a9b8ad; font-size:11px; overflow-wrap:anywhere; }
 .is-live .live-translator .settings-card { max-width:900px; padding:22px; }
 .is-live .live-local .settings-card { max-width:1000px; padding:20px; margin:12px 0; }
-.is-live .live-local #live-local-plan-form { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
-.is-live .live-local #live-local-plan-form label { margin:5px 0 0; color:#cbd9ce; }
-.is-live .live-local #live-local-plan-form button { justify-self:start; margin-top:6px; }
+.is-live .live-local #live-local-plan-form, .is-live .live-local #live-local-directory-form { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
+.is-live .live-local #live-local-plan-form label, .is-live .live-local #live-local-directory-form label { margin:5px 0 0; color:#cbd9ce; }
+.is-live .live-local #live-local-plan-form button, .is-live .live-local #live-local-directory-form button { justify-self:start; margin-top:6px; }
+.is-live .live-local .live-local-directory-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.is-live .live-local .local-model-options { display:grid; gap:8px; border:1px solid #313b35; border-radius:6px; padding:12px; background:#151c18; }
+.is-live .live-local .local-model-options summary { cursor:pointer; color:#cbd9ce; }
+.is-live .live-local .local-model-options label { display:block; }
+.is-live .live-local .local-model-options .local-model-check { display:flex; align-items:center; gap:8px; }
+.is-live .live-local .local-model-server { margin-top:18px; padding:12px; border:1px solid #405047; border-radius:6px; }
+.is-live .live-local .local-model-server p { overflow-wrap:anywhere; }
 .is-live .local-models-caveat, .is-live #live-local-catalog-status { color:#a9b8ad; font-size:12px; }
 .is-live .local-models-ignored { color:#e1bf8c; overflow-wrap:anywhere; }
 .is-live .local-model-plan { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:8px; }
