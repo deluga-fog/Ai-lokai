@@ -7,6 +7,11 @@ parallel generations and trusted module configuration are not implemented.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
+import os
+import stat
+import struct
+from pathlib import Path
 from typing import Any
 
 API_VERSION = '1.0-experimental'
@@ -113,6 +118,185 @@ class BackendAdapter:
             result = agent.desktop_skill_document(skill_id)
             return _ok(document=result, content_type="text/plain; charset=utf-8")
         return _call(read)
+
+    @staticmethod
+    def _safe_local_gguf_name(name: str) -> bool:
+        if (not isinstance(name, str) or not name or len(name) > 255
+                or not name.lower().endswith('.gguf') or name.rstrip(' .') != name
+                or any(ord(char) < 32 for char in name)
+                or any(char in name for char in ('/', chr(92), ':'))):
+            return False
+        stem = name.split('.', 1)[0].upper()
+        if stem in {'CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$'}:
+            return False
+        if len(stem) == 4 and stem[:3] in {'COM', 'LPT'} and (stem[3].isdigit() or stem[3] in '¹²³'):
+            return False
+        return True
+
+    @staticmethod
+    def _local_model_inventory():
+        """Read the top-level user GGUF directory without exposing absolute paths."""
+        import pick_model
+
+        directory = pick_model.MODELS
+        max_entries = 5000
+        max_files = 1000
+        max_ignored = 100
+        try:
+            root_stat = directory.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            return {'directory_exists': False, 'models': [], 'projectors': [], 'ignored': [],
+                    'ignored_count': 0, 'scanned_entries': 0, 'truncated': False,
+                    'last_selected_name': '', 'scope': 'local_models_directory', 'read_only': True}
+        reparse_flag = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+        if (not stat.S_ISDIR(root_stat.st_mode)
+                or getattr(root_stat, 'st_file_attributes', 0) & reparse_flag):
+            raise ValueError('model directory is not a plain directory')
+
+        models, projectors, ignored = [], [], []
+        ignored_count = 0
+        scanned = 0
+        truncated = False
+        try:
+            listing = os.scandir(directory)
+        except FileNotFoundError:
+            return {'directory_exists': False, 'models': [], 'projectors': [], 'ignored': [],
+                    'ignored_count': 0, 'scanned_entries': 0, 'truncated': False,
+                    'last_selected_name': '', 'scope': 'local_models_directory', 'read_only': True}
+        with listing:
+            for entry in listing:
+                if scanned >= max_entries or len(models) + len(projectors) >= max_files:
+                    truncated = True
+                    break
+                scanned += 1
+                name = entry.name
+                if not BackendAdapter._safe_local_gguf_name(name):
+                    continue
+                try:
+                    file_stat = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if (not stat.S_ISREG(file_stat.st_mode)
+                        or getattr(file_stat, 'st_file_attributes', 0) & reparse_flag):
+                    continue
+                path = directory / name
+                if file_stat.st_size <= 0:
+                    reason, version = 'empty', None
+                else:
+                    try:
+                        with path.open('rb') as stream:
+                            opened = os.fstat(stream.fileno())
+                            if (opened.st_dev, opened.st_ino) != (file_stat.st_dev, file_stat.st_ino):
+                                continue
+                            header = stream.read(8)
+                    except OSError:
+                        continue
+                    if header[:4] != b'GGUF' or len(header) < 8:
+                        reason, version = 'invalid_header', None
+                    else:
+                        version = struct.unpack('<I', header[4:8])[0]
+                        if version < 1:
+                            reason = 'unsupported_version'
+                        else:
+                            reason = ''
+                if reason:
+                    ignored_count += 1
+                    if len(ignored) < max_ignored:
+                        ignored.append({'name': name, 'size_bytes': file_stat.st_size,
+                                        'reason': reason, 'version': version})
+                    continue
+                item = {'name': name, 'size_bytes': file_stat.st_size, 'gguf_version': version,
+                        'metadata_supported': version in (2, 3)}
+                if pick_model.is_mmproj_file(name):
+                    projectors.append(item)
+                else:
+                    models.append(item)
+        models.sort(key=lambda item: item['name'].casefold())
+        projectors.sort(key=lambda item: item['name'].casefold())
+        ignored.sort(key=lambda item: item['name'].casefold())
+        model_names = {item['name'] for item in models}
+        last_selected = ''
+        try:
+            saved_stat = pick_model.LAST.stat(follow_symlinks=False)
+            if (stat.S_ISREG(saved_stat.st_mode)
+                    and not getattr(saved_stat, 'st_file_attributes', 0) & reparse_flag
+                    and saved_stat.st_size <= 512):
+                with pick_model.LAST.open('rb') as stream:
+                    opened = os.fstat(stream.fileno())
+                    if (opened.st_dev, opened.st_ino) == (saved_stat.st_dev, saved_stat.st_ino):
+                        last_selected = stream.read(513).decode('utf-8').strip()
+                if last_selected not in model_names:
+                    last_selected = ''
+        except (OSError, UnicodeError):
+            last_selected = ''
+        projector_keys = {pick_model._mmproj_key(item['name']) for item in projectors}
+        last_context = None
+        try:
+            context_file = pick_model.ROOT / 'agent_context.bat'
+            context_stat = context_file.stat(follow_symlinks=False)
+            if (stat.S_ISREG(context_stat.st_mode) and context_stat.st_size <= 1024
+                    and not getattr(context_stat, 'st_file_attributes', 0) & reparse_flag):
+                last_context = pick_model.load_last_context()
+        except OSError:
+            pass
+        for item in models:
+            item['description'] = pick_model.model_description(Path(item['name']))
+            item['has_matching_projector'] = pick_model._mmproj_key(item['name']) in projector_keys
+            item['default_context_tokens'] = (last_context if last_context is not None else
+                                              (2048 if pick_model.is_big(Path(item['name'])) else 8192))
+        return {'directory_exists': True, 'models': models, 'projectors': projectors,
+                'ignored': ignored, 'ignored_count': ignored_count,
+                'scanned_entries': scanned, 'truncated': truncated,
+                'last_selected_name': last_selected,
+                'scope': 'local_models_directory', 'read_only': True}
+
+    def local_models(self):
+        return _call(lambda: _ok(**self._local_model_inventory()))
+
+    def plan_local_model(self, name: str, context_tokens: int):
+        def calculate():
+            import pick_model
+
+            if not self._safe_local_gguf_name(name) or Path(name).name != name:
+                raise ValueError('invalid model name')
+            if (not isinstance(context_tokens, int) or isinstance(context_tokens, bool)
+                    or not pick_model.CTX_MIN <= context_tokens <= pick_model.CTX_MAX
+                    or context_tokens % pick_model.CTX_STEP):
+                raise ValueError('invalid context')
+            inventory = self._local_model_inventory()
+            model = next((item for item in inventory['models'] if item['name'] == name), None)
+            if model is None:
+                raise ValueError('model is not in the local GGUF directory')
+            model_path = pick_model.MODELS / name
+            planned_context = pick_model.parse_context(
+                str(context_tokens), pick_model.model_kv_kb_per_token(model_path))
+            result = pick_model.plan(model_path, planned_context)
+            number = lambda key: (round(float(result[key]), 4)
+                                  if isinstance(result.get(key), (int, float))
+                                  and not isinstance(result.get(key), bool)
+                                  and math.isfinite(float(result[key])) else None)
+            return _ok(model=name, context_tokens=planned_context, plan={
+                'memory_verdict': str(result.get('verdict', ''))[:200],
+                'gpu_layers_auto': int(result.get('layers', 0)),
+                'gpu_blocks_auto': int(result.get('gpu_blocks', 0)),
+                'gpu_blocks_total': int(result.get('n', 0)),
+                'gpu_vram_gib': number('gpu_part'),
+                'cpu_ram_gib': number('cpu_part'),
+                'ram_required_with_reserve_gib': number('ram_need'),
+                'ram_available_gib': number('ram') if result.get('ram_known') else None,
+                'vram_available_gib': number('vram') if result.get('vram_known') else None,
+                'kv_cache_gib': number('kv_total'),
+                'kv_vram_gib': number('kv_vram'),
+                'kv_ram_gib': number('kv_ram'),
+                'vram_reserve_gib': number('vram_reserve'),
+                'vram_measured': bool(result.get('vram_known')),
+                'ram_measured': bool(result.get('ram_known')),
+                'exact_weight_profile': bool(result.get('exact_layers')),
+                'vision_projector_in_ram': bool(result.get('mmproj_cpu')),
+                'scope': 'read_only_host_memory_estimate',
+            }, read_only=True,
+                       note='Расчёт не запускает модель и не гарантирует успешный запуск; память и нагрузка могут измениться.')
+        return _call(calculate)
 
     def translate(self, text: str, context: str = ""):
         return _call(lambda: _ok(**self._manager.translate(text, context)))

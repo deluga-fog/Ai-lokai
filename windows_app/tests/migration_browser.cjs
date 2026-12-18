@@ -73,9 +73,42 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await skillCard.locator('[data-skill-document]').click();
    await skillCard.locator('.skill-document').getByText('# Навык: команды терминала', {exact:false}).waitFor();
    assert.ok(!(await page.locator('body').innerText()).includes('PRIVATE-NOTES-SENTINEL'));
+   const localCatalog = await api('local_models');
+   assert.deepEqual(localCatalog.models, [], 'invalid synthetic fixture bytes must never be treated as real GGUF models');
+   assert.equal(localCatalog.ignored_count, 2, 'both fake GGUF fixtures should be explicitly rejected');
    await nav('local');
    await page.getByText('Модель, сообщённая сервером: synthetic-b2-model', {exact:true}).waitFor();
-   await page.getByText('Поиск GGUF и управление запуском моделей', {exact:false}).waitFor();
+   await page.locator('#live-local-catalog-status').getByText('подходящие GGUF не найдены', {exact:false}).waitFor();
+   await page.locator('.local-models-ignored').getByText('demo-Q4.gguf', {exact:false}).waitFor();
+   assert.equal(await page.locator('#live-local-plan-submit').isDisabled(), true,
+                'the synthetic fixture must not be selected or offered for memory planning');
+   const syntheticPlannerCalls = [];
+   await page.route('**/api/b1', async route => {
+    const request = route.request().postDataJSON();
+    if (request.action === 'local_models') {
+     await route.fulfill({json:{api_version:'1.0-experimental',ok:true,directory_exists:true,
+      models:[{name:'fixture-ui-only.gguf',size_bytes:1024,gguf_version:3,metadata_supported:false,
+       description:'Synthetic UI fixture only.',has_matching_projector:false,default_context_tokens:8192}],
+      projectors:[],ignored:[],ignored_count:0,scanned_entries:1,truncated:false,
+      last_selected_name:'fixture-ui-only.gguf',scope:'local_models_directory',read_only:true}});
+    } else if (request.action === 'plan_local_model') {
+     syntheticPlannerCalls.push({name:request.name,context_tokens:request.context_tokens});
+     await route.fulfill({json:{api_version:'1.0-experimental',ok:true,model:request.name,context_tokens:request.context_tokens,
+      plan:{memory_verdict:'synthetic UI fixture; hardware not measured',gpu_layers_auto:0,gpu_blocks_auto:0,gpu_blocks_total:0,
+       gpu_vram_gib:null,cpu_ram_gib:null,ram_required_with_reserve_gib:null,ram_available_gib:null,vram_available_gib:null,
+       kv_cache_gib:null,kv_vram_gib:null,kv_ram_gib:null,vram_reserve_gib:null,vram_measured:false,ram_measured:false,
+       exact_weight_profile:false,vision_projector_in_ram:false},read_only:true,
+      note:'Mocked UI response only; no model or hardware was tested.'}});
+    } else await route.continue();
+   });
+   await page.locator('#live-local-catalog-refresh').click();
+   await page.locator('#live-local-model-select').selectOption('fixture-ui-only.gguf');
+   await page.locator('#live-local-context').fill('4096');
+   await page.locator('#live-local-plan-submit').click();
+   await page.locator('#live-local-plan-result').getByText('synthetic UI fixture; hardware not measured', {exact:true}).waitFor();
+   await page.locator('#live-local-plan-result').getByText('не измерена', {exact:false}).first().waitFor();
+   assert.deepEqual(syntheticPlannerCalls, [{name:'fixture-ui-only.gguf',context_tokens:4096}]);
+   await page.unroute('**/api/b1');
    const beforeTranslation = (await api('snapshot')).state.messages;
    await nav('translator');
    await page.locator('#live-translator').waitFor();

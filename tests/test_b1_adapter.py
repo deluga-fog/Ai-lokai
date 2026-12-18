@@ -5,14 +5,20 @@ import json
 import tempfile
 import threading
 import time
+import struct
 import unittest
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 import agent
+import pick_model
 import web_app
 from windows_app.backend.adapter import BackendAdapter, API_VERSION
+
+
+def _write_gguf_header(path: Path, version: int = 3):
+    path.write_bytes(b'GGUF' + struct.pack('<I', version) + b'fixture header only')
 
 
 class AdapterTests(unittest.TestCase):
@@ -449,6 +455,111 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(remote['error']['code'], 'unavailable')
         readiness.assert_not_called()
         opener.assert_not_called()
+
+    def test_local_model_catalog_is_read_only_filters_unsafe_and_non_gguf_entries(self):
+        root = Path(self.tmp.name) / 'models'
+        root.mkdir()
+        model = root / 'Qwen3VL-4B-Instruct-Q4_K_M.gguf'
+        projector = root / 'mmproj-Qwen3VL-4B-Instruct-F16.gguf'
+        _write_gguf_header(model)
+        _write_gguf_header(projector, 2)
+        (root / 'empty.gguf').write_bytes(b'')
+        (root / 'not-a-model.gguf').write_bytes(b'fixture-not-gguf')
+        (root / 'future.gguf').write_bytes(b'GGUF' + struct.pack('<I', 99))
+        (root / 'invalid-version.gguf').write_bytes(b'GGUF' + struct.pack('<I', 0))
+        outside = Path(self.tmp.name) / 'outside.gguf'
+        _write_gguf_header(outside)
+        picker_home = Path(self.tmp.name) / 'picker-home'
+        picker_home.mkdir()
+        last_model = picker_home / 'last_model.txt'
+        last_model.write_text(model.name, encoding='utf-8')
+        (picker_home / 'agent_context.bat').write_text('@set "AI_CONTEXT=6144"\n', encoding='utf-8')
+        try:
+            (root / 'linked.gguf').symlink_to(outside)
+        except (OSError, NotImplementedError):
+            pass
+        with (mock.patch.object(pick_model, 'MODELS', root),
+              mock.patch.object(pick_model, 'LAST', last_model),
+              mock.patch.object(pick_model, 'ROOT', picker_home)):
+            result = self.adapter.local_models()
+        self.assertTrue(result['ok'], result)
+        self.assertEqual([item['name'] for item in result['models']], ['future.gguf', model.name])
+        self.assertFalse(result['models'][0]['metadata_supported'])
+        self.assertTrue(result['models'][1]['metadata_supported'])
+        self.assertTrue(result['models'][1]['has_matching_projector'])
+        self.assertEqual(result['last_selected_name'], model.name)
+        self.assertEqual(result['models'][1]['default_context_tokens'], 6144)
+        self.assertEqual([item['name'] for item in result['projectors']], [projector.name])
+        self.assertEqual({item['reason'] for item in result['ignored']},
+                         {'empty', 'invalid_header', 'unsupported_version'})
+        if (root / 'linked.gguf').is_symlink():
+            self.assertNotIn('linked.gguf', json.dumps(result))
+        self.assertNotIn(str(root), json.dumps(result))
+        self.assertTrue(result['read_only'])
+
+    def test_local_model_planner_uses_allowlisted_filename_and_returns_read_only_estimate(self):
+        root = Path(self.tmp.name) / 'models'
+        root.mkdir()
+        model = root / 'synthetic-Q4.gguf'
+        _write_gguf_header(model)
+        picker_home = Path(self.tmp.name) / 'picker-home'
+        picker_home.mkdir()
+        memory_plan = {
+            'layers': 2, 'gpu_blocks': 1, 'n': 36, 'gpu_part': 1.25, 'cpu_part': 2.5,
+            'ram_need': 4.5, 'ram': 7.0, 'vram': 3.0, 'ram_known': True, 'vram_known': True,
+            'kv_total': 0.5, 'kv_vram': 0.2, 'kv_ram': 0.3, 'vram_reserve': 1.0,
+            'verdict': 'synthetic planner fixture', 'exact_layers': False, 'mmproj_cpu': False,
+        }
+        with (mock.patch.object(pick_model, 'MODELS', root),
+              mock.patch.object(pick_model, 'LAST', picker_home / 'last_model.txt'),
+              mock.patch.object(pick_model, 'ROOT', picker_home),
+              mock.patch.object(pick_model, 'model_kv_kb_per_token', return_value=10.0),
+              mock.patch.object(pick_model, 'plan', return_value=memory_plan) as planner):
+            result = self.adapter.plan_local_model(model.name, 4096)
+            self.assertTrue(result['ok'], result)
+            self.assertEqual(result['context_tokens'], 4096)
+            self.assertEqual(result['plan']['gpu_layers_auto'], 2)
+            self.assertEqual(result['plan']['ram_required_with_reserve_gib'], 4.5)
+            self.assertFalse(result['plan']['exact_weight_profile'])
+            self.assertTrue(result['read_only'])
+            self.assertNotIn(str(root), json.dumps(result))
+            self.assertEqual(planner.call_args.args, (model, 4096))
+            self.assertFalse(self.adapter.plan_local_model('../synthetic-Q4.gguf', 4096)['ok'])
+            self.assertFalse(self.adapter.plan_local_model(model.name, True)['ok'])
+            self.assertFalse(self.adapter.plan_local_model(model.name, 1000)['ok'])
+            self.assertEqual(planner.call_count, 1, 'invalid selections must not reach the planner')
+
+    def test_b1_http_local_models_action_dispatches_through_local_adapter(self):
+        import http.client
+        root = Path(self.tmp.name) / 'models'
+        root.mkdir()
+        model = root / 'synthetic-Q4.gguf'
+        _write_gguf_header(model)
+        picker_home = Path(self.tmp.name) / 'picker-home'
+        picker_home.mkdir()
+        server = web_app.LocalHTTPServer(('127.0.0.1', 0), web_app.RequestHandler)
+        server.manager = self.manager
+        server.csrf_token = 'synthetic-csrf'
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            self.manager.base_url = 'http://127.0.0.1:5001/v1'
+            with (mock.patch.object(pick_model, 'MODELS', root),
+                  mock.patch.object(pick_model, 'LAST', picker_home / 'last_model.txt'),
+                  mock.patch.object(pick_model, 'ROOT', picker_home),
+                  mock.patch.dict(os.environ, {'AI_DESKTOP_B1':'1'})):
+                connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+                connection.request('POST', '/api/b1', body=json.dumps({'action':'local_models'}),
+                                  headers={'Content-Type':'application/json', 'X-CSRF-Token':'synthetic-csrf'})
+                result = json.loads(connection.getresponse().read())
+                connection.close()
+            self.assertTrue(result['ok'], result)
+            self.assertEqual(result['models'][0]['name'], model.name)
+            self.assertNotIn(str(root), json.dumps(result))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
 
     def test_b1_http_translate_action_dispatches_to_local_model(self):
         import http.client

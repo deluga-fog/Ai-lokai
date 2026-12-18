@@ -89,6 +89,16 @@
 .is-live #live-file-preview pre { white-space:pre-wrap; overflow-wrap:anywhere; background:#141a17; border:1px solid #313b35; border-radius:5px; padding:10px; font:11px/1.5 var(--mono); color:#c3cec6; }
 .is-live #live-files-status { color:#a9b8ad; font-size:11px; overflow-wrap:anywhere; }
 .is-live .live-translator .settings-card { max-width:900px; padding:22px; }
+.is-live .live-local .settings-card { max-width:1000px; padding:20px; margin:12px 0; }
+.is-live .live-local #live-local-plan-form { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
+.is-live .live-local #live-local-plan-form label { margin:5px 0 0; color:#cbd9ce; }
+.is-live .live-local #live-local-plan-form button { justify-self:start; margin-top:6px; }
+.is-live .local-models-caveat, .is-live #live-local-catalog-status { color:#a9b8ad; font-size:12px; }
+.is-live .local-models-ignored { color:#e1bf8c; overflow-wrap:anywhere; }
+.is-live .local-model-plan { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:8px; }
+.is-live .local-model-plan > div { padding:9px; border:1px solid #313b35; border-radius:5px; background:#141a17; min-width:0; }
+.is-live .local-model-plan dt { color:#9eafa3; font-size:11px; }
+.is-live .local-model-plan dd { margin:5px 0 0; overflow-wrap:anywhere; }
 .is-live #live-translator { display:grid; gap:12px; }
 .is-live #live-translator label { display:grid; gap:6px; color:#cbd9ce; }
 .is-live #live-translator textarea { width:100%; max-width:100%; min-width:0; resize:vertical; box-sizing:border-box; background:#141a17; color:#e0e9e2; border:1px solid #405047; border-radius:6px; padding:10px 11px; font:inherit; }

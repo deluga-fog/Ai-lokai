@@ -1,7 +1,7 @@
 """Isolated Desktop integration test: fake provider, disposable data, no real models.
 
-Requires playwright-core and CHROMIUM_PATH. Fake GGUF/mmproj files activate the
-existing vision gate only; no model is loaded. All state is in a TemporaryDirectory.
+Requires playwright-core and CHROMIUM_PATH. Invalid GGUF/mmproj byte fixtures test
+that the catalog rejects them; no model is loaded. All state is temporary.
 """
 import base64
 import json
@@ -79,7 +79,8 @@ def main():
             root = Path(tmp) / 'app'
             root.mkdir()
             for name in ('b2_launch.py', 'agent.py', 'web_app.py', 'web_ui.html', 'workspace_ops.py',
-                         'workspace_metrics.py', 'arena_security.py', 'project_policy.py', 'runtime_paths.py'):
+                         'workspace_metrics.py', 'arena_security.py', 'project_policy.py', 'runtime_paths.py',
+                         'pick_model.py', 'launcher_common.py'):
                 shutil.copy2(ROOT / name, root / name)
             shutil.copytree(ROOT / 'windows_app/frontend', root / 'windows_app/frontend')
             shutil.copytree(ROOT / 'windows_app/backend', root / 'windows_app/backend', ignore=shutil.ignore_patterns('__pycache__'))
@@ -95,6 +96,7 @@ def main():
             (logs / 'koboldcpp_5001.log').write_text('<img src=x onerror=alert(1)> synthetic log', encoding='utf-8')
             models = root / 'B2_DATA/models'
             models.mkdir(parents=True)
+            # Intentionally invalid byte fixtures: neither is an actual model/projector.
             (models / 'demo-Q4.gguf').write_bytes(b'fixture-not-a-model')
             (models / 'mmproj-demo-F16.gguf').write_bytes(b'fixture-not-a-projector')
             (root / 'primary_server.conf').write_text('model=demo-Q4.gguf\n', encoding='utf-8')
@@ -159,7 +161,7 @@ def main():
             names = {t.get('function', {}).get('name') for t in policy_payloads[0].get('tools', [])}
             assert not names.intersection({'run_command', 'write_file', 'web_search', 'web_fetch'}), names
             assert len(list((root / 'B2_DATA/workspaces').rglob('browser-image.png'))) == 1
-            print('Migration browser tests: local translation, vision, synthetic reviewer, policy, usage, persistence and workspace retention OK')
+            print('Migration browser tests: local GGUF-catalog rejection, mocked planner UI, translation, vision, synthetic reviewer, policy, usage, persistence and workspace retention OK')
     finally:
         provider.shutdown()
         reviewer.shutdown()

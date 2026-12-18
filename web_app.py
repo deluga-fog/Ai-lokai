@@ -2541,6 +2541,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                     result = adapter.skill_document(data.get("skill_id", ""))
                 elif action == "translate":
                     result = adapter.translate(data.get("text", ""), data.get("context", ""))
+                elif action == "local_models":
+                    result = adapter.local_models()
+                elif action == "plan_local_model":
+                    result = adapter.plan_local_model(data.get("name"), data.get("context_tokens"))
                 elif action == "workspace_files":
                     result = adapter.workspace_files(data.get("session_id", ""))
                 elif action == "workspace_file":
