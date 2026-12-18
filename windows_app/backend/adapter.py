@@ -69,7 +69,7 @@ class BackendAdapter:
                     cursor = self._manager.hub.sequence
                 return _ok(session_id=str(self._manager.session.get('id', '')), cursor=cursor,
                            active=({'session_id': active[0], 'request_id': active[1]} if active else None),
-                           translation_busy=bool(self._manager.translation_busy),
+                           translation_busy=bool(getattr(self._manager, 'translation_busy', False)),
                            voice_busy=bool(getattr(self._manager, 'voice_busy', False)))
         return _call(read)
 
