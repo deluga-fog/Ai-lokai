@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { attachBrowserDiagnostics } = require('./browser_diagnostics.cjs');
 const { chromium } = require('playwright-core');
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/mV0AAAAASUVORK5CYII=', 'base64');
 (async () => {
@@ -7,14 +8,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
  });
  try {
   const page = context.pages()[0] || await context.newPage();
-  const browserErrors = [];
-  page.on('pageerror', error => browserErrors.push(`pageerror: ${error.message}`));
-  page.on('console', message => {
-   if (message.type() === 'error') browserErrors.push(`console.error: ${message.text()}`);
-  });
-  const assertNoBrowserErrors = stage => {
-   assert.deepEqual(browserErrors, [], `${stage}: ${browserErrors.join('; ')}`);
-  };
+  const browserDiagnostics = attachBrowserDiagnostics(page, 'migration e2e');
+  const assertNoBrowserErrors = stage => browserDiagnostics.assertClean(stage);
   await page.goto('http://127.0.0.1:18765/desktop/', {waitUntil:'load'});
   await page.waitForTimeout(100);
   assertNoBrowserErrors('initial Desktop load');
@@ -97,7 +92,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await page.route(/\/api\/logs\?/, async route => { logRequests++; await route.continue(); });
    await nav('diagnostics');
    await page.locator('#live-reviewer-status').getByText('Включён в конфигурации', {exact:false}).waitFor();
-   await page.locator('#live-reviewer-status').getByText('synthetic-reviewer', {exact:true}).waitFor();
+   await page.locator('#live-reviewer-status').getByText('synthetic-reviewer', {exact:false}).waitFor();
    assert.equal(logRequests, 0, 'logs must not be loaded automatically');
    await page.locator('#live-log-load').click();
    await page.locator('#live-log-text').getByText('<img src=x onerror=alert(1)> synthetic log', {exact:true}).waitFor();

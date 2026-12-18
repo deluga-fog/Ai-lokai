@@ -63,6 +63,32 @@ class B2LocalTests(unittest.TestCase):
         self.assertIn(('generation_usage', {'prompt_tokens':7, 'completion_tokens':3, 'total_tokens':10}), events)
         self.assertIn(('generation_finished', {'finish_reason':'connection_error'}), events)
 
+    def test_non_stream_exact_usage_is_reported_and_quiet_calls_are_suppressed(self):
+        response = {
+            'choices':[{'message':{'role':'assistant','content':'synthetic answer'},'finish_reason':'stop'}],
+            'usage':{
+                'prompt_tokens':7, 'completion_tokens':3, 'total_tokens':10,
+                'reasoning_tokens':99, 'completion_tokens_details':{'reasoning_tokens':2},
+                'cached_tokens':4,
+            },
+        }
+        events = []
+        with (
+            mock.patch.object(agent, 'WEB_MODE', True),
+            mock.patch.object(agent, 'DESKTOP_GENERATION_OPTIONS', None),
+            mock.patch.object(agent, '_open_model_json', return_value=response),
+            mock.patch.object(agent, '_ui_event', side_effect=lambda kind, **kw: events.append((kind, kw))),
+        ):
+            self.assertEqual(agent._call_model_plain('http://127.0.0.1:5001/v1', 'fake', [], with_tools=False),
+                             'synthetic answer')
+            self.assertIn(('generation_usage', {
+                'prompt_tokens':7, 'completion_tokens':3, 'total_tokens':10, 'reasoning_tokens':2,
+            }), events)
+            events.clear()
+            self.assertEqual(agent._call_model_plain('http://127.0.0.1:5001/v1', 'fake', [],
+                                                     with_tools=False, quiet=True), 'synthetic answer')
+            self.assertFalse(any(kind == 'generation_usage' for kind, _ in events))
+
     def test_model_readiness_reports_provider_name_without_assuming_json(self):
         class Ready:
             status = 200

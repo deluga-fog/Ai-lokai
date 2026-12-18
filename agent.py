@@ -2373,6 +2373,21 @@ def _stream_think_delta(state: dict, chunk: str, final: bool = False) -> list[tu
     return events
 
 
+def _exact_usage_fields(usage) -> dict:
+    """Allowlist non-negative integer provider counters; reject booleans and extras."""
+    if not isinstance(usage, dict):
+        return {}
+    exact = {key: value for key, value in usage.items()
+             if key in {"prompt_tokens", "completion_tokens", "total_tokens"}
+             and isinstance(value, int) and not isinstance(value, bool) and value >= 0}
+    details = usage.get("completion_tokens_details")
+    if isinstance(details, dict):
+        reasoning = details.get("reasoning_tokens")
+        if isinstance(reasoning, int) and not isinstance(reasoning, bool) and reasoning >= 0:
+            exact["reasoning_tokens"] = reasoning
+    return exact
+
+
 def _stream_chat_read(req, timeout, progress, cancel):
     with _open_url_with_cancel(req, timeout, cancel) as resp:
         cancel.bind(resp)
@@ -2398,18 +2413,10 @@ def _stream_chat_read(req, timeout, progress, cancel):
                 except ValueError:
                     continue
                 usage = obj.get("usage") or {}
-                if isinstance(usage, dict):
-                    exact_usage = {key: value for key, value in usage.items()
-                                   if key in {"prompt_tokens", "completion_tokens", "total_tokens"}
-                                   and isinstance(value, int) and not isinstance(value, bool) and value >= 0}
-                    details = usage.get("completion_tokens_details")
-                    if isinstance(details, dict):
-                        thinking = details.get("reasoning_tokens")
-                        if isinstance(thinking, int) and not isinstance(thinking, bool) and thinking >= 0:
-                            exact_usage["reasoning_tokens"] = thinking
-                    if exact_usage:
-                        _ui_event("generation_usage", **exact_usage)
-                else:
+                exact_usage = _exact_usage_fields(usage)
+                if exact_usage:
+                    _ui_event("generation_usage", **exact_usage)
+                if not isinstance(usage, dict):
                     usage = {}
                 prompt_count = usage.get("prompt_tokens")
                 if isinstance(prompt_count, int) and not isinstance(prompt_count, bool) and prompt_count >= 0:
@@ -2709,6 +2716,9 @@ def _call_model_plain(base_url: str, model: str, messages: list, timeout: int = 
     except (ValueError, KeyError, IndexError, TypeError) as e:
         raise ModelError(f"Сервер ответил не в ожидаемом формате: {e}. Попробуй ещё раз.")
     if not quiet:
+        usage = _exact_usage_fields(data.get("usage"))
+        if usage:
+            _ui_event("generation_usage", **usage)
         reported_finish = data["choices"][0].get("finish_reason")
         if reported_finish not in {"stop", "length", "tool_calls"}:
             reported_finish = "unknown"

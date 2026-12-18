@@ -1,5 +1,6 @@
 /* End-to-end test of the approved Desktop shell, never uses a real model. */
 const assert = require('node:assert/strict');
+const {attachBrowserDiagnostics} = require('./browser_diagnostics.cjs');
 const {chromium} = require('playwright-core');
 const http = require('node:http');
 function releaseProvider(url = process.env.B1_FAKE_CONTROL_URL) {
@@ -22,13 +23,13 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH || await bin.executablePath(), args:bin ? bin.args : [], headless:true});
   const page = await browser.newPage({viewport:{width:1366,height:768}});
   const errors=[], apiActions=[];
+  const browserDiagnostics = attachBrowserDiagnostics(page, 'B1 Desktop');
   page.on('request', r => { if (r.url().endsWith('/api/b1')) apiActions.push(r.postDataJSON().action); });
-  page.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
-  page.on('console', message => { if (message.type() === 'error') errors.push(`console.error: ${message.text()}`); });
   page.on('request', r => { if (new URL(r.url()).hostname !== '127.0.0.1') errors.push('external request'); });
   await page.goto(process.env.B1_TEST_URL + '/desktop/', {waitUntil:'load'});
   await page.waitForTimeout(100);
-  assert.deepEqual(errors, [], `initial Desktop load: ${errors.join('; ')}`);
+  assert.deepEqual(errors, [], `initial external-request check: ${errors.join('; ')}`);
+  browserDiagnostics.assertClean('initial Desktop load');
   await page.locator('.desktop-shell').waitFor();
   await page.waitForFunction(() => !document.querySelector('#b1-new').disabled, null, {timeout:10000});
   await page.locator('#b1-new').click();
@@ -120,6 +121,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.getByText('Завершение: completed',{exact:false}).waitFor({timeout:10000});
   assert.equal((await page.locator('#b1-history').innerText()).split('main_overflow').length-1, 1);
   assert.deepEqual(errors, []);
+  browserDiagnostics.assertClean('B1 Desktop browser scenario');
   await browser.close();
   console.log('Approved Desktop: chat, history, stream, permission, reload, stop and lost response: OK');
 })().catch(e => {console.error(e); process.exit(1);});
