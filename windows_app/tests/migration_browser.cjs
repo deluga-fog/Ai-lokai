@@ -63,6 +63,18 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await nav('local');
    await page.getByText('Модель, сообщённая сервером: synthetic-b2-model', {exact:true}).waitFor();
    await page.getByText('Поиск GGUF и управление запуском моделей', {exact:false}).waitFor();
+   const beforeTranslation = (await api('snapshot')).state.messages;
+   await nav('translator');
+   await page.locator('#live-translator').waitFor();
+   await page.locator('#live-translate-model').getByText('synthetic-b2-model', {exact:false}).waitFor();
+   await page.locator('#live-translate-text').fill('I feel blue today.');
+   await page.locator('#live-translate-context').fill('Mood idiom');
+   await page.locator('#live-translate-submit').click();
+   await page.locator('#live-translate-result').getByText('settings synthetic response', {exact:true}).waitFor();
+   await page.locator('#live-translate-status').getByText('Готово. Перевод выполнен локальной моделью.', {exact:true}).waitFor();
+   assert.deepEqual((await api('snapshot')).state.messages, beforeTranslation,
+                    'translation must not enter the selected chat history');
+   await nav('chat');
    let logRequests = 0;
    await page.route(/\/api\/logs\?/, async route => { logRequests++; await route.continue(); });
    await nav('diagnostics');

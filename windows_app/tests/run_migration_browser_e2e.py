@@ -127,13 +127,23 @@ def main():
                         proc.wait(timeout=5)
             vision_payloads = []
             policy_payloads = []
+            translation_payloads = []
             for payload in provider.inputs:
+                if any(m.get('role') == 'system' and 'Ты — профессиональный переводчик с английского на русский' in str(m.get('content', ''))
+                       for m in payload.get('messages', []) if isinstance(m, dict)):
+                    translation_payloads.append(payload)
                 user = next((m.get('content') for m in reversed(payload.get('messages', [])) if m.get('role') == 'user'), None)
                 if isinstance(user, list) and any('vision browser request' in p.get('text', '') for p in user if isinstance(p, dict)):
                     vision_payloads.append((payload, user))
                 if isinstance(user, str) and 'project policy check' in user:
                     policy_payloads.append(payload)
             assert len(vision_payloads) == 1, 'vision request missing or repeated'
+            assert len(translation_payloads) == 1, 'local translation missing or repeated'
+            translation = translation_payloads[0]
+            translation_user = next(m.get('content') for m in translation.get('messages', [])
+                                    if isinstance(m, dict) and m.get('role') == 'user')
+            assert json.loads(translation_user) == {'text':'I feel blue today.', 'context':'Mood idiom'}
+            assert translation.get('stream') is False and not translation.get('tools')
             assert reviewer.inputs, 'configured synthetic reviewer was never called'
             assert all(not payload.get('tools') for payload in reviewer.inputs), 'reviewer must not receive tools'
             assert all('image_url' not in json.dumps(payload.get('messages', [])) for payload in reviewer.inputs), \
@@ -146,7 +156,7 @@ def main():
             names = {t.get('function', {}).get('name') for t in policy_payloads[0].get('tools', [])}
             assert not names.intersection({'run_command', 'write_file', 'web_search', 'web_fetch'}), names
             assert len(list((root / 'B2_DATA/workspaces').rglob('browser-image.png'))) == 1
-            print('Migration browser tests: vision, synthetic reviewer, policy, usage, persistence and workspace retention OK')
+            print('Migration browser tests: local translation, vision, synthetic reviewer, policy, usage, persistence and workspace retention OK')
     finally:
         provider.shutdown()
         reviewer.shutdown()
