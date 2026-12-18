@@ -2401,7 +2401,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             "components/wizard.js": "components/wizard.js", "components/work-panel.js": "components/work-panel.js",
             "pages/chat.js": "pages/chat.js", "pages/sections.js": "pages/sections.js",
             "services/demo-data.js": "services/demo-data.js", "services/modules-demo.js": "services/modules-demo.js",
-            "services/desktop-live.js": "services/desktop-live.js", "state/store.js": "state/store.js",
+            "services/desktop-live.js": "services/desktop-live.js", "services/activity.mjs": "services/activity.mjs",
+            "state/store.js": "state/store.js",
             "styles/base.css": "styles/base.css", "styles/desktop.css": "styles/desktop.css",
             "styles/main-live.css": "styles/main-live.css", "vendor/markdown.js": "vendor/markdown.js",
         }

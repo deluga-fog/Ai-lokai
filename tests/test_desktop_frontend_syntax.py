@@ -14,6 +14,13 @@ NODE = shutil.which("node")
 
 @unittest.skipUnless(NODE, "Node.js is unavailable; Desktop module syntax check skipped")
 class DesktopFrontendSyntaxTests(unittest.TestCase):
+    def test_activity_contract_status_grouping_and_redaction(self):
+        result = subprocess.run(
+            [NODE, str(ROOT / "windows_app/tests/activity_contract.mjs")],
+            text=True, capture_output=True, cwd=ROOT, timeout=15, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+
     def test_all_desktop_frontend_javascript_parses_as_esm(self):
         modules = sorted(path for path in FRONTEND.rglob("*")
                          if path.is_file() and path.suffix in {".js", ".mjs"})
