@@ -7,7 +7,17 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
  });
  try {
   const page = context.pages()[0] || await context.newPage();
-  await page.goto('http://127.0.0.1:18765/desktop/', {waitUntil:'domcontentloaded'});
+  const browserErrors = [];
+  page.on('pageerror', error => browserErrors.push(`pageerror: ${error.message}`));
+  page.on('console', message => {
+   if (message.type() === 'error') browserErrors.push(`console.error: ${message.text()}`);
+  });
+  const assertNoBrowserErrors = stage => {
+   assert.deepEqual(browserErrors, [], `${stage}: ${browserErrors.join('; ')}`);
+  };
+  await page.goto('http://127.0.0.1:18765/desktop/', {waitUntil:'load'});
+  await page.waitForTimeout(100);
+  assertNoBrowserErrors('initial Desktop load');
   await page.locator('#b1-provider').getByText('synthetic-b2-model', {exact:false}).waitFor();
   await page.waitForFunction(() => !document.querySelector('#b1-send').disabled);
   const api = (action, fields={}) => page.evaluate(async ({action,fields}) => {
@@ -52,10 +62,18 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await nav('settings');
    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim()), '228px');
    await nav('chat');
+   const skillInventory = await api('skills');
+   const runCommandSkill = skillInventory.skills.find(skill => skill.id === 'run_command');
+   assert.ok(runCommandSkill, 'run_command skill must be present in the static registry');
+   assert.equal(runCommandSkill.available, true, 'synthetic B2 setup must create the registered SKILL.md');
+   assert.equal(runCommandSkill.notes_available, true,
+                'fixture must exist at B2_DATA/skills/run_command/MY_NOTES.md');
+   assert.ok(!JSON.stringify(skillInventory).includes('PRIVATE-NOTES-SENTINEL'),
+             'the skills API must not read MY_NOTES.md contents');
    await nav('skills');
    const skillCard = page.locator('[data-skill-card=run_command]');
    await skillCard.waitFor();
-   await skillCard.getByText('MY_NOTES.md: есть; не читается интерфейсом', {exact:true}).waitFor();
+   await skillCard.getByText('MY_NOTES.md: есть; не читается интерфейсом', {exact:false}).waitFor();
    assert.ok(!(await page.locator('body').innerText()).includes('PRIVATE-NOTES-SENTINEL'));
    await skillCard.locator('[data-skill-document]').click();
    await skillCard.locator('.skill-document').getByText('# Навык: команды терминала', {exact:false}).waitFor();
@@ -184,6 +202,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await page.getByText(`Текущая политика: ${state.projectId}`, {exact:true}).waitFor();
    const caps = await api('capabilities'); assert.ok(!caps.tools.includes('web_search') && !caps.tools.includes('run_command'));
   }
+  assertNoBrowserErrors('after migration browser assertions');
   console.log(`Desktop migration browser ${process.env.B21_PHASE}: OK`);
  } finally { await context.close(); }
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -84,9 +84,12 @@ def main():
             shutil.copytree(ROOT / 'windows_app/frontend', root / 'windows_app/frontend')
             shutil.copytree(ROOT / 'windows_app/backend', root / 'windows_app/backend', ignore=shutil.ignore_patterns('__pycache__'))
             shutil.copytree(ROOT / 'web', root / 'web')
-            note = root / 'B2_DATA/skills/run_command/MY_NOTES.md'
+            # b2_launch sets AI_DATA_DIR to root/B2_DATA; RuntimePaths.skills is data/skills.
+            skills_root = root / 'B2_DATA' / 'skills'
+            note = skills_root / 'run_command' / 'MY_NOTES.md'
             note.parent.mkdir(parents=True)
             note.write_text('PRIVATE-NOTES-SENTINEL', encoding='utf-8')
+            assert note.is_file() and note.read_text(encoding='utf-8') == 'PRIVATE-NOTES-SENTINEL'
             logs = root / 'B2_DATA/server_logs'
             logs.mkdir(parents=True)
             (logs / 'koboldcpp_5001.log').write_text('<img src=x onerror=alert(1)> synthetic log', encoding='utf-8')

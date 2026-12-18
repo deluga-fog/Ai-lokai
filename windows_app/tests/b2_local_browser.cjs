@@ -5,7 +5,12 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   const browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH || await bin.executablePath(), args:bin ? bin.args : [], headless:true});
   try {
     const page = await browser.newPage();
-    await page.goto('http://127.0.0.1:18765/desktop/', {waitUntil:'domcontentloaded'});
+    const browserErrors = [];
+    page.on('pageerror', error => browserErrors.push(`pageerror: ${error.message}`));
+    page.on('console', message => { if (message.type() === 'error') browserErrors.push(`console.error: ${message.text()}`); });
+    await page.goto('http://127.0.0.1:18765/desktop/', {waitUntil:'load'});
+    await page.waitForTimeout(100);
+    assert.deepEqual(browserErrors, [], `initial Desktop load: ${browserErrors.join('; ')}`);
     await page.locator('#b1-provider').getByText('synthetic-b2-model', {exact:false}).waitFor();
     await page.locator('#b1-prompt').fill('hello B2');
     await page.locator('#b1-composer').evaluate(form => form.requestSubmit());
@@ -33,6 +38,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
     await page.locator('#b1-prompt').fill('incremental');
     await page.locator('#b1-composer').evaluate(form => form.requestSubmit());
     await page.getByText(/ток\/с по usage/).waitFor({timeout:10000});
+    assert.deepEqual(browserErrors, [], `Desktop browser errors: ${browserErrors.join('; ')}`);
     console.log('B2 isolated launcher, model readiness, thinking, Markdown, tool, incremental usage and history: OK');
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });

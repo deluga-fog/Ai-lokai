@@ -4,7 +4,12 @@ const { chromium } = require('playwright-core');
  const browser = await chromium.launchPersistentContext(process.env.B21_PROFILE, {executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox'],headless:true});
  try {
   const page = browser.pages()[0] || await browser.newPage();
-  await page.goto('http://127.0.0.1:18765/desktop/', {waitUntil:'domcontentloaded'});
+  const browserErrors = [];
+  page.on('pageerror', error => browserErrors.push(`pageerror: ${error.message}`));
+  page.on('console', message => { if (message.type() === 'error') browserErrors.push(`console.error: ${message.text()}`); });
+  await page.goto('http://127.0.0.1:18765/desktop/', {waitUntil:'load'});
+  await page.waitForTimeout(100);
+  assert.deepEqual(browserErrors, [], `initial Desktop load: ${browserErrors.join('; ')}`);
   await page.locator('#b1-provider').getByText('synthetic-b2-model', {exact:false}).waitFor();
   await page.locator('[data-page=settings]').click();
   await page.locator('#live-generation').waitFor({state:'attached'});
@@ -114,6 +119,7 @@ const { chromium } = require('playwright-core');
    await page.locator('#b1-saved-files').locator('text=uncertain.txt').waitFor({state:'attached'});
    assert.equal(calls, 1);
   }
+  assert.deepEqual(browserErrors, [], `Desktop browser errors: ${browserErrors.join('; ')}`);
   console.log(`B2.1 settings browser ${process.env.B21_PHASE}: OK`);
  } finally { await browser.close(); }
 })().catch(e=>{console.error(e);process.exitCode=1});
