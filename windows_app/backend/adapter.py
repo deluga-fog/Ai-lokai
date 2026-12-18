@@ -696,9 +696,6 @@ class BackendAdapter:
                        note='Расчёт не запускает модель и не гарантирует успешный запуск; память и нагрузка могут измениться.')
         return _model_call(calculate)
 
-    def translate(self, text: str, context: str = ""):
-        return _call(lambda: _ok(**self._manager.translate(text, context)))
-
     def workspace_files(self, session_id: str):
         def read():
             import agent

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
 import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -86,6 +87,23 @@ class OptionalDictionaryTests(unittest.TestCase):
             self.assertFalse(result["network_used"])
             self.assertFalse(result["llm_used"])
             self.assertFalse(result["chat_written"])
+
+    def test_lookup_uses_the_same_verified_dictionary_bytes_without_reopening_path(self):
+        with fake_upstream():
+            self.manager.install(confirmed=True)
+            self.manager.set_enabled(True)
+            original_read = self.manager._read_installed
+            dictionary_file = self.manager.module_dir / "dictionary.json"
+
+            def replace_after_validation():
+                verified = original_read()
+                dictionary_file.write_text(json.dumps({"thread pool": ["OUTSIDE-SENTINEL"]}), encoding="utf-8")
+                return verified
+
+            with patch.object(self.manager, "_read_installed", side_effect=replace_after_validation):
+                result = self.manager.lookup("thread pool")
+        self.assertIn("группа потоков", result["copy_text"])
+        self.assertNotIn("OUTSIDE-SENTINEL", result["copy_text"])
 
     def test_disable_uninstall_and_restore_touch_only_module_files(self):
         chat = self.data / "chats" / "session-1" / "chat.json"

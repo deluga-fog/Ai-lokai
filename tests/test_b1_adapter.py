@@ -429,7 +429,7 @@ class AdapterTests(unittest.TestCase):
             self.assertFalse(self.adapter.send('wrong-session', 'text')['ok'])
             readiness.assert_not_called()
 
-    def test_desktop_translate_uses_local_adapter_without_touching_chat_history(self):
+    def test_legacy_web_translate_uses_local_manager_without_touching_chat_history(self):
         import io
         self.manager.base_url = 'http://127.0.0.1:5001/v1'
         before = json.loads(json.dumps(self.manager.session['messages']))
@@ -438,8 +438,7 @@ class AdapterTests(unittest.TestCase):
         response.__exit__ = lambda *_args: None
         with mock.patch.object(web_app.urllib.request, 'build_opener') as opener:
             opener.return_value.open.return_value = response
-            result = self.adapter.translate('  I feel blue today.  ', '  Mood idiom  ')
-        self.assertTrue(result['ok'], result)
+            result = self.manager.translate('  I feel blue today.  ', '  Mood idiom  ')
         self.assertEqual(result['translation'], 'сегодня мне грустно')
         request = opener.return_value.open.call_args.args[0]
         payload = json.loads(request.data)
@@ -454,9 +453,8 @@ class AdapterTests(unittest.TestCase):
         self.manager.base_url = 'https://example.invalid/v1'
         with mock.patch.object(self.manager, 'model_readiness') as readiness:
             with mock.patch.object(web_app.urllib.request, 'build_opener') as opener:
-                remote = self.adapter.translate('hello')
-        self.assertFalse(remote['ok'])
-        self.assertEqual(remote['error']['code'], 'unavailable')
+                with self.assertRaises(web_app.ModelNotReady):
+                    self.manager.translate('hello')
         readiness.assert_not_called()
         opener.assert_not_called()
 
@@ -809,13 +807,10 @@ class AdapterTests(unittest.TestCase):
             server.server_close()
             thread.join(5)
 
-    def test_b1_http_translate_action_dispatches_to_local_model(self):
+    def test_b1_http_hides_translator_action_and_preserves_legacy_web_route(self):
         import http.client
         import io
         self.manager.base_url = 'http://127.0.0.1:5001/v1'
-        response = io.BytesIO(json.dumps({'choices':[{'message':{'content':'synthetic перевод'}}]}).encode())
-        response.__enter__ = lambda: response
-        response.__exit__ = lambda *_args: None
         server = web_app.LocalHTTPServer(('127.0.0.1', 0), web_app.RequestHandler)
         server.manager = self.manager
         server.csrf_token = 'synthetic-csrf'
@@ -824,15 +819,31 @@ class AdapterTests(unittest.TestCase):
         try:
             with mock.patch.dict(os.environ, {'AI_DESKTOP_B1':'1'}):
                 with mock.patch.object(web_app.urllib.request, 'build_opener') as opener:
-                    opener.return_value.open.return_value = response
                     connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
                     body = json.dumps({'action':'translate', 'text':'hello', 'context':'greeting'}).encode()
                     connection.request('POST', '/api/b1', body=body,
                                       headers={'Content-Type':'application/json', 'X-CSRF-Token':'synthetic-csrf'})
-                    result = json.loads(connection.getresponse().read())
+                    response = connection.getresponse()
+                    desktop_result = json.loads(response.read())
                     connection.close()
-            self.assertTrue(result['ok'], result)
-            self.assertEqual(result['translation'], 'synthetic перевод')
+                    self.assertEqual(response.status, 400)
+                    self.assertIn('Неизвестное действие B1', desktop_result['error'])
+                    opener.assert_not_called()
+
+                    legacy_response = io.BytesIO(json.dumps(
+                        {'choices':[{'message':{'content':'synthetic перевод'}}]}).encode())
+                    legacy_response.__enter__ = lambda: legacy_response
+                    legacy_response.__exit__ = lambda *_args: None
+                    opener.return_value.open.return_value = legacy_response
+                    connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+                    connection.request('POST', '/api/translate',
+                                       body=json.dumps({'text':'hello', 'context':'greeting'}).encode(),
+                                       headers={'Content-Type':'application/json', 'X-CSRF-Token':'synthetic-csrf'})
+                    response = connection.getresponse()
+                    legacy_result = json.loads(response.read())
+                    connection.close()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(legacy_result['translation'], 'synthetic перевод')
             self.assertEqual(opener.return_value.open.call_count, 1)
         finally:
             server.shutdown()

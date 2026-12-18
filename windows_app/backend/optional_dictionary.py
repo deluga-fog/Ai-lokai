@@ -223,23 +223,24 @@ class OptionalDictionaryManager:
         if not _plain_dir(self.modules_dir):
             raise OSError("Каталог модулей недоступен или является ссылкой.")
 
-    def _read_installed(self) -> tuple[dict | None, dict | None, str]:
+    def _read_installed(self) -> tuple[dict | None, dict | None, str, dict | None]:
         if not self.module_dir.exists() and not self.module_dir.is_symlink():
-            return None, None, "not_installed"
+            return None, None, "not_installed", None
         if not _plain_dir(self.module_dir):
-            return None, None, "unsafe_path"
+            return None, None, "unsafe_path", None
         required = {"manifest.json", "state.json", "dictionary.json", "LICENSE.txt", "NOTICE.md", "UPSTREAM_README.md"}
         try:
             names = {item.name for item in self.module_dir.iterdir()}
             if names != required or any(_is_reparse(item) for item in self.module_dir.iterdir()):
-                return None, None, "invalid_files"
+                return None, None, "invalid_files", None
             paths = {name: self.module_dir / name for name in required}
             if any(not _plain_file(path) for path in paths.values()):
-                return None, None, "invalid_files"
+                return None, None, "invalid_files", None
             contents = {name: _read_regular_file(paths[name], _INSTALLED_FILE_LIMITS[name]) for name in required}
             manifest = json.loads(contents["manifest.json"].decode("utf-8"))
             state = json.loads(contents["state.json"].decode("utf-8"))
             raw = contents["dictionary.json"]
+            dictionary = json.loads(raw.decode("utf-8"))
             if (not isinstance(manifest, dict) or manifest.get("module_id") != MODULE_ID
                     or manifest.get("schema") != 1 or manifest.get("license") != "MIT"
                     or manifest.get("upstream_repository") != UPSTREAM_REPOSITORY
@@ -247,24 +248,24 @@ class OptionalDictionaryManager:
                     or manifest.get("dictionary_sha256") != _sha256(raw)
                     or manifest.get("upstream_readme_sha256") != UPSTREAM_README_SHA256
                     or manifest.get("upstream_license_sha256") != UPSTREAM_LICENSE_SHA256
-                    or manifest.get("entry_count") != len(json.loads(raw.decode("utf-8")))
+                    or not isinstance(dictionary, dict)
+                    or manifest.get("entry_count") != len(dictionary)
                     or _sha256(contents["UPSTREAM_README.md"]) != UPSTREAM_README_SHA256
                     or _sha256(contents["LICENSE.txt"]) != UPSTREAM_LICENSE_SHA256
                     or not isinstance(state, dict) or state.get("enabled") not in {True, False}):
-                return None, None, "invalid_manifest"
-            dictionary = json.loads(raw.decode("utf-8"))
+                return None, None, "invalid_manifest", None
             if (not isinstance(dictionary, dict) or len(dictionary) < 30
                     or any(not isinstance(term, str) or not term or len(term) > 100
                            or not isinstance(values, list) or len(values) > 50
                            or any(not isinstance(value, str) or not value or len(value) > 500 for value in values)
                            for term, values in dictionary.items())):
-                return None, None, "invalid_dictionary"
-            return manifest, state, "ok"
+                return None, None, "invalid_dictionary", None
+            return manifest, state, "ok", dictionary
         except (OSError, UnicodeError, ValueError, TypeError):
-            return None, None, "invalid_manifest"
+            return None, None, "invalid_manifest", None
 
     def status(self) -> dict:
-        manifest, state, reason = self._read_installed()
+        manifest, state, reason, _dictionary = self._read_installed()
         installed = reason == "ok"
         enabled = bool(installed and state and state.get("enabled") is True)
         return {
@@ -360,7 +361,7 @@ class OptionalDictionaryManager:
         if not isinstance(enabled, bool):
             raise ValueError("Ожидалось состояние включено/выключено.")
         self._ensure_roots()
-        manifest, state, reason = self._read_installed()
+        manifest, state, reason, _dictionary = self._read_installed()
         if reason != "ok" or manifest is None or state is None:
             raise RuntimeError("Словарь не установлен или требует восстановления.")
         state["enabled"] = enabled
@@ -395,13 +396,11 @@ class OptionalDictionaryManager:
             raise ValueError("Выделите слово или короткую фразу (до 240 символов).")
         if not re.search(r"[A-Za-z]", query):
             raise ValueError("Выделите английское слово или фразу.")
-        manifest, state, reason = self._read_installed()
-        if reason != "ok" or manifest is None or state is None:
+        manifest, state, reason, entries = self._read_installed()
+        if reason != "ok" or manifest is None or state is None or entries is None:
             raise RuntimeError("Опциональный словарь не установлен.")
         if state.get("enabled") is not True:
             raise RuntimeError("Словарь установлен, но выключен в менеджере модулей.")
-        raw = (self.module_dir / "dictionary.json").read_bytes()
-        entries = json.loads(raw.decode("utf-8"))
         lookup: dict[str, list[dict]] = {}
         for term, translations in entries.items():
             key = _normalize(str(term))

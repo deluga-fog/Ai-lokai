@@ -1,4 +1,4 @@
-import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, translateLive, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, setDefaultLiveInteractionMode, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveLocalModels, planLiveLocalModel, setLiveModelDirectory, getLiveModelServerStatus, startLiveLocalModel, stopLiveLocalModel, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, listLiveWorkspaceFiles, readLiveWorkspaceFile, stopLiveTurn, getLiveVoiceStatus, transcribeLiveVoice, synthesizeLiveSpeech, getLiveContext, compactLiveContext, getLiveSearchDiagnostics, getLiveBlenderStatus, setLiveBlenderExecutable, startLiveBlenderAction, stopLiveBlenderAction, getLiveDictionaryStatus, installLiveDictionary, setLiveDictionaryEnabled, uninstallLiveDictionary, lookupLiveDictionary } from "./services/desktop-live.js";
+import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, setDefaultLiveInteractionMode, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveLocalModels, planLiveLocalModel, setLiveModelDirectory, getLiveModelServerStatus, startLiveLocalModel, stopLiveLocalModel, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, listLiveWorkspaceFiles, readLiveWorkspaceFile, stopLiveTurn, getLiveVoiceStatus, transcribeLiveVoice, synthesizeLiveSpeech, getLiveContext, compactLiveContext, getLiveSearchDiagnostics, getLiveBlenderStatus, setLiveBlenderExecutable, startLiveBlenderAction, stopLiveBlenderAction, getLiveDictionaryStatus, installLiveDictionary, setLiveDictionaryEnabled, uninstallLiveDictionary, lookupLiveDictionary } from "./services/desktop-live.js";
 import {
   state,
   defaults,
@@ -39,7 +39,6 @@ const app = document.getElementById("app");
 let workspaceFileCache = new Map();
 let workspaceFileListRequest = 0;
 let workspaceFilePreviewRequest = 0;
-let translatorDraftText = '', translatorDraftContext = '', translatorResult = '', translatorMessage = '', translationInFlight = false;
 let liveVoiceCapabilities = null, liveVoiceRecorder = null, liveVoiceStream = null, liveVoiceChunks = [];
 let liveVoiceRecording = false, liveVoiceStopping = false, liveVoiceBusy = false, liveVoiceMaxTimer = null;
 let liveVoiceObjectUrl = '', liveVoiceTranscript = '';
@@ -100,9 +99,6 @@ function liveCostPage() {
   const show = key => !known(key) ? 'Не передано' : total(key) === null ? 'Сумма слишком велика для точного счёта' : String(total(key));
   return `<section class="section-screen live-cost"><h1>Использование и расходы</h1><p>Сводка только по текущему чату и только по точным счётчикам, переданным провайдером. Другие чаты не перечитываются.</p><section class="settings-card"><h2>Провайдер: ${escapeHtml(provider?.model_id || snapshot?.state?.connection?.model || 'локальный KoboldCpp')}</h2><p>Ответов с данными usage: ${usageRows.length} из ${assistant.length}. Старые ходы без точных счётчиков и ответы без usage не оцениваются.</p><dl class="live-cost-grid"><dt>Промпт-токены</dt><dd id="live-cost-prompt">${show('prompt_tokens')}</dd><dt>Токены ответа</dt><dd id="live-cost-completion">${show('completion_tokens')}</dd><dt>Всего токенов</dt><dd id="live-cost-total">${show('total_tokens')}</dd><dt>Reasoning tokens</dt><dd id="live-cost-reasoning">${show('reasoning_tokens')}</dd></dl><p><strong>Денежная стоимость: не рассчитана.</strong> Локальный KoboldCpp не сообщает тарифы или цену; стоимость не считается нулевой. Облачные вызовы и интеграция <code>arena_ledger.py</code> в Desktop не включены.</p></section></section>`;
 }
-function liveTranslatorPage() {
-  return `<section class="section-screen live-translator"><h1>Переводчик</h1><p>English → русский · офлайн через текущий локальный KoboldCpp. Текст и контекст передаются только локальной модели; перевод не добавляется в историю чата и не использует инструменты.</p><section class="settings-card"><p id="live-translate-model" role="status">Проверка локальной модели…</p><form id="live-translator"><label>Английское слово, фраза или текст<textarea id="live-translate-text" name="text" rows="6" maxlength="8000" placeholder="Например: I’m feeling blue today.">${escapeHtml(translatorDraftText)}</textarea><small>До 8 000 символов. Для длинного текста сервер применит свой предел.</small></label><label>Контекст (необязательно)<textarea id="live-translate-context" name="context" rows="3" maxlength="4000" placeholder="Предложение или ситуация, где встретилось слово">${escapeHtml(translatorDraftContext)}</textarea></label><p>Нажмите Ctrl+Enter для перевода. Контекст помогает выбрать значение многозначных слов.</p><div class="live-translate-actions"><button type="submit" id="live-translate-submit">Перевести локально</button><button type="button" id="live-translate-clear">Очистить</button></div><p id="live-translate-status" role="status" aria-live="polite"></p></form><section id="live-translate-result-wrap" ${translatorResult ? '' : 'hidden'}><div class="live-translate-result-head"><h2>Перевод</h2><button type="button" id="live-translate-copy">Копировать</button></div><pre id="live-translate-result"></pre></section></section><p>Одновременно выполняется только одно действие с локальной моделью. Облачные API не вызываются.</p></section>`;
-}
 function liveVoicePage() {
   return `<section class="section-screen live-voice"><h1>Голос</h1>
     <p>Локальное распознавание и озвучка через текущий KoboldCpp. Запись с микрофона отправляется только на loopback API этого компьютера. Операции не добавляются в историю чата без отдельного действия.</p>
@@ -121,33 +117,6 @@ function liveVoicePage() {
     </section>
     <p class="local-models-caveat">Реальная доступность зависит от версии KoboldCpp и вручную установленных voice-моделей. Desktop не скачивает модели, не обращается к облаку, не сохраняет запись и не отправляет распознанный текст в чат автоматически. Используются устройства ввода/вывода Windows/WebView2 по умолчанию; отдельного выбора устройств в legacy web UI не было. На целевой машине разрешения, микрофон и аудиовыход нужно проверить отдельно.</p>
   </section>`;
-}
-function syncLiveTranslatorUi() {
-  const form = document.getElementById('live-translator');
-  if (!form) return;
-  const {provider, snapshot, translationPending} = liveTelemetry();
-  const busy = Boolean(snapshot?.active || snapshot?.state?.busy || snapshot?.state?.translation_busy || snapshot?.state?.voice_busy);
-  const inFlight = translationInFlight || translationPending || Boolean(snapshot?.state?.translation_busy);
-  const ready = provider?.ready === true;
-  const text = form.elements.text;
-  const context = form.elements.context;
-  const submit = document.getElementById('live-translate-submit');
-  const clear = document.getElementById('live-translate-clear');
-  const status = document.getElementById('live-translate-status');
-  const resultWrap = document.getElementById('live-translate-result-wrap');
-  const result = document.getElementById('live-translate-result');
-  document.getElementById('live-translate-model').textContent = ready
-    ? `Локальная модель готова: ${provider.model_id || 'имя не сообщено'}`
-    : 'Нужен готовый локальный KoboldCpp; перевод не отправляется в облако.';
-  text.disabled = inFlight; context.disabled = inFlight;
-  submit.disabled = !ready || busy || inFlight || !text.value.trim();
-  clear.disabled = inFlight;
-  if (status) status.textContent = inFlight ? 'Перевожу локальной моделью…'
-    : busy ? 'Локальная модель занята чатом или другой операцией; попробуйте после завершения.'
-    : !ready ? 'Для перевода нужна готовая локальная модель KoboldCpp.'
-    : translatorMessage || 'Офлайн: отправляется только текст и контекст этого поля.';
-  if (result && result.textContent !== translatorResult) result.textContent = translatorResult;
-  if (resultWrap) resultWrap.hidden = !translatorResult;
 }
 function liveVoiceIsChatBusy() {
   const snapshot = liveTelemetry().snapshot;
@@ -943,59 +912,6 @@ async function mountLiveHistory() {
 function liveTasksPage() {
   return `<section class="section-screen live-tasks"><h1>Фоновые задачи</h1><p>Очередь фоновых заданий в старом ядре отсутствует. Здесь отображается только единственный активный ход текущего чата; новая задача не запускается автоматически.</p><section class="settings-card"><h2>Текущая операция</h2><p id="live-task-none" role="status">Нет активного хода.</p><div id="live-task-active" hidden><p id="live-task-state"></p><p>Сессия: <code id="live-task-session"></code></p><p>Запрос: <code id="live-task-request"></code></p><p>Время выполнения: <span id="live-task-elapsed"></span></p><p>Инструменты текущего хода:</p><ul id="live-task-tools"></ul><p id="live-task-permission"></p><button type="button" id="live-task-stop">Остановить текущий ход</button></div></section><p>Подтверждения и ограничения остаются в общем интерфейсе чата. Параллельные задания и отдельная очередь не реализованы.</p></section>`;
 }
-function liveSubagentsPage() {
-  return `<section class="section-screen live-subagents"><h1>Субагенты</h1>
-    <p>Монитор встроенного <code>run_agent</code> в текущем чате. Субагент выполняется внутри того же запроса, использует выбранный workspace и действующие разрешения; вложенный запуск запрещён.</p>
-    <section class="settings-card"><h2>Активные вызовы</h2><p id="live-subagents-current-empty" role="status" aria-live="polite">Получение состояния…</p><div id="live-subagents-current"></div><p>Если субагент ждёт подтверждение инструмента, откройте чат. Остановить можно весь текущий ход в разделе «Фоновые задачи».</p><button type="button" data-page="chat">Открыть чат и подтверждения</button> <button type="button" data-page="tasks">Открыть фоновые задачи</button></section>
-    <section class="settings-card"><h2>Вызовы текущего чата</h2><div id="live-subagents-history" role="status" aria-live="polite">Получение истории вызовов…</div></section>
-    <p>История ограничена текущим чатом; просмотр не запускает субагентов и не добавляет инструментам разрешения.</p>
-  </section>`;
-}
-function makeLiveSubagentCard(tool, active = false, elapsed = null, permissionPending = false) {
-  const entry = document.createElement('article');
-  entry.className = 'live-subagent-entry';
-  const status = String(tool?.status || (active ? 'running' : 'done'));
-  const statusText = active && permissionPending ? 'Ожидает подтверждение' : status === 'running' ? 'Выполняется' : status === 'blocked' ? 'Заблокирован' : status === 'failed' || status === 'error' ? 'Ошибка' : 'Вызов завершён';
-  const heading = document.createElement('h3'); heading.textContent = `Субагент · ${statusText}`;
-  const task = document.createElement('p'); task.className = 'live-subagent-task';
-  task.textContent = String(tool?.args?.task || 'Задача не передана').slice(0, 4000);
-  entry.append(heading, task);
-  const measured = typeof tool?.elapsed === 'number' && Number.isFinite(tool.elapsed) ? tool.elapsed : elapsed;
-  if (typeof measured === 'number' && Number.isFinite(measured) && measured >= 0) {
-    const duration = document.createElement('small'); duration.textContent = `Время: ${measured.toFixed(1)} с`; entry.append(duration);
-  }
-  const result = String(tool?.result || '');
-  if (result) { const output = document.createElement('pre'); output.className = 'live-subagent-result'; output.textContent = result.slice(0, 24000); entry.append(output); }
-  return entry;
-}
-function renderLiveSubagents() {
-  const activeRoot = document.getElementById('live-subagents-current');
-  const empty = document.getElementById('live-subagents-current-empty');
-  const history = document.getElementById('live-subagents-history');
-  if (!activeRoot?.isConnected || !empty?.isConnected || !history?.isConnected) return;
-  const {snapshot, elapsed} = liveTelemetry();
-  const active = Array.isArray(snapshot?.active?.tools) ? snapshot.active.tools.filter(tool => tool?.name === 'run_agent') : [];
-  const currentFingerprint = JSON.stringify([snapshot?.active?.request_id || '', active.map(tool => [tool.id, tool.status, tool.args?.task, tool.result]),
-    snapshot?.active?.permission?.id || '', active.length ? Math.floor(Number(elapsed) || 0) : -1]);
-  if (activeRoot.dataset.fingerprint !== currentFingerprint) {
-    activeRoot.dataset.fingerprint = currentFingerprint; activeRoot.replaceChildren();
-    for (const tool of active) activeRoot.append(makeLiveSubagentCard(tool, true, elapsed, Boolean(snapshot?.active?.permission)));
-  }
-  empty.textContent = !snapshot ? 'Подключение к локальному ядру…' : active.length ? '' : snapshot.active
-    ? 'В текущем ходе пока нет вызовов run_agent.' : 'Нет активного вызова субагента.';
-  const completed = [];
-  for (const message of (snapshot?.state?.messages || []).slice(-300)) {
-    const tools = Array.isArray(message?.details?.tools) ? message.details.tools : [];
-    for (const tool of tools) if (tool?.name === 'run_agent') completed.push(tool);
-  }
-  const recent = completed.slice(-50);
-  const historyFingerprint = JSON.stringify(recent.map(tool => [tool.id, tool.status, tool.args?.task, tool.result, tool.elapsed]));
-  if (history.dataset.fingerprint !== historyFingerprint) {
-    history.dataset.fingerprint = historyFingerprint; history.replaceChildren();
-    for (const tool of recent.slice().reverse()) history.append(makeLiveSubagentCard(tool));
-    if (!recent.length) history.textContent = snapshot ? 'В текущем чате ещё нет вызовов субагента.' : 'История появится после подключения.';
-  }
-}
 function renderLiveTaskSnapshot() {
   const current = document.getElementById('live-task-active');
   const empty = document.getElementById('live-task-none');
@@ -1021,7 +937,7 @@ function renderLiveTaskSnapshot() {
   const list = document.getElementById('live-task-tools'); list.replaceChildren();
   for (const tool of tools) {
     const row = document.createElement('li');
-    const label = tool.name === 'run_agent' ? 'Субагент' : tool.name || 'Инструмент';
+    const label = tool.name === 'run_agent' ? 'Архивный вызов субагента' : tool.name || 'Инструмент';
     row.textContent = `${label} · ${tool.status || 'выполняется'}`; list.append(row);
   }
   if (!tools.length) list.textContent = 'Инструменты пока не запускались.';
@@ -1124,14 +1040,10 @@ function renderContent() {
   document.getElementById("page-title").textContent = titleFor(state.page);
   document.getElementById("content").innerHTML =
     state.page === "chat" ? (desktopLive ? liveChatPage() : chatPage()) :
-      state.page === "translator" ? (desktopLive ? liveTranslatorPage() : sectionPage("translator")) :
       state.page === "voice" ? (desktopLive ? liveVoicePage() : sectionPage("voice")) :
-      state.page === "agents" ? (desktopLive ? liveSubagentsPage() : sectionPage("agents")) :
       (desktopLive ? (state.page === "settings" ? liveSettings() : state.page === "tools" ? liveToolsPage() : state.page === "skills" ? liveSkillsPage() : state.page === "tasks" ? liveTasksPage() : state.page === "history" ? liveHistoryPage() : state.page === "projects" ? liveProjectsPage() : state.page === "diagnostics" ? liveDiagnosticsPage() : state.page === "memory" ? liveMemoryPage() : state.page === "local" ? liveLocalModelsPage() : state.page === "blender" ? liveBlenderPage() : state.page === "cost" ? liveCostPage() : state.page === "modules" ? liveModulesPage() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
   if (desktopLive && state.page === "chat") mountLiveChat();
-  if (desktopLive && state.page === "translator") syncLiveTranslatorUi();
   if (desktopLive && state.page === "voice") { syncLiveVoiceUi(); mountLiveVoice(); }
-  if (desktopLive && state.page === "agents") renderLiveSubagents();
   if (desktopLive && state.page === "tools") mountLiveTools();
   if (desktopLive && state.page === "skills") mountLiveSkills();
   if (desktopLive && state.page === "tasks") renderLiveTaskSnapshot();
@@ -1272,8 +1184,6 @@ window.addEventListener('b2-telemetry', () => {
     }
   }
   if (state.page === 'tasks') renderLiveTaskSnapshot();
-  if (state.page === 'agents') renderLiveSubagents();
-  if (state.page === 'translator') syncLiveTranslatorUi();
   if (state.page === 'voice') syncLiveVoiceUi();
 });
 function rememberPanels() {
@@ -1554,17 +1464,6 @@ document.addEventListener("click", async (event) => {
     } catch (_) { if (status) status.textContent = 'Буфер обмена недоступен; полный путь можно выделить и скопировать вручную.'; }
     return;
   }
-  if (desktopLive && event.target.closest('#live-translate-clear')) {
-    if (translationInFlight || liveTelemetry().translationPending) return;
-    translatorDraftText = ''; translatorDraftContext = ''; translatorResult = ''; translatorMessage = '';
-    const form = document.getElementById('live-translator'); form?.reset(); syncLiveTranslatorUi();
-    document.getElementById('live-translate-text')?.focus(); return;
-  }
-  if (desktopLive && event.target.closest('#live-translate-copy')) {
-    try { await navigator.clipboard.writeText(translatorResult); notice('Перевод скопирован.'); }
-    catch (_) { notice('Буфер обмена недоступен.'); }
-    return;
-  }
   if (desktopLive && event.target.closest('#live-files-refresh')) {
     event.preventDefault(); await mountLiveWorkspaceFiles(true); return;
   }
@@ -1776,13 +1675,6 @@ document.addEventListener("input", (event) => {
     document.querySelectorAll('#live-files-list [data-workspace-file-path]').forEach(row => {
       row.hidden = !row.textContent.toLowerCase().includes(el.value.toLowerCase());
     });
-  if (el.id === 'live-translate-text' || el.id === 'live-translate-context') {
-    if (el.id === 'live-translate-text') translatorDraftText = el.value;
-    else translatorDraftContext = el.value;
-    translatorResult = ''; translatorMessage = '';
-    const wrap = document.getElementById('live-translate-result-wrap'); if (wrap) wrap.hidden = true;
-    syncLiveTranslatorUi();
-  }
   if (el.id === 'live-voice-transcript') { liveVoiceTranscript = el.value; syncLiveVoiceUi(); }
   if (el.id === 'live-voice-text') syncLiveVoiceUi();
   if (el.id === "model-search" || el.id === "history-search")
@@ -1858,10 +1750,6 @@ document.addEventListener("change", (event) => {
 });
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") closeModal();
-  if (desktopLive && (event.ctrlKey || event.metaKey) && event.key === 'Enter' &&
-      event.target instanceof Element && event.target.matches('#live-translate-text,#live-translate-context')) {
-    event.preventDefault(); document.getElementById('live-translator')?.requestSubmit(); return;
-  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "n") {
     event.preventDefault();
     if (desktopLive) {
@@ -1905,28 +1793,6 @@ document.addEventListener("paste", (event) => {
 if (desktopLive) restorePanels('chat');
 renderShell();
 if (desktopLive) void refreshDictionaryStatus();
-
-document.addEventListener('submit', async event => {
-  const form = event.target;
-  if (!desktopLive || form.id !== 'live-translator') return;
-  event.preventDefault();
-  const text = String(form.elements.text.value || '').trim();
-  const context = String(form.elements.context.value || '').trim();
-  translatorDraftText = form.elements.text.value;
-  translatorDraftContext = form.elements.context.value;
-  if (!text || translationInFlight) return;
-  translatorResult = ''; translatorMessage = '';
-  translationInFlight = true; syncLiveTranslatorUi();
-  try {
-    const response = await translateLive(text, context);
-    translatorResult = typeof response?.translation === 'string' ? response.translation : '';
-    translatorMessage = translatorResult ? 'Готово. Перевод выполнен локальной моделью.' : 'Локальная модель не вернула перевод.';
-  } catch (error) {
-    translatorMessage = error?.message || 'Не удалось выполнить локальный перевод.';
-  } finally {
-    translationInFlight = false; syncLiveTranslatorUi();
-  }
-});
 
 document.addEventListener('click', async event => {
   if (!desktopLive) return;

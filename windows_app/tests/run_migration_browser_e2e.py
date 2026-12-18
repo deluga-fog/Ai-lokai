@@ -4,6 +4,7 @@ Requires playwright-core and CHROMIUM_PATH. Invalid GGUF/mmproj byte fixtures te
 that the catalog rejects them; no model is loaded. All state is temporary.
 """
 import base64
+import hashlib
 import json
 import io
 import os
@@ -31,10 +32,7 @@ def synthetic_wav():
 
 class MigrationProvider(Provider):
     def do_GET(self):
-        if self.path == '/__synthetic__/release-subagent':
-            self.server.subagent_release.set()
-            self.respond(b'released', 'text/plain')
-        elif self.path == '/api/extra/version':
+        if self.path == '/api/extra/version':
             self.respond(json.dumps({'version':'synthetic-voice', 'transcribe':True, 'tts':True}).encode(), 'application/json')
         elif self.path == '/v1/audio/voices':
             self.respond(json.dumps({'voices':[{'voice_id':'synthetic-voice'}]}).encode(), 'application/json')
@@ -57,36 +55,6 @@ class MigrationProvider(Provider):
             self.end_headers()
             self.wfile.write(wav)
             return
-        if self.path.endswith('/chat/completions'):
-            messages = payload.get('messages', [])
-            system = str(messages[0].get('content', '')) if messages and isinstance(messages[0], dict) else ''
-            if 'Ты субагент:' in system:
-                self.server.inputs.append(payload)
-                self.server.subagent_requests.append(payload)
-                self.server.subagent_started.set()
-                self.server.subagent_release.wait(12)
-                result = {'choices':[{'message':{'role':'assistant','content':'Синтетический отчёт субагента.'},'finish_reason':'stop'}]}
-                self.respond(json.dumps(result, ensure_ascii=False).encode(), 'application/json')
-                return
-            has_subagent_trigger = any(isinstance(item, dict) and item.get('role') == 'user'
-                                        and 'synthetic subagent request' in str(item.get('content', ''))
-                                        for item in messages)
-            last = messages[-1] if messages and isinstance(messages[-1], dict) else {}
-            last_content = str(last.get('content', ''))
-            is_new_subagent_trigger = last.get('role') == 'user' and 'synthetic subagent request' in last_content
-            is_subagent_tool_result = last.get('role') in {'user', 'tool'} and last_content.startswith('Результат инструмента run_agent:')
-            if is_new_subagent_trigger or (has_subagent_trigger and is_subagent_tool_result):
-                self.server.inputs.append(payload)
-                if is_subagent_tool_result:
-                    self.server.subagent_followups += 1
-                    content = 'Synthetic parent final answer after subagent.'
-                else:
-                    self.server.subagent_tool_calls += 1
-                    self.server.subagent_task = 'Synthetic task <img src=x onerror=alert(1)>'
-                    content = '<tool>' + json.dumps({'name':'run_agent','args':{'task':self.server.subagent_task}}, ensure_ascii=False) + '</tool>'
-                result = {'choices':[{'message':{'role':'assistant','content':content},'finish_reason':'tool_calls' if is_new_subagent_trigger else 'stop'}]}
-                self.respond(json.dumps(result, ensure_ascii=False).encode(), 'application/json')
-                return
         if 'background browser stop' in json.dumps(payload.get('messages', [])):
             self.server.inputs.append(payload)
             self.send_response(200)
@@ -133,12 +101,6 @@ def main():
     provider.inputs = []
     provider.voice_transcriptions = []
     provider.voice_speech = []
-    provider.subagent_started = threading.Event()
-    provider.subagent_release = threading.Event()
-    provider.subagent_requests = []
-    provider.subagent_tool_calls = 0
-    provider.subagent_followups = 0
-    provider.subagent_task = ''
     provider.slow_started = threading.Event()
     provider.slow_release = threading.Event()
     reviewer = Server(('127.0.0.1', 5002), ReviewerProvider)
@@ -179,6 +141,36 @@ def main():
             external_model.write_bytes(external_model_bytes)
             (existing_models / 'mmproj-existing-F16.gguf').write_bytes(
                 b'GGUF' + (3).to_bytes(4, 'little') + b'projector header-only synthetic fixture')
+            # An old-format chat exercises migration of archived delegation/Reviewer data.
+            # It has no interaction_mode by design; loading it must mark the old trace cancelled.
+            legacy_chats = root / 'B2_DATA/chats'
+            legacy_chats.mkdir(parents=True)
+            legacy_answer = 'Saved answer from a legacy chat.'
+            legacy_task = 'Legacy task <img src=x onerror=alert(1)>'
+            legacy_result = 'Historical child result <svg onload=alert(1)>'
+            legacy_id = 'legacy-migration-fixture'
+            legacy_call = '<tool>' + json.dumps(
+                {'name':'run_agent', 'args':{'task':legacy_task}}, ensure_ascii=False) + '</tool>'
+            legacy_record = {
+                'id': legacy_id,
+                'created': '2026-01-01T00:00:00',
+                'updated': '2099-12-31T23:59:59',
+                'messages': [
+                    {'role':'system', 'content':'Old system prompt.'},
+                    {'role':'user', 'content':'Old request with retired delegation.'},
+                    {'role':'assistant', 'content':legacy_call},
+                    {'role':'tool', 'content':'Результат инструмента run_agent: ' + legacy_result},
+                    {'role':'assistant', 'content':legacy_answer},
+                ],
+                'ui_details': [{
+                    'answer_hash': hashlib.sha256(legacy_answer.encode('utf-8')).hexdigest(),
+                    'review': 'Historical synthetic Reviewer note; do not invoke again.',
+                    'tools': [{'name':'run_agent', 'args':{'task':legacy_task},
+                               'status':'owner-cancelled', 'result':legacy_result}],
+                }],
+            }
+            (legacy_chats / f'{legacy_id}.json').write_text(
+                json.dumps(legacy_record, ensure_ascii=False), encoding='utf-8')
             (root / 'primary_server.conf').write_text('model=demo-Q4.gguf\n', encoding='utf-8')
             (root / 'agent_reviewer.conf').write_text('enabled=1\nmodel=synthetic-reviewer\nport=5002\n', encoding='utf-8')
             env = dict(os.environ, BROWSER='true', B21_PROFILE=str(Path(tmp) / 'browser'),
@@ -202,10 +194,8 @@ def main():
                                        env=dict(env, B21_PHASE=phase), check=True, timeout=120)
                         if phase == 'first':
                             assert provider.slow_started.is_set(), 'active task stop scenario did not reach the provider'
-                            assert provider.subagent_started.is_set(), 'synthetic core subagent never reached its child model'
                     finally:
                         provider.slow_release.set()
-                        provider.subagent_release.set()
                 finally:
                     proc.terminate()
                     try:
@@ -222,35 +212,20 @@ def main():
             speech = provider.voice_speech[0]
             assert speech.get('input') == 'Synthetic local speech.' and speech.get('voice') == 'synthetic-voice', speech
             assert speech.get('language') == 'ru' and speech.get('response_format') == 'wav', speech
-            assert provider.subagent_tool_calls == 1, provider.subagent_tool_calls
-            assert provider.subagent_followups == 1, provider.subagent_followups
-            assert len(provider.subagent_requests) == 1, provider.subagent_requests
-            subagent_user = next(message.get('content') for message in provider.subagent_requests[0]['messages']
-                                 if message.get('role') == 'user')
-            assert subagent_user == provider.subagent_task, subagent_user
             vision_payloads = []
             policy_payloads = []
-            translation_payloads = []
             for payload in provider.inputs:
-                if any(m.get('role') == 'system' and 'Ты — профессиональный переводчик с английского на русский' in str(m.get('content', ''))
-                       for m in payload.get('messages', []) if isinstance(m, dict)):
-                    translation_payloads.append(payload)
+                tool_names = {tool.get('function', {}).get('name') for tool in payload.get('tools', [])}
+                assert 'run_agent' not in tool_names, tool_names
+                assert not any(isinstance(message, dict) and 'Ты субагент:' in str(message.get('content', ''))
+                               for message in payload.get('messages', [])), payload
                 user = next((m.get('content') for m in reversed(payload.get('messages', [])) if m.get('role') == 'user'), None)
                 if isinstance(user, list) and any('vision browser request' in p.get('text', '') for p in user if isinstance(p, dict)):
                     vision_payloads.append((payload, user))
                 if isinstance(user, str) and 'project policy check' in user:
                     policy_payloads.append(payload)
             assert len(vision_payloads) == 1, 'vision request missing or repeated'
-            assert len(translation_payloads) == 1, 'local translation missing or repeated'
-            translation = translation_payloads[0]
-            translation_user = next(m.get('content') for m in translation.get('messages', [])
-                                    if isinstance(m, dict) and m.get('role') == 'user')
-            assert json.loads(translation_user) == {'text':'I feel blue today.', 'context':'Mood idiom'}
-            assert translation.get('stream') is False and not translation.get('tools')
-            assert reviewer.inputs, 'configured synthetic reviewer was never called'
-            assert all(not payload.get('tools') for payload in reviewer.inputs), 'reviewer must not receive tools'
-            assert all('image_url' not in json.dumps(payload.get('messages', [])) for payload in reviewer.inputs), \
-                'reviewer must not receive image bytes'
+            assert not reviewer.inputs, f'retired Reviewer must not be invoked: {reviewer.inputs}'
             image_urls = [p['image_url']['url'] for p in vision_payloads[0][1] if p.get('type') == 'image_url']
             assert len(image_urls) == 1 and image_urls[0].startswith('data:image/png;base64,')
             assert base64.b64decode(image_urls[0].split(',', 1)[1]) == PNG
@@ -263,7 +238,7 @@ def main():
             assert {path.name for path in existing_models.iterdir()} == {
                 'existing-Q4.gguf', 'mmproj-existing-F16.gguf'}, 'selection wrote files into the existing models folder'
             assert not (models / external_model.name).exists(), 'selecting an existing model copied it into Desktop data'
-            print('Migration browser tests: external GGUF folder selected read-only without copying; Blender status and separately confirmed versions action; real core run_agent with synthetic provider and active/completed Desktop diagnostics; synthetic local voice permission denial, capture/transcription/manual draft insertion/playback, invalid-catalog rejection, mocked planner UI, translation, vision, reviewer, policy, usage, persistence and workspace retention OK')
+            print('Migration browser tests: archived run_agent/Reviewer history migrated and rendered without re-execution; Agent schema excludes run_agent; no synthetic child/Reviewer request; external GGUF folder read-only; Blender status/versions; voice, dictionary opt-in state, invalid-catalog rejection, mocked planner UI, vision, policy, usage, persistence and workspace retention OK')
     finally:
         provider.shutdown()
         reviewer.shutdown()

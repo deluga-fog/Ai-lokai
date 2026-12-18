@@ -72,21 +72,99 @@ def draw_label(pixels, width, height, x, y, text):
 config = json.loads(sys.argv[sys.argv.index('--') + 1])
 scene = bpy.context.scene
 level = config['level']
+action = config.get('action', 'render')
+if action not in {'render', 'final_render'}:
+    raise ValueError('Unknown Blender render action')
+settings_defaults = {
+    'render': {'width': 512, 'height': 512, 'resolution_percentage': 100,
+               'samples': 16, 'denoise': False, 'device': 'CPU'},
+    'final_render': {'width': 1920, 'height': 1080, 'resolution_percentage': 100,
+                     'samples': 64, 'denoise': True, 'device': 'CPU'},
+}
+settings = {**settings_defaults[action], **config.get('render_settings', {})}
 if level == 'solid':
-    scene.render.engine = 'BLENDER_WORKBENCH'
+    engine = 'BLENDER_WORKBENCH'
+elif level == 'eevee':
+    supported = None
+    try:
+        prop = scene.render.bl_rna.properties['engine']
+        supported = {item.identifier for item in prop.enum_items}
+    except (AttributeError, KeyError, TypeError):
+        pass
+    candidates = ('BLENDER_EEVEE_NEXT', 'BLENDER_EEVEE')
+    engine = next((candidate for candidate in candidates
+                   if supported is None and candidate == ('BLENDER_EEVEE_NEXT' if bpy.app.version >= (4, 2, 0) else 'BLENDER_EEVEE')
+                   or supported is not None and candidate in supported), None)
+    if engine is None:
+        raise RuntimeError('Eevee engine is not supported by this Blender build')
+elif level == 'cycles':
+    engine = 'CYCLES'
+else:
+    raise ValueError('Unknown renderer')
+try:
+    prop = scene.render.bl_rna.properties['engine']
+    supported = {item.identifier for item in prop.enum_items}
+except (AttributeError, KeyError, TypeError):
+    supported = None
+if supported is not None and engine not in supported:
+    raise RuntimeError(f'Render engine {level} is not supported by this Blender build')
+try:
+    scene.render.engine = engine
+except (TypeError, ValueError, AttributeError) as exc:
+    raise RuntimeError(f'Render engine {level} is not supported by this Blender build') from exc
+if level == 'solid':
     scene.display.shading.light = 'FLAT'
     scene.display.shading.show_shadows = False
     scene.display.shading.show_cavity = False
-elif level == 'eevee':
-    scene.render.engine = 'BLENDER_EEVEE_NEXT' if bpy.app.version >= (4, 2, 0) else 'BLENDER_EEVEE'
-elif level == 'cycles':
-    scene.render.engine = 'CYCLES'
-else:
-    raise ValueError('Unknown renderer')
-scene.render.resolution_x = 512
-scene.render.resolution_y = 512
-scene.render.resolution_percentage = 100
+scene.render.resolution_x = settings['width']
+scene.render.resolution_y = settings['height']
+scene.render.resolution_percentage = settings['resolution_percentage']
 scene.render.image_settings.file_format = 'PNG'
+if level == 'cycles':
+    cycles = getattr(scene, 'cycles', None)
+    if cycles is None:
+        raise RuntimeError('Cycles settings are unavailable in this Blender build')
+    cycles.samples = settings['samples']
+    cycles.use_denoising = settings['denoise']
+    if settings['device'] == 'CPU':
+        cycles.device = 'CPU'
+    else:
+        addon = getattr(bpy.context, 'preferences', None)
+        addon = getattr(addon, 'addons', {}).get('cycles') if addon is not None else None
+        preferences = getattr(addon, 'preferences', None)
+        if preferences is None:
+            raise RuntimeError('Cycles GPU settings are unavailable in this Blender build')
+        try:
+            preferences.get_devices()
+        except (AttributeError, RuntimeError):
+            pass
+        devices = list(getattr(preferences, 'devices', []) or [])
+        gpu_devices = [device for device in devices if getattr(device, 'type', '') != 'CPU']
+        if not gpu_devices:
+            raise RuntimeError('GPU was selected in Blender settings but no supported Cycles GPU is available')
+        for device in devices:
+            device.use = getattr(device, 'type', '') != 'CPU'
+        cycles.device = 'GPU'
+elif level == 'eevee':
+    eevee = getattr(scene, 'eevee', None) or getattr(scene, 'eevee_next', None)
+    if eevee is not None:
+        for name in ('taa_render_samples', 'taa_samples'):
+            if hasattr(eevee, name):
+                setattr(eevee, name, settings['samples'])
+                break
+
+if action == 'final_render':
+    camera = getattr(scene, 'camera', None)
+    if camera is None or getattr(camera, 'type', None) != 'CAMERA':
+        raise RuntimeError('Final render requires an active scene camera')
+    scene.render.filepath = os.path.join(config['output'], 'final.png')
+    if hasattr(scene.render, 'use_file_extension'):
+        scene.render.use_file_extension = False
+    scene.render.image_settings.file_format = 'PNG'
+    bpy.ops.render.render(write_still=True)
+    result = os.path.join(config['output'], 'final.png')
+    print(f'FINAL_RENDER {result} CAMERA={camera.name} ENGINE={level}', flush=True)
+    raise SystemExit(0)
 
 points = []
 for obj in scene.objects:
@@ -105,10 +183,14 @@ if count > 256:
 cols = math.ceil(math.sqrt(count))
 rows = math.ceil(count / cols)
 label_height = 20
-tile = min(384, 1536 // cols, 1536 // rows - label_height)
-if tile < 32:
-    raise RuntimeError('Too many views for a readable atlas')
-width, height = cols * tile, rows * (tile + label_height)
+max_tile_width = min(384, 1536 // cols)
+max_tile_height = min(384, 1536 // rows - label_height)
+scale = min(max_tile_width / settings['width'], max_tile_height / settings['height'])
+tile_width = int(round(settings['width'] * scale))
+tile_height = int(round(settings['height'] * scale))
+if tile_width < 32 or tile_height < 32:
+    raise RuntimeError('Too many views or preview aspect ratio for a readable atlas')
+width, height = cols * tile_width, rows * (tile_height + label_height)
 atlas = array('f', (0.06, 0.07, 0.09, 1.0)) * (width * height)
 labels = []
 
@@ -119,17 +201,18 @@ def render_tile(index, label):
     bpy.ops.render.render(write_still=True)
     image = bpy.data.images.load(path, check_existing=False)
     try:
-        image.scale(tile, tile)
-        pixels = array('f', [0.0]) * (tile * tile * 4)
+        image.scale(tile_width, tile_height)
+        pixels = array('f', [0.0]) * (tile_width * tile_height * 4)
         image.pixels.foreach_get(pixels)
         col, row = index % cols, index // cols
-        x = col * tile
+        x = col * tile_width
         # The first rendered view is shown in the upper-left corner.
-        y = height - (row + 1) * (tile + label_height)
-        for line in range(tile):
+        y = height - (row + 1) * (tile_height + label_height)
+        for line in range(tile_height):
             start = ((y + line) * width + x) * 4
-            atlas[start:start + tile * 4] = pixels[line * tile * 4:(line + 1) * tile * 4]
-        draw_label(atlas, width, height, x + 4, y + tile + 3, label[:max(1, (tile - 8) // 12)])
+            atlas[start:start + tile_width * 4] = pixels[line * tile_width * 4:(line + 1) * tile_width * 4]
+        draw_label(atlas, width, height, x + 4, y + tile_height + 3,
+                   label[:max(1, (tile_width - 8) // 12)])
     finally:
         bpy.data.images.remove(image)
     os.unlink(path)

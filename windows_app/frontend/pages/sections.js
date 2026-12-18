@@ -24,11 +24,6 @@ const metadata = {
     "МОДЕЛИ И ПОДКЛЮЧЕНИЯ",
     "Библиотека GGUF и настройки запуска KoboldCpp.",
   ],
-  translator: [
-    "Переводчик",
-    "ЛОКАЛЬНЫЕ ИНСТРУМЕНТЫ",
-    "Перевод английского текста через локальный KoboldCpp.",
-  ],
   voice: [
     "Голос",
     "ЛОКАЛЬНЫЕ ИНСТРУМЕНТЫ",
@@ -58,11 +53,6 @@ const metadata = {
     "Фоновые задачи",
     "РАБОЧЕЕ ПРОСТРАНСТВО",
     "Очередь, вывод и состояние длительных операций.",
-  ],
-  agents: [
-    "Субагенты",
-    "ВОЗМОЖНОСТИ АГЕНТА",
-    "Состояние и результат вызовов run_agent в текущем чате.",
   ],
   cost: [
     "Статистика расходов",
@@ -101,9 +91,7 @@ export function sectionPage(page) {
   const [title, kicker, description] = metadata[page] || metadata.diagnostics;
   let body = "";
   if (page === "settings") body = settings();
-  if (page === "translator") body = unavailable("Рабочий переводчик доступен в Desktop B1 через текущий локальный KoboldCpp; демо-режим не отправляет текст модели.");
   if (page === "voice") body = unavailable("Распознавание речи и синтез доступны только в подключённом Desktop B1 с локальным KoboldCpp; микрофон и аудио демо-режим не использует.");
-  if (page === "agents") body = unavailable("Статус субагентов появляется только в подключённом Desktop B1 на основе фактических событий run_agent; деморежим не запускает модели и инструменты.");
   if (page === "modules")
     body = `<div class="notice-box"><strong>Только макет · ничего не установлено и не проверялось</strong><p>Выбор показывает будущий состав и не устанавливает, не отключает и не удаляет компоненты. Текстовый чат может обсуждать код без инструментов разработки.</p></div><div class="settings-card"><h2>Состав · пример</h2>${modulePicker(state.demoModules, state.demoProfile)}<button class="button-primary" data-action="preview-modules">Применить выбор к модели и показать меню</button> <button class="button-secondary" data-action="reset-module-preview">Показать все разделы</button></div>${moduleManager(state.demoModuleStates, state.demoProjects, state.demoProject, state.demoPermissions)}<div class="notice-box"><strong>Менеджер пакетов ещё не реализован</strong><p>Установка, обновление, проверка версий, поиск программ и удаление зависимостей недоступны. Пользовательские данные не затрагиваются.</p></div>`;
   if (page === "history")
@@ -124,7 +112,7 @@ export function sectionPage(page) {
       demoModels.map((m) => [m.name, m.size, m.context, m.status]),
     )}<div class="settings-card"><h2>Профиль запуска · демонстрация</h2><div class="form-grid"><label>Контекст<select><option>16 384</option><option>8 192</option><option>32 768</option></select></label><label>GPU Layers<input class="field" type="number" value="0" min="0"></label><label>CPU Threads<input class="field" type="number" value="4" min="1"></label><label>MMProj<select><option>Не выбран</option></select></label></div><p>Демонстрационные значения не применяются и не отражают ваше оборудование.</p><button class="button-primary" data-action="unavailable">Запустить модель</button></div>`;
   if (page === "cloud")
-    body = `<div class="feature-grid">${card("cloud", "Arena API", "Список моделей будет получаться от сервиса после подключения.")}${card("shield", "Безопасность", "API-ключи не вводятся и не сохраняются в этом демонстрационном интерфейсе.")}</div>${unavailable("Подключение Arena и Reviewer недоступно. Учёт расходов и лимиты не являются финансовой защитой.")}`;
+    body = `<div class="feature-grid">${card("cloud", "Arena API", "Список моделей будет получаться от сервиса после подключения.")}${card("shield", "Безопасность", "API-ключи не вводятся и не сохраняются в этом демонстрационном интерфейсе.")}</div>${unavailable("Подключение Arena недоступно. Учёт расходов и лимиты не являются финансовой защитой.")}`;
   if (page === "blender")
     body = `<div class="feature-grid">${card("cube", "Проект сцены", "Открытие .blend, камеры, ракурсы и просмотр атласа.")}${card("activity", "Статистика сцены", "Геометрия и свойства модели, без обязательного рендера.")}${card("history", "История версий", "Восстановление копий с подтверждением пользователя.")}${card("shield", "Подтверждение", "Запуск Blender и Python-кода остаётся под контролем пользователя.")}</div><div class="settings-card"><h2>Параметры рендера · демонстрация</h2><div class="form-grid"><label>Движок<select><option>Не определён</option><option>Solid · пример</option><option>Eevee · пример</option><option>Cycles · пример</option></select></label><label>Samples<input class="field" type="number" min="1" value="64"></label></div><button class="button-primary" data-action="unavailable">Открыть проект</button></div>${unavailable("Версия Blender, сцена и доступные движки не обнаруживались.")}`;
   if (page === "tools")

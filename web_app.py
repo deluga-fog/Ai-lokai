@@ -2631,8 +2631,6 @@ class RequestHandler(BaseHTTPRequestHandler):
                     result = adapter.dictionary_uninstall(data.get("confirmed", False))
                 elif action == "dictionary_lookup":
                     result = adapter.dictionary_lookup(data.get("query", ""))
-                elif action == "translate":
-                    result = adapter.translate(data.get("text", ""), data.get("context", ""))
                 elif action == "local_models":
                     result = adapter.local_models()
                 elif action == "plan_local_model":

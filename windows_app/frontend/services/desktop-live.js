@@ -12,7 +12,7 @@ function formatFileSize(value) {
 }
 const uncertaintyKey = 'b1-main-uncertain-send';
 let stagedFiles = []; // File objects stay in memory, scoped to the chat that received each upload.
-let snapshot = null, online = false, actionBusy = false, translationPending = false, timer = null, polling = false;
+let snapshot = null, online = false, actionBusy = false, timer = null, polling = false;
 let lastError = '', permissionInFlight = false, mutation = 0;
 let readinessTimer = null, resourceTimer = null, resourceEpoch = 0, resourcesStarted = false;
 let providerInfo = null, resourceInfo = null, contextSize = null;
@@ -21,20 +21,7 @@ export function liveTelemetry() {
   const active = snapshot?.active;
   if (active && Number.isFinite(active.elapsed_seconds) && !Number.isFinite(active._observed)) active._observed = performance.now();
   const elapsed = active && Number.isFinite(active._observed) ? active.elapsed_seconds + (performance.now()-active._observed)/1000 : null;
-  return {provider:providerInfo, resources:resourceInfo, snapshot, elapsed, contextSize, generationHistory,
-          translationPending};
-}
-export async function translateLive(text, context = '') {
-  if (translationPending) throw new Error('Перевод уже выполняется.');
-  if (!online || !snapshot) throw new Error('Нет связи с локальным ядром. Дождитесь восстановления состояния.');
-  if (actionBusy || snapshot.active || snapshot.state?.busy || auxiliaryBusy() || uncertain())
-    throw new Error('Локальная модель занята или результат предыдущего действия ещё не подтверждён.');
-  translationPending = true; notifyTelemetry();
-  try {
-    const result = await api('translate', {text, context});
-    try { snapshot = await api('snapshot'); online = true; } catch (_) { /* Keep the translation result even if recovery polling briefly fails. */ }
-    return result;
-  } finally { translationPending = false; notifyTelemetry(); }
+  return {provider:providerInfo, resources:resourceInfo, snapshot, elapsed, contextSize, generationHistory};
 }
 export async function saveGenerationOptions(options) {
   const result = await api('set_generation_options', {options});
@@ -265,15 +252,14 @@ async function api(action, fields = {}) {
 }
 function uncertain() { return Boolean(sessionStorage.getItem(uncertaintyKey)); }
 function auxiliaryBusy() {
-  return translationPending || Boolean(snapshot?.state?.translation_busy
-    || snapshot?.state?.voice_busy || snapshot?.state?.blender_busy);
+  return Boolean(snapshot?.state?.translation_busy || snapshot?.state?.voice_busy || snapshot?.state?.blender_busy);
 }
 function statusText() {
   if (!online) return 'Нет связи с ядром. Восстанавливаем состояние без повторной отправки.';
   if (uncertain()) return 'Неизвестен результат отправки или загрузки. Проверьте историю и сохранённые файлы; автоматического повтора не будет.';
   if (lastError) return lastError;
   if (snapshot?.active) return 'Запрос выполняется · восстановление состояния включено';
-  if (translationPending || snapshot?.state?.translation_busy) return 'Перевод выполняется локальной моделью.';
+  if (snapshot?.state?.translation_busy) return 'Операция локального Web-перевода выполняется.';
   if (snapshot?.state?.voice_busy) return 'Выполняется операция голосового сервиса.';
   if (snapshot?.state?.blender_busy) return 'Выполняется подтверждённая операция Blender.';
   const terminal = snapshot?.terminal;

@@ -1,17 +1,7 @@
 const assert = require('node:assert/strict');
-const http = require('node:http');
 const { attachBrowserDiagnostics } = require('./browser_diagnostics.cjs');
 const { chromium } = require('playwright-core');
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/mV0AAAAASUVORK5CYII=', 'base64');
-function releaseSyntheticSubagent() {
- return new Promise((resolve, reject) => {
-  const request = http.get('http://127.0.0.1:5001/__synthetic__/release-subagent', response => {
-   response.resume(); response.on('end', resolve);
-  });
-  request.setTimeout(3000, () => request.destroy(new Error('synthetic subagent release timed out')));
-  request.on('error', reject);
- });
-}
 (async () => {
  const context = await chromium.launchPersistentContext(process.env.B21_PROFILE, {
   executablePath: process.env.CHROMIUM_PATH, args:['--no-sandbox'], headless:true, viewport:{width:1600,height:1000},
@@ -69,6 +59,42 @@ function releaseSyntheticSubagent() {
    await page.waitForFunction(() => !document.querySelector('#b1-send').disabled);
    await page.getByText(expected, {exact:false}).last().waitFor();
   };
+  if (process.env.B21_PHASE === 'first') {
+   const migrated = await api('snapshot');
+   assert.equal(migrated.state.interaction_mode, 'Chat');
+   assert.equal(migrated.state.agent_migration?.delegation_reviewer, 'owner-cancelled');
+   await page.locator('#b1-migration-note').waitFor({state:'visible'});
+   const legacyDetails = page.locator('#b1-history .b1-message-details');
+   await legacyDetails.getByText('Архивный результат Reviewer · миграция отменена', {exact:true}).waitFor();
+   await legacyDetails.getByText('Архивный вызов субагента · отменён владельцем · owner-cancelled', {exact:true}).waitFor();
+   await legacyDetails.getByText('ИСТОРИЧЕСКИЙ РЕЗУЛЬТАТ (не возобновляется)', {exact:false}).waitFor();
+   await legacyDetails.getByText('Legacy task <img src=x onerror=alert(1)>', {exact:false}).waitFor();
+   await legacyDetails.getByText('Historical child result <svg onload=alert(1)>', {exact:false}).waitFor();
+   assert.equal(await page.locator('#b1-history img').count(), 0, 'legacy trace text must not create HTML');
+   assert.equal(await page.locator('.desktop-nav [data-page=translator]').count(), 0,
+                'the separate LLM translator is not a Desktop section');
+   const defaultCapabilities = await api('capabilities');
+   assert.equal(defaultCapabilities.tools.length, 0, 'migrated legacy history must default to Chat');
+   assert.equal(defaultCapabilities.tools.includes('run_agent'), false);
+   const dictionaryStatus = await api('dictionary_status');
+   assert.equal(dictionaryStatus.dictionary.installed, false);
+   assert.equal(dictionaryStatus.dictionary.enabled, false);
+   await nav('modules');
+   await page.locator('.dictionary-card .dictionary-badge').getByText('НЕ УСТАНОВЛЕН', {exact:true}).waitFor();
+   const uninstalledContextMenu = await page.evaluate(() => {
+    const target = document.querySelector('#live-modules-manager .dictionary-card p');
+    const selection = window.getSelection();
+    const range = document.createRange(); range.selectNodeContents(target);
+    selection.removeAllRanges(); selection.addRange(range);
+    const event = new MouseEvent('contextmenu', {bubbles:true, cancelable:true, clientX:20, clientY:20});
+    const defaultAllowed = target.dispatchEvent(event);
+    const menuCreated = Boolean(document.querySelector('.dictionary-context-menu'));
+    selection.removeAllRanges(); return {defaultAllowed, menuCreated};
+   });
+   assert.equal(uninstalledContextMenu.defaultAllowed, true, 'without the optional module, the normal context menu must remain available');
+   assert.equal(uninstalledContextMenu.menuCreated, false, 'an uninstalled dictionary must not expose its context action');
+   await nav('chat');
+  }
   if (process.env.B21_PHASE === 'first') {
    // Independent widths and open state across sections, using actual keyboard resizers.
    await page.locator('.left-resize').focus(); await page.keyboard.press('ArrowRight');
@@ -181,43 +207,6 @@ function releaseSyntheticSubagent() {
    assert.match(await page.locator('#live-voice-audio').getAttribute('src'), /^blob:/);
    await page.waitForFunction(() => !document.querySelector('#live-voice-speak').disabled);
    await nav('chat');
-   await api('set_generation_options', {options:{stream:false}});
-   await page.locator('#b1-prompt').fill('synthetic subagent request');
-   await page.locator('#b1-composer button[type=submit]').click();
-   await page.waitForFunction(async () => {
-    const csrf=document.querySelector('meta[name=b1-csrf]').content;
-    const response=await fetch('/api/b1',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({action:'snapshot'})});
-    const data=await response.json();
-    return data.active?.tools?.some(tool=>tool.name==='run_agent'&&tool.status==='running');
-   }, null, {timeout:10000});
-   await nav('agents');
-   const activeSubagent = page.locator('#live-subagents-current .live-subagent-entry').first();
-   await activeSubagent.getByText('Synthetic task', {exact:false}).waitFor();
-   await activeSubagent.getByText('Субагент · Выполняется', {exact:true}).waitFor();
-   assert.equal(await page.locator('#live-subagents-current img').count(), 0, 'subagent task text must not create HTML');
-   await releaseSyntheticSubagent();
-   const completedSubagent = page.locator('#live-subagents-history .live-subagent-entry').first();
-   await completedSubagent.getByText('Синтетический отчёт субагента.', {exact:true}).waitFor();
-   assert.equal(await page.locator('#live-subagents-history img').count(), 0, 'subagent result must render as text');
-   await page.waitForFunction(async () => {
-    const csrf=document.querySelector('meta[name=b1-csrf]').content;
-    const response=await fetch('/api/b1',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({action:'snapshot'})});
-    const data=await response.json();
-    return !data.active && data.state.messages.some(message=>message.role==='assistant'&&message.content==='Synthetic parent final answer after subagent.');
-   }, null, {timeout:10000});
-   await api('set_generation_options', {options:{stream:true}});
-   const beforeTranslation = (await api('snapshot')).state.messages;
-   await nav('translator');
-   await page.locator('#live-translator').waitFor();
-   await page.locator('#live-translate-model').getByText('synthetic-b2-model', {exact:false}).waitFor();
-   await page.locator('#live-translate-text').fill('I feel blue today.');
-   await page.locator('#live-translate-context').fill('Mood idiom');
-   await page.locator('#live-translate-submit').click();
-   await page.locator('#live-translate-result').getByText('settings synthetic response', {exact:true}).waitFor();
-   await page.locator('#live-translate-status').getByText('Готово. Перевод выполнен локальной моделью.', {exact:true}).waitFor();
-   assert.deepEqual((await api('snapshot')).state.messages, beforeTranslation,
-                    'translation must not enter the selected chat history');
-   await nav('chat');
    const memoryBefore = await api('snapshot');
    const memorySession = memoryBefore.state.session_id;
    const contextSnapshot = await api('context', {session_id:memorySession});
@@ -279,8 +268,7 @@ function releaseSyntheticSubagent() {
    await page.locator('#live-search-diagnostics-data').getByText('поиск ещё не выполнялся', {exact:false}).waitFor();
    await page.locator('#live-search-diagnostics-refresh').click();
    assert.ok(searchDiagnosticRequests >= 2, 'opening and refreshing diagnostics should only read the local snapshot');
-   await page.locator('#live-reviewer-status').getByText('Включён в конфигурации', {exact:false}).waitFor();
-   await page.locator('#live-reviewer-status').getByText('synthetic-reviewer', {exact:false}).waitFor();
+   assert.equal(await page.locator('#live-reviewer-status').count(), 0, 'retired Reviewer controls must not be exposed');
    assert.equal(logRequests, 0, 'logs must not be loaded automatically');
    await page.locator('#live-log-load').click();
    await page.locator('#live-log-text').getByText('<img src=x onerror=alert(1)> synthetic log', {exact:true}).waitFor();
@@ -300,6 +288,11 @@ function releaseSyntheticSubagent() {
    await history(); await rename(a, 'Альфа vision');
    await page.locator('#live-history-new').click(); await page.locator('#b1-prompt').waitFor();
    const b = (await api('snapshot')).state.session_id; assert.notEqual(a,b);
+   await page.locator('[data-chat-mode="Agent"]').click();
+   await page.waitForFunction(() => document.querySelector('[data-chat-mode="Agent"]')?.getAttribute('aria-pressed') === 'true');
+   const newChatMode = await api('snapshot');
+   assert.equal(newChatMode.state.interaction_mode, 'Agent');
+   assert.ok(!(await api('capabilities')).tools.includes('run_agent'), 'retired delegation must never be offered in Agent mode');
    await history(); await rename(b, 'Бета проект');
    await page.locator('#live-history-search').fill('Альфа');
    assert.equal(await page.locator('.history-entry').count(), 1);
@@ -313,7 +306,8 @@ function releaseSyntheticSubagent() {
    assert.equal((await api('snapshot')).state.session_id,a);
    await api('set_generation_options', {options:{stream:false}});
    await nav('chat'); await send('vision browser request', 'settings synthetic response');
-   await page.locator('#b1-history .b1-message-details').last().getByText('Проверка Reviewer · не гарантия истинности', {exact:true}).waitFor();
+   assert.equal(await page.locator('#b1-history .b1-message-details').last().getByText(/Reviewer/).count(), 0,
+                'a fresh answer must not start the retired Reviewer');
    await nav('cost');
    await page.locator('#live-cost-prompt').getByText('4', {exact:true}).waitFor();
    await page.locator('#live-cost-completion').getByText('3', {exact:true}).waitFor();
@@ -331,7 +325,10 @@ function releaseSyntheticSubagent() {
    await page.locator('#live-files-list [data-workspace-file-path="browser-note.txt"]').click();
    await page.locator('#live-file-preview pre').getByText('WORKSPACE-PREVIEW-SENTINEL', {exact:true}).waitFor();
    await history(); await open(b);
-   assert.ok(!(await api('snapshot')).state.uploaded_files.some(f=>f.name === 'browser-image.png'));
+   const reopenedB = await api('snapshot');
+   assert.equal(reopenedB.state.interaction_mode, 'Agent', 'the per-chat mode must survive reopening');
+   assert.ok(!(await reopenedB.state.uploaded_files).some(f=>f.name === 'browser-image.png'));
+   await page.locator('#b1-migration-note').waitFor({state:'hidden'});
    await page.waitForFunction(id => document.querySelector('#live-files-list')?.dataset.sessionId === id, b);
    await page.locator('#live-files-refresh').click();
    assert.equal(await page.locator('#live-files-list [data-workspace-file-path="browser-note.txt"]').count(), 0,
@@ -373,6 +370,8 @@ function releaseSyntheticSubagent() {
    await page.locator('#live-voice-capability-status').getByText('Локальное распознавание и озвучка готовы.', {exact:true}).waitFor();
    assert.equal(await page.locator('#live-voice-speaker').inputValue(), 'synthetic-voice', 'selected speaker did not survive the browser/backend restart');
    await nav('chat');
+   const restartedSession = await api('snapshot');
+   assert.equal(restartedSession.state.interaction_mode, 'Agent', 'per-chat Agent mode must survive the backend restart');
    // Chat and settings retain independent geometry after backend/browser restart.
    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim()), '248px');
    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--right-width').trim()), '320px');

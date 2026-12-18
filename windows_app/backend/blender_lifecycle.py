@@ -38,6 +38,7 @@ class LocalBlenderLifecycle:
     def __init__(self, data_dir: Path | str, manager):
         self.data_dir = Path(data_dir).expanduser().resolve(strict=False)
         self.config_file = self.data_dir / "desktop_blender.json"
+        self.settings_file = self.data_dir / "desktop_blender_render_settings.json"
         self._manager = manager
         self._lock = threading.RLock()
         self._job: dict | None = None
@@ -103,6 +104,39 @@ class LocalBlenderLifecycle:
         finally:
             temporary.unlink(missing_ok=True)
         return {"executable": selected, "configured": True, "executable_exists": True}
+
+    def _read_render_settings(self) -> tuple[dict, bool]:
+        from blender_tools import DEFAULT_RENDER_SETTINGS, normalize_render_settings
+        defaults = normalize_render_settings(DEFAULT_RENDER_SETTINGS)
+        try:
+            if not self.settings_file.exists() and not self.settings_file.is_symlink():
+                return defaults, False
+            if not _plain_file(self.settings_file):
+                return defaults, True
+            raw = json.loads(self.settings_file.read_text(encoding="utf-8"))
+            return normalize_render_settings(raw), False
+        except (OSError, UnicodeError, ValueError, TypeError):
+            return defaults, True
+
+    def render_settings(self) -> dict:
+        return self._read_render_settings()[0]
+
+    def set_render_settings(self, value: dict) -> dict:
+        from blender_tools import normalize_render_settings
+        normalized = normalize_render_settings(value)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        if (self.settings_file.exists() or self.settings_file.is_symlink()) and not _plain_file(self.settings_file):
+            raise OSError("Файл настроек Blender недоступен или является ссылкой.")
+        temporary = self.settings_file.with_name(self.settings_file.name + "." + uuid.uuid4().hex + ".tmp")
+        try:
+            with temporary.open("x", encoding="utf-8") as stream:
+                json.dump(normalized, stream, ensure_ascii=False, sort_keys=True)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self.settings_file)
+        finally:
+            temporary.unlink(missing_ok=True)
+        return normalized
 
     def status(self, session_id: str) -> dict:
         with self._manager.lock:
