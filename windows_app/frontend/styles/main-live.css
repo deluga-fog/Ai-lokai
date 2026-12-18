@@ -88,3 +88,13 @@
 .is-live #live-file-preview { max-height:36vh; overflow:auto; overflow-wrap:anywhere; }
 .is-live #live-file-preview pre { white-space:pre-wrap; overflow-wrap:anywhere; background:#141a17; border:1px solid #313b35; border-radius:5px; padding:10px; font:11px/1.5 var(--mono); color:#c3cec6; }
 .is-live #live-files-status { color:#a9b8ad; font-size:11px; overflow-wrap:anywhere; }
+.is-live .live-translator .settings-card { max-width:900px; padding:22px; }
+.is-live #live-translator { display:grid; gap:12px; }
+.is-live #live-translator label { display:grid; gap:6px; color:#cbd9ce; }
+.is-live #live-translator textarea { width:100%; max-width:100%; min-width:0; resize:vertical; box-sizing:border-box; background:#141a17; color:#e0e9e2; border:1px solid #405047; border-radius:6px; padding:10px 11px; font:inherit; }
+.is-live #live-translator textarea:focus-visible { outline:2px solid #a7d8b3; outline-offset:2px; }
+.is-live #live-translator small, .is-live #live-translate-status { color:#a9b8ad; }
+.is-live .live-translate-actions, .is-live .live-translate-result-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.is-live .live-translate-result-head { justify-content:space-between; }
+.is-live #live-translate-result-wrap { margin-top:18px; border-top:1px solid #313b35; padding-top:12px; }
+.is-live #live-translate-result { max-height:45vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; background:#141a17; border:1px solid #313b35; border-radius:5px; padding:12px; color:#e0e9e2; }

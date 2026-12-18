@@ -20,6 +20,9 @@ export function liveTelemetry() {
 }
 export async function translateLive(text, context = '') {
   if (translationPending) throw new Error('Перевод уже выполняется.');
+  if (!online || !snapshot) throw new Error('Нет связи с локальным ядром. Дождитесь восстановления состояния.');
+  if (actionBusy || snapshot.active || snapshot.state?.busy || auxiliaryBusy() || uncertain())
+    throw new Error('Локальная модель занята или результат предыдущего действия ещё не подтверждён.');
   translationPending = true; notifyTelemetry();
   try {
     const result = await api('translate', {text, context});

@@ -885,7 +885,7 @@ document.addEventListener("change", (event) => {
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") closeModal();
   if (desktopLive && (event.ctrlKey || event.metaKey) && event.key === 'Enter' &&
-      event.target.matches('#live-translate-text,#live-translate-context')) {
+      event.target instanceof Element && event.target.matches('#live-translate-text,#live-translate-context')) {
     event.preventDefault(); document.getElementById('live-translator')?.requestSubmit(); return;
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "n") {
@@ -932,6 +932,28 @@ document.addEventListener("paste", (event) => {
 });
 if (desktopLive) restorePanels('chat');
 renderShell();
+
+document.addEventListener('submit', async event => {
+  const form = event.target;
+  if (!desktopLive || form.id !== 'live-translator') return;
+  event.preventDefault();
+  const text = String(form.elements.text.value || '').trim();
+  const context = String(form.elements.context.value || '').trim();
+  translatorDraftText = form.elements.text.value;
+  translatorDraftContext = form.elements.context.value;
+  if (!text || translationInFlight) return;
+  translatorResult = ''; translatorMessage = '';
+  translationInFlight = true; syncLiveTranslatorUi();
+  try {
+    const response = await translateLive(text, context);
+    translatorResult = typeof response?.translation === 'string' ? response.translation : '';
+    translatorMessage = translatorResult ? 'Готово. Перевод выполнен локальной моделью.' : 'Локальная модель не вернула перевод.';
+  } catch (error) {
+    translatorMessage = error?.message || 'Не удалось выполнить локальный перевод.';
+  } finally {
+    translationInFlight = false; syncLiveTranslatorUi();
+  }
+});
 
 document.addEventListener('submit', async event => {
   if (!desktopLive || event.target.id !== 'b2-limit') return;

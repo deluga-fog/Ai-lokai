@@ -19,6 +19,11 @@ const metadata = {
     "МОДЕЛИ И ПОДКЛЮЧЕНИЯ",
     "Библиотека GGUF и настройки запуска KoboldCpp.",
   ],
+  translator: [
+    "Переводчик",
+    "ЛОКАЛЬНЫЕ ИНСТРУМЕНТЫ",
+    "Перевод английского текста через локальный KoboldCpp.",
+  ],
   cloud: [
     "Облачные модели",
     "МОДЕЛИ И ПОДКЛЮЧЕНИЯ",
@@ -81,6 +86,7 @@ export function sectionPage(page) {
   const [title, kicker, description] = metadata[page] || metadata.diagnostics;
   let body = "";
   if (page === "settings") body = settings();
+  if (page === "translator") body = unavailable("Рабочий переводчик доступен в Desktop B1 через текущий локальный KoboldCpp; демо-режим не отправляет текст модели.");
   if (page === "modules")
     body = `<div class="notice-box"><strong>Только макет · ничего не установлено и не проверялось</strong><p>Выбор показывает будущий состав и не устанавливает, не отключает и не удаляет компоненты. Текстовый чат может обсуждать код без инструментов разработки.</p></div><div class="settings-card"><h2>Состав · пример</h2>${modulePicker(state.demoModules, state.demoProfile)}<button class="button-primary" data-action="preview-modules">Применить выбор к модели и показать меню</button> <button class="button-secondary" data-action="reset-module-preview">Показать все разделы</button></div>${moduleManager(state.demoModuleStates, state.demoProjects, state.demoProject, state.demoPermissions)}<div class="notice-box"><strong>Менеджер пакетов ещё не реализован</strong><p>Установка, обновление, проверка версий, поиск программ и удаление зависимостей недоступны. Пользовательские данные не затрагиваются.</p></div>`;
   if (page === "history")

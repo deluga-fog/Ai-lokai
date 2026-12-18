@@ -7,6 +7,7 @@ const items = [
   ["history", "history", "История чатов"],
   ["projects", "folder", "Проекты"],
   ["local", "chip", "Локальные модели"],
+  ["translator", "chat", "Переводчик"],
   ["cloud", "cloud", "Облачные модели"],
   ["blender", "cube", "Blender"],
   ["tools", "tool", "Инструменты"],

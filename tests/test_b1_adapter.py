@@ -419,6 +419,53 @@ class AdapterTests(unittest.TestCase):
             self.assertFalse(self.adapter.send('wrong-session', 'text')['ok'])
             readiness.assert_not_called()
 
+    def test_desktop_translate_uses_local_adapter_without_touching_chat_history(self):
+        import io
+        self.manager.base_url = 'http://127.0.0.1:5001/v1'
+        before = json.loads(json.dumps(self.manager.session['messages']))
+        response = io.BytesIO(json.dumps({'choices':[{'message':{'content':'сегодня мне грустно'}}]}).encode())
+        response.__enter__ = lambda: response
+        response.__exit__ = lambda *_args: None
+        with mock.patch.object(web_app.urllib.request, 'build_opener') as opener:
+            opener.return_value.open.return_value = response
+            result = self.adapter.translate('  I feel blue today.  ', '  Mood idiom  ')
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['translation'], 'сегодня мне грустно')
+        request = opener.return_value.open.call_args.args[0]
+        payload = json.loads(request.data)
+        self.assertEqual(request.full_url, 'http://127.0.0.1:5001/v1/chat/completions')
+        self.assertFalse(payload['stream'])
+        self.assertNotIn('tools', payload)
+        self.assertEqual(json.loads(payload['messages'][1]['content']),
+                         {'text':'I feel blue today.', 'context':'Mood idiom'})
+        self.assertEqual(self.manager.session['messages'], before, 'translation must not enter chat history')
+        self.assertFalse(self.manager.translation_busy)
+
+        self.manager.base_url = 'https://example.invalid/v1'
+        with mock.patch.object(self.manager, 'model_readiness') as readiness:
+            with mock.patch.object(web_app.urllib.request, 'build_opener') as opener:
+                remote = self.adapter.translate('hello')
+        self.assertFalse(remote['ok'])
+        self.assertEqual(remote['error']['code'], 'unavailable')
+        readiness.assert_not_called()
+        opener.assert_not_called()
+
+    def test_b1_watch_and_snapshots_include_translation_and_voice_busy_flags(self):
+        self.manager.translation_busy = True
+        self.manager.voice_busy = True
+        try:
+            watch = self.adapter.watch()
+            snapshot = self.adapter.snapshot()
+            state = self.adapter.state()['state']
+            self.assertTrue(watch['translation_busy'])
+            self.assertTrue(watch['voice_busy'])
+            for payload in (snapshot['state'], state):
+                self.assertTrue(payload['translation_busy'])
+                self.assertTrue(payload['voice_busy'])
+        finally:
+            self.manager.translation_busy = False
+            self.manager.voice_busy = False
+
     def test_vision_restriction_blocks_attached_image_before_provider_contact(self):
         import base64
         session = self.adapter.state()['state']['session_id']
