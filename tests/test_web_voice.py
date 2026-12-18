@@ -243,6 +243,30 @@ class WebVoiceProxyTests(unittest.TestCase):
         with self.assertRaises(web_app.ModelNotReady):
             manager.transcribe_voice(base64.b64encode(_minimal_wav()).decode("ascii"))
 
+    def test_voice_busy_lock_is_exclusive_and_visible_during_local_request(self):
+        manager = _manager()
+        observed = []
+
+        def fake_request(_url, _payload=None, timeout=web_app.VOICE_REQUEST_TIMEOUT):
+            observed.append(manager.voice_busy)
+            with self.assertRaisesRegex(RuntimeError, "текущего запроса"):
+                manager._claim_voice_operation()
+            return {"text": "занятие проверено"}
+
+        manager._voice_json_request = fake_request
+        result = manager.transcribe_voice(base64.b64encode(_minimal_wav()).decode("ascii"))
+        self.assertEqual(result["text"], "занятие проверено")
+        self.assertEqual(observed, [True])
+        self.assertFalse(manager.voice_busy)
+
+    def test_voice_claim_rejects_concurrent_chat_translation_or_voice_work(self):
+        for field in ("busy", "translation_busy", "voice_busy"):
+            manager = _manager()
+            setattr(manager, field, True)
+            with self.subTest(field=field), self.assertRaisesRegex(RuntimeError, "текущего запроса"):
+                manager._claim_voice_operation()
+            self.assertEqual(manager.voice_busy, field == "voice_busy")
+
     def test_voice_redirect_handler_does_not_create_a_request_to_remote_target(self):
         handler = web_app._VoiceNoRedirectHandler()
         request = web_app.urllib.request.Request("http://127.0.0.1:5001/v1/audio/speech")

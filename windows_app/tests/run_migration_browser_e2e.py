@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -20,10 +21,39 @@ from run_b21_settings_e2e import Provider, Server
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def synthetic_wav():
+    samples = bytes(3200)
+    sample_rate = 16000
+    return (b'RIFF' + struct.pack('<I', 36 + len(samples)) + b'WAVEfmt ' +
+            struct.pack('<IHHIIHH', 16, 1, 1, sample_rate, sample_rate * 2, 2, 16) +
+            b'data' + struct.pack('<I', len(samples)) + samples)
+
+
 class MigrationProvider(Provider):
+    def do_GET(self):
+        if self.path == '/api/extra/version':
+            self.respond(json.dumps({'version':'synthetic-voice', 'transcribe':True, 'tts':True}).encode(), 'application/json')
+        elif self.path == '/v1/audio/voices':
+            self.respond(json.dumps({'voices':[{'voice_id':'synthetic-voice'}]}).encode(), 'application/json')
+        else:
+            super().do_GET()
+
     def do_POST(self):
         body = self.rfile.read(int(self.headers['Content-Length']))
         payload = json.loads(body)
+        if self.path == '/api/extra/transcribe':
+            self.server.voice_transcriptions.append(payload)
+            self.respond(json.dumps({'text':'synthetic spoken query'}).encode(), 'application/json')
+            return
+        if self.path == '/v1/audio/speech':
+            self.server.voice_speech.append(payload)
+            wav = synthetic_wav()
+            self.send_response(200)
+            self.send_header('Content-Type', 'audio/wav')
+            self.send_header('Content-Length', str(len(wav)))
+            self.end_headers()
+            self.wfile.write(wav)
+            return
         if 'background browser stop' in json.dumps(payload.get('messages', [])):
             self.server.inputs.append(payload)
             self.send_response(200)
@@ -68,6 +98,8 @@ def main():
                 raise RuntimeError(f'Port {port} is already occupied; do not stop unrelated processes.')
     provider = Server(('127.0.0.1', 5001), MigrationProvider)
     provider.inputs = []
+    provider.voice_transcriptions = []
+    provider.voice_speech = []
     provider.slow_started = threading.Event()
     provider.slow_release = threading.Event()
     reviewer = Server(('127.0.0.1', 5002), ReviewerProvider)
@@ -139,6 +171,15 @@ def main():
                     except subprocess.TimeoutExpired:
                         proc.kill()
                         proc.wait(timeout=5)
+            assert len(provider.voice_transcriptions) == 1, provider.voice_transcriptions
+            transcription = provider.voice_transcriptions[0]
+            audio_bytes = base64.b64decode(transcription['audio_data'], validate=True)
+            assert audio_bytes[:4] == b'RIFF' and audio_bytes[8:12] == b'WAVE'
+            assert transcription.get('langcode') == 'ru' and transcription.get('suppress_non_speech') is True
+            assert len(provider.voice_speech) == 1, provider.voice_speech
+            speech = provider.voice_speech[0]
+            assert speech.get('input') == 'Synthetic local speech.' and speech.get('voice') == 'synthetic-voice', speech
+            assert speech.get('language') == 'ru' and speech.get('response_format') == 'wav', speech
             vision_payloads = []
             policy_payloads = []
             translation_payloads = []
@@ -174,7 +215,7 @@ def main():
             assert {path.name for path in existing_models.iterdir()} == {
                 'existing-Q4.gguf', 'mmproj-existing-F16.gguf'}, 'selection wrote files into the existing models folder'
             assert not (models / external_model.name).exists(), 'selecting an existing model copied it into Desktop data'
-            print('Migration browser tests: external GGUF folder selected read-only without copying, invalid-catalog rejection, mocked planner UI, translation, vision, synthetic reviewer, policy, usage, persistence and workspace retention OK')
+            print('Migration browser tests: external GGUF folder selected read-only without copying; synthetic local voice permission denial, capture/transcription/manual draft insertion/playback, invalid-catalog rejection, mocked planner UI, translation, vision, reviewer, policy, usage, persistence and workspace retention OK')
     finally:
         provider.shutdown()
         reviewer.shutdown()

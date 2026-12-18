@@ -45,8 +45,10 @@ class DesktopNativeApi:
         if window is None or dialog is None:
             return ''
         try:
-            selected = window.create_file_dialog(dialog)
-            return str(selected[0]) if selected else ''
+            selected = window.create_file_dialog(dialog, allow_multiple=False)
+            if isinstance(selected, (list, tuple)):
+                selected = selected[0] if selected else ''
+            return str(selected) if selected else ''
         except Exception:
             return ''
 

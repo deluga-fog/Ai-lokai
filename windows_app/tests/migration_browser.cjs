@@ -10,6 +10,27 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
   const page = context.pages()[0] || await context.newPage();
   const browserDiagnostics = attachBrowserDiagnostics(page, 'migration e2e');
   const assertNoBrowserErrors = stage => browserDiagnostics.assertClean(stage);
+  await page.addInitScript(() => {
+   window.__voiceTrackStops = 0;
+   const samples = new Int16Array(1600), bytes = new ArrayBuffer(44 + samples.byteLength), view = new DataView(bytes);
+   const write = (offset, text) => { for (let i=0;i<text.length;i++) view.setUint8(offset+i,text.charCodeAt(i)); };
+   write(0,'RIFF'); view.setUint32(4,36+samples.byteLength,true); write(8,'WAVE'); write(12,'fmt ');
+   view.setUint32(16,16,true); view.setUint16(20,1,true); view.setUint16(22,1,true); view.setUint32(24,16000,true);
+   view.setUint32(28,32000,true); view.setUint16(32,2,true); view.setUint16(34,16,true); write(36,'data');
+   view.setUint32(40,samples.byteLength,true); new Uint8Array(bytes,44).set(new Uint8Array(samples.buffer));
+   window.__voicePermissionDenied = false;
+   Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:async()=>{
+    if(window.__voicePermissionDenied) throw new DOMException('Synthetic microphone permission denied','NotAllowedError');
+    return {getTracks:()=>[{stop:()=>window.__voiceTrackStops++}]};
+   }}});
+   class SyntheticRecorder {
+    static isTypeSupported(){return false;}
+    constructor(){this.state='inactive';this.mimeType='audio/wav';this.ondataavailable=null;this.onstop=null;}
+    start(){this.state='recording';}
+    stop(){this.state='inactive';queueMicrotask(()=>{this.ondataavailable?.({data:new Blob([bytes],{type:'audio/wav'})});this.onstop?.();});}
+   }
+   Object.defineProperty(window,'MediaRecorder',{configurable:true,value:SyntheticRecorder});
+  });
   await page.goto('http://127.0.0.1:18765/desktop/', {waitUntil:'load'});
   await page.waitForTimeout(100);
   assertNoBrowserErrors('initial Desktop load');
@@ -118,6 +139,37 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await page.locator('#live-local-plan-result').getByText('не измерена', {exact:false}).first().waitFor();
    assert.deepEqual(syntheticPlannerCalls, [{name:'fixture-ui-only.gguf',context_tokens:4096}]);
    await page.unroute('**/api/b1');
+   const beforeVoiceMessages = (await api('snapshot')).state.messages;
+   await nav('voice');
+   await page.locator('#live-voice-capability-status').getByText('Локальное распознавание и озвучка готовы.', {exact:true}).waitFor();
+   await page.locator('#live-voice-speaker').selectOption('synthetic-voice');
+   await page.locator('#live-voice-text').fill('Synthetic local speech.');
+   await page.locator('#live-voice-transcript').fill('Older editable draft');
+   await page.evaluate(() => { window.__voicePermissionDenied = true; });
+   await page.locator('#live-voice-record').click();
+   await page.locator('#live-voice-record-status').getByText('Нет разрешения на микрофон.', {exact:false}).waitFor();
+   assert.equal(await page.locator('#live-voice-record-status').evaluate(node => node.classList.contains('error')), true);
+   await page.evaluate(() => { window.__voicePermissionDenied = false; });
+   await page.locator('#live-voice-record').click();
+   await page.locator('#live-voice-record-status').getByText('Запись…', {exact:false}).waitFor();
+   assert.equal(await page.locator('#live-voice-speak').isDisabled(), true, 'TTS must stay disabled while recording is active');
+   assert.equal(await page.locator('#live-voice-use-transcript').isDisabled(), true, 'transcript insertion must stay disabled while recording');
+   await page.locator('#live-voice-record').click();
+   await page.waitForFunction(() => document.querySelector('#live-voice-transcript')?.value === 'synthetic spoken query');
+   assert.equal(await page.evaluate(() => window.__voiceTrackStops), 1, 'microphone tracks were not released after recording');
+   await page.locator('#live-voice-use-transcript').click();
+   assert.equal(await page.locator('#b1-prompt').inputValue(), 'synthetic spoken query');
+   assert.deepEqual((await api('snapshot')).state.messages, beforeVoiceMessages,
+                    'recognized text must enter only the draft and must not be sent to chat automatically');
+   await nav('voice');
+   await page.locator('#live-voice-capability-status').getByText('Локальное распознавание и озвучка готовы.', {exact:true}).waitFor();
+   assert.equal(await page.locator('#live-voice-speaker').inputValue(), 'synthetic-voice', 'speaker selection was lost before TTS');
+   await page.locator('#live-voice-text').fill('Synthetic local speech.');
+   await page.locator('#live-voice-speak').click();
+   await page.locator('#live-voice-audio').waitFor({state:'visible'});
+   await page.locator('#live-voice-speech-status').getByText(/Аудио готово/).waitFor();
+   assert.match(await page.locator('#live-voice-audio').getAttribute('src'), /^blob:/);
+   await page.waitForFunction(() => !document.querySelector('#live-voice-speak').disabled);
    const beforeTranslation = (await api('snapshot')).state.messages;
    await nav('translator');
    await page.locator('#live-translator').waitFor();
@@ -223,6 +275,10 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
   } else {
    const state = await page.evaluate(() => JSON.parse(localStorage.getItem('migration-e2e-fixture')));
    assert.ok(state);
+   await nav('voice');
+   await page.locator('#live-voice-capability-status').getByText('Локальное распознавание и озвучка готовы.', {exact:true}).waitFor();
+   assert.equal(await page.locator('#live-voice-speaker').inputValue(), 'synthetic-voice', 'selected speaker did not survive the browser/backend restart');
+   await nav('chat');
    // Chat and settings retain independent geometry after backend/browser restart.
    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim()), '248px');
    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--right-width').trim()), '320px');

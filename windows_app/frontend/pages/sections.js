@@ -24,6 +24,11 @@ const metadata = {
     "ЛОКАЛЬНЫЕ ИНСТРУМЕНТЫ",
     "Перевод английского текста через локальный KoboldCpp.",
   ],
+  voice: [
+    "Голос",
+    "ЛОКАЛЬНЫЕ ИНСТРУМЕНТЫ",
+    "Распознавание и озвучка через текущий локальный KoboldCpp.",
+  ],
   cloud: [
     "Облачные модели",
     "МОДЕЛИ И ПОДКЛЮЧЕНИЯ",
@@ -87,6 +92,7 @@ export function sectionPage(page) {
   let body = "";
   if (page === "settings") body = settings();
   if (page === "translator") body = unavailable("Рабочий переводчик доступен в Desktop B1 через текущий локальный KoboldCpp; демо-режим не отправляет текст модели.");
+  if (page === "voice") body = unavailable("Распознавание речи и синтез доступны только в подключённом Desktop B1 с локальным KoboldCpp; микрофон и аудио демо-режим не использует.");
   if (page === "modules")
     body = `<div class="notice-box"><strong>Только макет · ничего не установлено и не проверялось</strong><p>Выбор показывает будущий состав и не устанавливает, не отключает и не удаляет компоненты. Текстовый чат может обсуждать код без инструментов разработки.</p></div><div class="settings-card"><h2>Состав · пример</h2>${modulePicker(state.demoModules, state.demoProfile)}<button class="button-primary" data-action="preview-modules">Применить выбор к модели и показать меню</button> <button class="button-secondary" data-action="reset-module-preview">Показать все разделы</button></div>${moduleManager(state.demoModuleStates, state.demoProjects, state.demoProject, state.demoPermissions)}<div class="notice-box"><strong>Менеджер пакетов ещё не реализован</strong><p>Установка, обновление, проверка версий, поиск программ и удаление зависимостей недоступны. Пользовательские данные не затрагиваются.</p></div>`;
   if (page === "history")
