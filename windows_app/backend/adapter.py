@@ -12,7 +12,6 @@ import math
 import os
 import re
 import stat
-import struct
 import sys
 from pathlib import Path
 from typing import Any
@@ -386,83 +385,121 @@ class BackendAdapter:
     def _local_model_inventory(self):
         """Read the top level of the explicitly selected model directory."""
         import pick_model
+        from windows_app.backend.model_lifecycle import _path_identity, inspect_gguf_file
 
         lifecycle = self._model_lifecycle()
         directory = lifecycle.models_directory()
         max_entries = 5000
         max_files = 1000
         max_ignored = 100
+        reparse_flag = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+
+        def empty_inventory(directory_exists, error=None):
+            result = {'directory_exists': directory_exists, 'models': [], 'projectors': [],
+                      'ignored': [], 'ignored_count': 0, 'ignored_by_reason': {},
+                      'diagnostics_truncated': False, 'scanned_entries': 0, 'truncated': False,
+                      'last_selected_name': '', 'models_directory': str(directory),
+                      'scope': 'selected_local_models_directory', 'read_only': True}
+            if error:
+                result['directory_error'] = error
+            return result
+
+        def io_error(exc):
+            if isinstance(exc, FileNotFoundError):
+                reason, diagnostic = 'disappeared', 'Папка исчезла или была переименована.'
+            elif isinstance(exc, PermissionError) or getattr(exc, 'winerror', None) == 5:
+                reason, diagnostic = 'access_denied', 'Нет доступа к папке; проверьте ACL и блокировку.'
+            else:
+                reason, diagnostic = 'io_error', 'Не удалось безопасно прочитать папку.'
+            return {'reason': reason, 'diagnostic': diagnostic,
+                    'system_error': {key: value for key, value in
+                                     (('errno', getattr(exc, 'errno', None)),
+                                      ('winerror', getattr(exc, 'winerror', None)))
+                                     if isinstance(value, int)}}
+
         try:
             root_stat = directory.stat(follow_symlinks=False)
         except FileNotFoundError:
-            return {'directory_exists': False, 'models': [], 'projectors': [], 'ignored': [],
-                    'ignored_count': 0, 'scanned_entries': 0, 'truncated': False,
-                    'last_selected_name': '', 'models_directory': str(directory),
-                    'scope': 'selected_local_models_directory', 'read_only': True}
-        reparse_flag = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+            return empty_inventory(False)
+        except OSError as exc:
+            return empty_inventory(True, io_error(exc))
         if (not stat.S_ISDIR(root_stat.st_mode)
                 or getattr(root_stat, 'st_file_attributes', 0) & reparse_flag):
-            raise ValueError('model directory is not a plain directory')
+            return empty_inventory(True, {'reason': 'reparse_point_or_not_directory',
+                                          'diagnostic': 'Выбранный путь больше не является обычной папкой; сканирование остановлено.'})
+        root_identity = _path_identity(directory, root_stat)
+        if root_identity is None:
+            return empty_inventory(True, {'reason': 'identity_unavailable',
+                                          'diagnostic': 'ОС не предоставила надёжный ID папки; сканирование остановлено.'})
 
         models, projectors, ignored = [], [], []
         ignored_count = 0
+        ignored_by_reason = {}
         scanned = 0
         truncated = False
+        scan_error = None
+
+        def record_ignored(name, inspection):
+            nonlocal ignored_count
+            ignored_count += 1
+            reason = str(inspection.get('reason') or 'io_error')
+            ignored_by_reason[reason] = ignored_by_reason.get(reason, 0) + 1
+            if len(ignored) < max_ignored:
+                item = {'name': name, 'size_bytes': inspection.get('size_bytes'),
+                        'reason': reason, 'diagnostic': str(inspection.get('diagnostic') or 'Файл не прошёл проверку.')}
+                if inspection.get('version') is not None:
+                    item['version'] = inspection['version']
+                if inspection.get('system_error'):
+                    item['system_error'] = inspection['system_error']
+                ignored.append(item)
+
         try:
             listing = os.scandir(directory)
-        except FileNotFoundError:
-            return {'directory_exists': False, 'models': [], 'projectors': [], 'ignored': [],
-                    'ignored_count': 0, 'scanned_entries': 0, 'truncated': False,
-                    'last_selected_name': '', 'models_directory': str(directory),
-                    'scope': 'selected_local_models_directory', 'read_only': True}
+        except OSError as exc:
+            return empty_inventory(True, io_error(exc))
         with listing:
-            for entry in listing:
-                if scanned >= max_entries or len(models) + len(projectors) >= max_files:
-                    truncated = True
-                    break
-                scanned += 1
-                name = entry.name
-                if not BackendAdapter._safe_local_gguf_name(name):
-                    continue
-                try:
-                    file_stat = entry.stat(follow_symlinks=False)
-                except OSError:
-                    continue
-                if (not stat.S_ISREG(file_stat.st_mode)
-                        or getattr(file_stat, 'st_file_attributes', 0) & reparse_flag):
-                    continue
-                path = directory / name
-                if file_stat.st_size <= 0:
-                    reason, version = 'empty', None
-                else:
-                    try:
-                        with path.open('rb') as stream:
-                            opened = os.fstat(stream.fileno())
-                            if (opened.st_dev, opened.st_ino) != (file_stat.st_dev, file_stat.st_ino):
-                                continue
-                            header = stream.read(8)
-                    except OSError:
+            try:
+                for entry in listing:
+                    if scanned >= max_entries or len(models) + len(projectors) >= max_files:
+                        truncated = True
+                        break
+                    scanned += 1
+                    name = entry.name
+                    if not isinstance(name, str) or not name.casefold().endswith('.gguf'):
                         continue
-                    if header[:4] != b'GGUF' or len(header) < 8:
-                        reason, version = 'invalid_header', None
+                    if not BackendAdapter._safe_local_gguf_name(name):
+                        record_ignored(name, {'reason': 'unsafe_name',
+                                              'diagnostic': 'Имя файла небезопасно для запуска; файл не открывался.'})
+                        continue
+                    # Do not use DirEntry.stat here: on some Windows 11 / CPython
+                    # 3.11 filesystems it returns st_ino == 0.  inspect_gguf_file
+                    # uses a fresh no-follow path stat and checks the opened handle.
+                    inspection = inspect_gguf_file(directory / name)
+                    if not inspection.get('valid'):
+                        record_ignored(name, inspection)
+                        continue
+                    version = int(inspection['version'])
+                    item = {'name': name, 'size_bytes': int(inspection['size_bytes']),
+                            'gguf_version': version, 'metadata_supported': version in (2, 3)}
+                    if pick_model.is_mmproj_file(name):
+                        projectors.append(item)
                     else:
-                        version = struct.unpack('<I', header[4:8])[0]
-                        if version < 1:
-                            reason = 'unsupported_version'
-                        else:
-                            reason = ''
-                if reason:
-                    ignored_count += 1
-                    if len(ignored) < max_ignored:
-                        ignored.append({'name': name, 'size_bytes': file_stat.st_size,
-                                        'reason': reason, 'version': version})
-                    continue
-                item = {'name': name, 'size_bytes': file_stat.st_size, 'gguf_version': version,
-                        'metadata_supported': version in (2, 3)}
-                if pick_model.is_mmproj_file(name):
-                    projectors.append(item)
-                else:
-                    models.append(item)
+                        models.append(item)
+            except OSError as exc:
+                scan_error = io_error(exc)
+
+        try:
+            root_after = directory.stat(follow_symlinks=False)
+            after_identity = _path_identity(directory, root_after)
+        except OSError:
+            root_after = None
+            after_identity = None
+        if (root_after is None or not stat.S_ISDIR(root_after.st_mode)
+                or getattr(root_after, 'st_file_attributes', 0) & reparse_flag
+                or after_identity is None or after_identity != root_identity):
+            return empty_inventory(True, {'reason': 'identity_mismatch',
+                                          'diagnostic': 'Папка изменилась во время сканирования; результаты отброшены.'})
+
         models.sort(key=lambda item: item['name'].casefold())
         projectors.sort(key=lambda item: item['name'].casefold())
         ignored.sort(key=lambda item: item['name'].casefold())
@@ -506,12 +543,17 @@ class BackendAdapter:
             item['has_matching_projector'] = pick_model._mmproj_key(item['name']) in projector_keys
             item['default_context_tokens'] = (last_context if last_context is not None else
                                               (2048 if pick_model.is_big(Path(item['name'])) else 8192))
-        return {'directory_exists': True, 'models': models, 'projectors': projectors,
-                'ignored': ignored, 'ignored_count': ignored_count,
-                'scanned_entries': scanned, 'truncated': truncated,
-                'last_selected_name': last_selected,
-                'models_directory': str(directory), 'launch_options': lifecycle.launch_options(),
-                'scope': 'selected_local_models_directory', 'read_only': True}
+        result = {'directory_exists': True, 'models': models, 'projectors': projectors,
+                  'ignored': ignored, 'ignored_count': ignored_count,
+                  'ignored_by_reason': dict(sorted(ignored_by_reason.items())),
+                  'diagnostics_truncated': ignored_count > len(ignored),
+                  'scanned_entries': scanned, 'truncated': truncated,
+                  'last_selected_name': last_selected,
+                  'models_directory': str(directory), 'launch_options': lifecycle.launch_options(),
+                  'scope': 'selected_local_models_directory', 'read_only': True}
+        if scan_error:
+            result['scan_error'] = scan_error
+        return result
 
     def local_models(self):
         return _model_call(lambda: _ok(**self._local_model_inventory()))

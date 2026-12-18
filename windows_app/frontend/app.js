@@ -600,11 +600,23 @@ async function mountLiveLocalModels() {
       ? `${models.length} файлов-кандидатов с GGUF-заголовком · ${projectors.length} mmproj · просмотрено записей: ${catalog.scanned_entries}${catalog.truncated ? ' · список ограничен' : ''}`
       : 'Выбранная папка отсутствует; сканер ничего не создавал.';
     status.textContent = `${summary}${catalog.models_directory ? ` · ${catalog.models_directory}` : ''}`;
+    if (catalog.directory_error) {
+      status.textContent += ` · ${catalog.directory_error.diagnostic || 'Папка недоступна; проверьте разрешения и тип пути.'}`;
+    }
+    if (catalog.scan_error) {
+      status.textContent += ` · Сканирование остановлено: ${catalog.scan_error.diagnostic || 'ошибка чтения папки.'}`;
+    }
     if (!models.length) status.textContent += ' · подходящие GGUF не найдены.';
     if (catalog.ignored_count) {
-      const reasons = {empty:'пустой файл', invalid_header:'не GGUF или заголовок повреждён', unsupported_version:'некорректная версия GGUF'};
-      status.textContent += ` Исключено файлов: ${catalog.ignored_count}.`;
-      details.insertAdjacentHTML('beforeend', `<ul class="local-models-ignored">${ignored.slice(0, 8).map(item => `<li>${escapeHtml(item.name)} — ${escapeHtml(reasons[item.reason] || 'не удалось проверить')}</li>`).join('')}${catalog.ignored_count > ignored.length ? '<li>Остальные пропущенные файлы скрыты.</li>' : ''}</ul>`);
+      const labels = {empty:'пусто', invalid_header:'заголовок повреждён', unsupported_version:'версия GGUF 0',
+        access_denied:'нет доступа', disappeared:'файл исчез', io_error:'ошибка чтения',
+        not_regular:'не обычный файл', reparse_point:'ссылка/reparse point',
+        identity_mismatch:'подмена пути', identity_unavailable:'ID недоступен',
+        changed_during_scan:'изменился при проверке', unsafe_name:'небезопасное имя'};
+      const summaryByReason = Object.entries(catalog.ignored_by_reason || {})
+        .map(([reason, count]) => `${labels[reason] || reason}: ${Number(count)}`).join(', ');
+      status.textContent += ` Исключено файлов: ${catalog.ignored_count}${summaryByReason ? ` (${summaryByReason})` : ''}.`;
+      details.insertAdjacentHTML('beforeend', `<section class="local-models-ignored"><h4>Диагностика исключённых GGUF</h4><ul>${ignored.map(item => `<li><strong>${escapeHtml(item.name)}</strong> — ${escapeHtml(item.diagnostic || labels[item.reason] || 'не удалось проверить')}</li>`).join('')}${catalog.diagnostics_truncated ? '<li>Показаны первые файлы; диагностика ограничена защитным лимитом.</li>' : ''}</ul></section>`);
     }
     if (projectors.length) {
       details.insertAdjacentHTML('beforeend', `<p>Проекторы mmproj: ${projectors.map(item => `${escapeHtml(item.name)} (${formatWorkspaceFileSize(item.size_bytes)})`).join(', ')}</p>`);

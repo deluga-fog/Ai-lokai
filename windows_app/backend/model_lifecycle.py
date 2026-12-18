@@ -6,6 +6,7 @@ while this object still holds the Popen handle that launched it.
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,313 @@ PRIMARY_PORT = 5001
 STARTUP_TIMEOUT_SECONDS = 360
 _MAX_SETTINGS_BYTES = 8192
 _REPARSE_FLAG = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+_FILE_ATTRIBUTE_DIRECTORY = 0x10
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+_FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+_FILE_FLAG_SEQUENTIAL_SCAN = 0x08000000
+_GENERIC_READ = 0x80000000
+_FILE_READ_ATTRIBUTES = 0x0080
+_FILE_SHARE_READ = 0x00000001
+_FILE_SHARE_WRITE = 0x00000002
+_FILE_SHARE_DELETE = 0x00000004
+_OPEN_EXISTING = 3
+
+
+def _stat_identity(info) -> tuple[int, int] | None:
+    """Return an OS file identity only when the stat API supplied one.
+
+    Windows CPython 3.11's ``DirEntry.stat`` can report a zero inode for some
+    entries even though an opened descriptor has a real file ID.  The caller
+    must not compare such a sentinel and must not silently treat it as a match.
+    """
+    try:
+        device, inode = int(info.st_dev), int(info.st_ino)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None
+    return (device, inode) if inode else None
+
+
+def _windows_api():
+    """CreateFile/GetFileInformation bindings, imported lazily on Windows."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    create_file = kernel.CreateFileW
+    create_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                            wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                            wintypes.HANDLE]
+    create_file.restype = wintypes.HANDLE
+
+    class FILETIME(ctypes.Structure):
+        _fields_ = [('low', wintypes.DWORD), ('high', wintypes.DWORD)]
+
+    class BY_HANDLE_FILE_INFORMATION(ctypes.Structure):
+        _fields_ = [('attributes', wintypes.DWORD), ('creation', FILETIME),
+                    ('access', FILETIME), ('write', FILETIME),
+                    ('volume', wintypes.DWORD), ('size_high', wintypes.DWORD),
+                    ('size_low', wintypes.DWORD), ('links', wintypes.DWORD),
+                    ('index_high', wintypes.DWORD), ('index_low', wintypes.DWORD)]
+
+    get_info = kernel.GetFileInformationByHandle
+    get_info.argtypes = [wintypes.HANDLE, ctypes.POINTER(BY_HANDLE_FILE_INFORMATION)]
+    get_info.restype = wintypes.BOOL
+
+    class FILE_ID_128(ctypes.Structure):
+        _fields_ = [('identifier', ctypes.c_ubyte * 16)]
+
+    class FILE_ID_INFO(ctypes.Structure):
+        _fields_ = [('volume', ctypes.c_uint64), ('file_id', FILE_ID_128)]
+
+    get_info_ex = kernel.GetFileInformationByHandleEx
+    get_info_ex.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    get_info_ex.restype = wintypes.BOOL
+    return ctypes, kernel, create_file, get_info, get_info_ex, BY_HANDLE_FILE_INFORMATION, FILE_ID_INFO
+
+
+def _windows_extended_path(path: Path) -> str:
+    raw = os.path.abspath(os.fspath(path))
+    if raw.startswith('\\\\?\\'):
+        return raw
+    if raw.startswith('\\\\'):
+        return '\\\\?\\UNC\\' + raw[2:]
+    return '\\\\?\\' + raw
+
+
+def _windows_open_handle(path: Path, *, access: int, read_content: bool):
+    """Open a Windows path without following its final symlink/reparse point."""
+    import ctypes
+
+    ctypes_mod, kernel, create_file, _get_info, _get_info_ex, _by_handle, _file_id = _windows_api()
+    flags = _FILE_FLAG_OPEN_REPARSE_POINT | _FILE_FLAG_BACKUP_SEMANTICS
+    if read_content:
+        flags |= _FILE_FLAG_SEQUENTIAL_SCAN
+    handle = create_file(_windows_extended_path(path), access,
+                         _FILE_SHARE_READ | _FILE_SHARE_WRITE | _FILE_SHARE_DELETE,
+                         None, _OPEN_EXISTING, flags, None)
+    invalid = ctypes.c_void_p(-1).value
+    handle_value = handle if isinstance(handle, int) else getattr(handle, 'value', None)
+    if handle_value is None or handle_value == invalid:
+        error = ctypes.get_last_error()
+        raise ctypes.WinError(error)
+    if not read_content:
+        return handle_value, ctypes_mod, kernel
+    try:
+        import msvcrt
+        flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0)
+        fd = msvcrt.open_osfhandle(int(handle_value), flags)
+        return os.fdopen(fd, 'rb')
+    except Exception:
+        kernel.CloseHandle(handle_value)
+        raise
+
+
+def _windows_handle_file_info(handle) -> dict | None:
+    """Read reparse attributes and a nonzero volume/file ID from a Win32 handle."""
+    ctypes, kernel, _create, get_info, get_info_ex, BY_HANDLE, FILE_ID = _windows_api()
+    basic = BY_HANDLE()
+    if not get_info(handle, ctypes.byref(basic)):
+        error = ctypes.get_last_error()
+        raise ctypes.WinError(error)
+    identity = None
+    # FILE_ID_INFO is supported on current Windows and preserves IDs that do
+    # not fit in the legacy 64-bit nFileIndex fields.
+    extended = FILE_ID()
+    if get_info_ex(handle, 18, ctypes.byref(extended), ctypes.sizeof(extended)):
+        raw_id = bytes(extended.file_id.identifier)
+        if any(raw_id):
+            identity = (int(extended.volume), raw_id)
+    if identity is None:
+        file_id = (int(basic.index_high) << 32) | int(basic.index_low)
+        if file_id:
+            identity = (int(basic.volume), file_id)
+    return {'identity': identity, 'attributes': int(basic.attributes)}
+
+
+def _windows_identity_from_path(path: Path) -> tuple | None:
+    """Get the ID of the path object itself, opening reparse points, not targets."""
+    import ctypes
+
+    handle, _ctypes, kernel = _windows_open_handle(path, access=_FILE_READ_ATTRIBUTES,
+                                                    read_content=False)
+    try:
+        result = _windows_handle_file_info(handle)
+        if result['attributes'] & _FILE_ATTRIBUTE_REPARSE_POINT:
+            return None
+        return result['identity']
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _windows_identity_from_fd(fd: int) -> tuple | None:
+    import ctypes
+    import msvcrt
+
+    _ctypes, kernel, _create, _get_info, _get_info_ex, _by_handle, _file_id = _windows_api()
+    handle = msvcrt.get_osfhandle(fd)
+    result = _windows_handle_file_info(handle)
+    if result['attributes'] & _FILE_ATTRIBUTE_REPARSE_POINT:
+        return None
+    return result['identity']
+
+
+def _path_identity(path: Path, info, *, platform: str | None = None) -> tuple | None:
+    identity = _stat_identity(info)
+    if identity is not None:
+        return identity
+    if (os.name if platform is None else platform) == 'nt':
+        try:
+            return _windows_identity_from_path(path)
+        except OSError:
+            return None
+    return None
+
+
+def _same_path_descriptor_identity(path: Path, path_info, opened_info, fd: int,
+                                   *, platform: str | None = None) -> bool | None:
+    """Compare a non-following path stat to the descriptor, with Win32 file-ID fallback.
+
+    ``None`` means neither the stat APIs nor the native fallback yielded a
+    trustworthy identity.  Callers must fail closed for that case.
+    """
+    platform = os.name if platform is None else platform
+    path_id, descriptor_id = _stat_identity(path_info), _stat_identity(opened_info)
+    if path_id is not None and descriptor_id is not None:
+        return path_id == descriptor_id
+    if platform == 'nt':
+        try:
+            path_id = _windows_identity_from_path(path)
+            descriptor_id = _windows_identity_from_fd(fd)
+        except OSError:
+            return None
+        if path_id is not None and descriptor_id is not None:
+            return path_id == descriptor_id
+    return None
+
+
+def _open_plain_file(path: Path):
+    """Open a file read-only without following a final symlink when possible."""
+    if os.name == 'nt':
+        return _windows_open_handle(path, access=_GENERIC_READ, read_content=True)
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0)
+    nofollow = getattr(os, 'O_NOFOLLOW', None)
+    if nofollow is not None:
+        flags |= nofollow
+    fd = os.open(path, flags)
+    try:
+        return os.fdopen(fd, 'rb')
+    except Exception:
+        os.close(fd)
+        raise
+
+
+def _system_error_code(exc: OSError) -> dict:
+    result = {}
+    if isinstance(getattr(exc, 'errno', None), int):
+        result['errno'] = exc.errno
+    if isinstance(getattr(exc, 'winerror', None), int):
+        result['winerror'] = exc.winerror
+    return result
+
+
+def _gguf_error_reason(exc: OSError) -> str:
+    if isinstance(exc, FileNotFoundError):
+        return 'disappeared'
+    if isinstance(exc, PermissionError) or exc.errno in (errno.EACCES, errno.EPERM) or getattr(exc, 'winerror', None) == 5:
+        return 'access_denied'
+    return 'io_error'
+
+
+def _gguf_result(reason: str = '', *, size_bytes: int | None = None,
+                 version: int | None = None, system_error: dict | None = None) -> dict:
+    messages = {
+        '': 'Заголовок GGUF прочитан; путь и открытый файл совпадают.',
+        'empty': 'Файл пустой; модель ещё не загружена или запись не завершена.',
+        'invalid_header': 'Первые 8 байт не образуют корректный заголовок GGUF.',
+        'unsupported_version': 'В заголовке указана недопустимая версия GGUF (0).',
+        'access_denied': 'Нет разрешения прочитать файл; проверьте ACL и блокировку.',
+        'disappeared': 'Файл исчез или был переименован во время проверки.',
+        'io_error': 'Windows не смог прочитать файл; проверьте диск, ACL и занятость.',
+        'not_regular': 'Это не обычный файл GGUF.',
+        'reparse_point': 'Ссылка или reparse point запрещён; файл не открывался.',
+        'identity_mismatch': 'Путь был подменён: открытый файл не совпал с объектом пути.',
+        'identity_unavailable': 'ОС не предоставила надёжный ID файла; проверка остановлена.',
+        'changed_during_scan': 'Файл или путь изменился во время проверки; обновите каталог.',
+    }
+    result = {'valid': not reason, 'reason': reason, 'diagnostic': messages.get(reason, 'Файл не прошёл проверку.')}
+    if size_bytes is not None:
+        result['size_bytes'] = max(0, int(size_bytes))
+    if version is not None:
+        result['version'] = int(version)
+    if system_error:
+        result['system_error'] = system_error
+    return result
+
+
+def inspect_gguf_file(path: Path) -> dict:
+    """Safely inspect only a GGUF header; never copy or modify the model.
+
+    The actual descriptor is opened with no-follow semantics.  Path and file
+    descriptor identities are compared before and after the read.  Windows
+    falls back from zero ``st_ino`` values to native volume/file IDs.
+    """
+    path = Path(path)
+    if path.suffix.casefold() != '.gguf':
+        return _gguf_result('invalid_header')
+    try:
+        before = path.stat(follow_symlinks=False)
+    except OSError as exc:
+        return _gguf_result(_gguf_error_reason(exc), system_error=_system_error_code(exc))
+    if getattr(before, 'st_file_attributes', 0) & _REPARSE_FLAG or stat.S_ISLNK(before.st_mode):
+        return _gguf_result('reparse_point', size_bytes=before.st_size)
+    if not stat.S_ISREG(before.st_mode):
+        return _gguf_result('not_regular', size_bytes=before.st_size)
+    if before.st_size <= 0:
+        return _gguf_result('empty', size_bytes=0)
+
+    try:
+        with _open_plain_file(path) as stream:
+            opened = os.fstat(stream.fileno())
+            if (getattr(opened, 'st_file_attributes', 0) & _REPARSE_FLAG
+                    or stat.S_ISLNK(opened.st_mode)):
+                return _gguf_result('reparse_point', size_bytes=opened.st_size)
+            if not stat.S_ISREG(opened.st_mode):
+                return _gguf_result('not_regular', size_bytes=opened.st_size)
+            matched = _same_path_descriptor_identity(path, before, opened, stream.fileno())
+            if matched is False:
+                return _gguf_result('identity_mismatch', size_bytes=opened.st_size)
+            if matched is None:
+                return _gguf_result('identity_unavailable', size_bytes=opened.st_size)
+            if (int(getattr(before, 'st_size', -1)) != int(getattr(opened, 'st_size', -2))
+                    or int(getattr(before, 'st_mtime_ns', 0)) != int(getattr(opened, 'st_mtime_ns', 0))):
+                return _gguf_result('changed_during_scan', size_bytes=opened.st_size)
+            header = stream.read(8)
+            opened_after = os.fstat(stream.fileno())
+            try:
+                after = path.stat(follow_symlinks=False)
+            except OSError:
+                return _gguf_result('changed_during_scan', size_bytes=opened_after.st_size)
+            if (getattr(after, 'st_file_attributes', 0) & _REPARSE_FLAG
+                    or stat.S_ISLNK(after.st_mode) or not stat.S_ISREG(after.st_mode)):
+                return _gguf_result('changed_during_scan', size_bytes=opened_after.st_size)
+            matched_after = _same_path_descriptor_identity(path, after, opened_after, stream.fileno())
+            if matched_after is False:
+                return _gguf_result('identity_mismatch', size_bytes=opened_after.st_size)
+            if matched_after is None:
+                return _gguf_result('identity_unavailable', size_bytes=opened_after.st_size)
+            if (int(getattr(after, 'st_size', -1)) != int(getattr(opened_after, 'st_size', -2))
+                    or int(getattr(after, 'st_mtime_ns', 0)) != int(getattr(opened_after, 'st_mtime_ns', 0))):
+                return _gguf_result('changed_during_scan', size_bytes=opened_after.st_size)
+    except OSError as exc:
+        return _gguf_result(_gguf_error_reason(exc), system_error=_system_error_code(exc))
+
+    if len(header) < 8 or header[:4] != b'GGUF':
+        return _gguf_result('invalid_header', size_bytes=opened_after.st_size)
+    version = int.from_bytes(header[4:8], 'little')
+    if version < 1:
+        return _gguf_result('unsupported_version', size_bytes=opened_after.st_size, version=version)
+    return _gguf_result(size_bytes=opened_after.st_size, version=version)
 
 
 def _plain_directory(path: Path) -> bool:
@@ -178,18 +486,7 @@ class LocalModelLifecycle:
 
     @staticmethod
     def _valid_gguf(path: Path) -> bool:
-        if path.suffix.lower() != '.gguf' or not _plain_file(path, min_size=8):
-            return False
-        try:
-            with path.open('rb') as stream:
-                info = os.fstat(stream.fileno())
-                current = path.stat(follow_symlinks=False)
-                if (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino):
-                    return False
-                header = stream.read(8)
-            return header[:4] == b'GGUF' and int.from_bytes(header[4:8], 'little') > 0
-        except OSError:
-            return False
+        return bool(inspect_gguf_file(path).get('valid'))
 
     def _find_executable(self, models_directory: Path, requested: str = '') -> Path:
         candidates = []
@@ -301,12 +598,16 @@ class LocalModelLifecycle:
         args += ['--model', str(model.resolve(strict=True))]
         projector = (pick_model.find_mmproj(model, respect_setting=False, models_directory=model.parent)
                      if options['mmproj_enabled'] else None)
-        if projector and LocalModelLifecycle._valid_gguf(projector):
-            args += ['--mmproj', str(projector.resolve(strict=True)), '--mmprojcpu']
+        if projector:
+            inspection = inspect_gguf_file(projector)
+            if inspection.get('valid'):
+                args += ['--mmproj', str(projector.resolve(strict=True)), '--mmprojcpu']
+            else:
+                warnings.append(f'mmproj «{projector.name[:255]}» не подключён: {inspection["diagnostic"]}')
         elif options['mmproj_enabled']:
             candidates = [path for path in model.parent.glob('*.gguf') if pick_model.is_mmproj_file(path.name)]
             if candidates:
-                warnings.append('mmproj не был подключён: файл отсутствует, повреждён или не совпадает по имени.')
+                warnings.append('mmproj не был подключён: совпадающий файл не найден в безопасном виде.')
         args += ['--gpulayers', str(layers), '--contextsize', str(context),
                  '--quantkv', str(options['kv_quant']), '--batchsize', str(options['batch_size']),
                  '--threads', str(options['threads']), '--smartcache', str(options['smartcache_slots'])]
@@ -391,8 +692,10 @@ class LocalModelLifecycle:
         if (not candidate.name or candidate.name in {'.', '..'}
                 or candidate.parent.resolve(strict=True) != directory):
             raise ValueError('Модель должна находиться непосредственно в выбранной папке.')
-        if not self._valid_gguf(candidate):
-            raise ValueError('Модель недоступна или не прошла проверку GGUF-заголовка.')
+        inspection = inspect_gguf_file(candidate)
+        if not inspection.get('valid'):
+            name = candidate.name[:255]
+            raise ValueError(f'Модель «{name}» не прошла проверку: {inspection["diagnostic"]}')
         return candidate.resolve(strict=True)
 
     def start(self, model_path: Path, options: dict | None = None,

@@ -1,13 +1,16 @@
 """Synthetic lifecycle safety tests; never launch KoboldCpp or a real model."""
 import json
+import os
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pick_model
-from windows_app.backend.model_lifecycle import LocalModelLifecycle
+from windows_app.backend import model_lifecycle as model_lifecycle_module
+from windows_app.backend.model_lifecycle import LocalModelLifecycle, inspect_gguf_file
 
 
 def write_gguf(path: Path, version=3):
@@ -80,6 +83,65 @@ class LocalModelLifecycleTests(unittest.TestCase):
             self.skipTest('symlink creation is unavailable')
         with self.assertRaises(ValueError):
             lifecycle.set_models_directory(str(linked))
+
+    def test_gguf_inspection_reports_corruption_access_errors_and_unicode_paths(self):
+        unicode_model = self.legacy / 'модель с пробелами-Q4.gguf'
+        write_gguf(unicode_model)
+        self.assertTrue(inspect_gguf_file(unicode_model)['valid'])
+        self.assertTrue(LocalModelLifecycle._valid_gguf(unicode_model))
+
+        empty = self.legacy / 'empty.gguf'
+        empty.write_bytes(b'')
+        self.assertEqual(inspect_gguf_file(empty)['reason'], 'empty')
+        broken = self.legacy / 'broken.gguf'
+        broken.write_bytes(b'not a GGUF header')
+        broken_result = inspect_gguf_file(broken)
+        self.assertEqual(broken_result['reason'], 'invalid_header')
+        self.assertIn('заголов', broken_result['diagnostic'].casefold())
+        missing = inspect_gguf_file(self.legacy / 'gone.gguf')
+        self.assertEqual(missing['reason'], 'disappeared')
+        denied = self.legacy / 'denied.gguf'
+        write_gguf(denied)
+        with mock.patch.object(model_lifecycle_module, '_open_plain_file',
+                               side_effect=PermissionError(13, 'access denied')):
+            denied_result = inspect_gguf_file(denied)
+        self.assertEqual(denied_result['reason'], 'access_denied')
+        self.assertEqual(denied_result['system_error']['errno'], 13)
+
+    def test_gguf_inspection_detects_a_real_path_substitution_during_open(self):
+        target = self.legacy / 'replace-me.gguf'
+        replacement = self.legacy / 'replacement.gguf'
+        write_gguf(target, 3)
+        write_gguf(replacement, 2)
+        original = target.read_bytes()
+        replacement_bytes = replacement.read_bytes()
+        open_plain = model_lifecycle_module._open_plain_file
+
+        def replace_then_open(path):
+            os.replace(replacement, path)
+            return open_plain(path)
+
+        with mock.patch.object(model_lifecycle_module, '_open_plain_file', side_effect=replace_then_open):
+            result = inspect_gguf_file(target)
+        self.assertEqual(result['reason'], 'identity_mismatch')
+        self.assertEqual(target.read_bytes(), replacement_bytes)
+        self.assertNotEqual(target.read_bytes(), original)
+
+    def test_zero_stat_ids_use_windows_native_path_and_handle_file_ids(self):
+        zero = SimpleNamespace(st_dev=0, st_ino=0)
+        path = self.model
+        with (mock.patch.object(model_lifecycle_module, '_windows_identity_from_path',
+                                return_value=(17, b'file-id-00000001')),
+              mock.patch.object(model_lifecycle_module, '_windows_identity_from_fd',
+                                return_value=(17, b'file-id-00000001'))):
+            self.assertTrue(model_lifecycle_module._same_path_descriptor_identity(
+                path, zero, zero, 123, platform='nt'))
+        with (mock.patch.object(model_lifecycle_module, '_windows_identity_from_path',
+                                return_value=(17, b'file-id-00000001')),
+              mock.patch.object(model_lifecycle_module, '_windows_identity_from_fd',
+                                return_value=(17, b'file-id-00000002'))):
+            self.assertFalse(model_lifecycle_module._same_path_descriptor_identity(
+                path, zero, zero, 123, platform='nt'))
 
     def test_launch_arguments_keep_manual_context_backend_offload_and_supported_options(self):
         options = LocalModelLifecycle._validate_options({

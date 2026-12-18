@@ -490,12 +490,113 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(result['last_selected_name'], model.name)
         self.assertEqual(result['models'][1]['default_context_tokens'], 6144)
         self.assertEqual([item['name'] for item in result['projectors']], [projector.name])
-        self.assertEqual({item['reason'] for item in result['ignored']},
-                         {'empty', 'invalid_header', 'unsupported_version'})
+        expected_ignored = {'empty', 'invalid_header', 'unsupported_version'}
         if (root / 'linked.gguf').is_symlink():
-            self.assertNotIn('linked.gguf', json.dumps(result))
+            expected_ignored.add('reparse_point')
+            linked_diagnostic = next(item for item in result['ignored'] if item['name'] == 'linked.gguf')
+            self.assertIn('ссылк', linked_diagnostic['diagnostic'].casefold())
+        self.assertEqual({item['reason'] for item in result['ignored']}, expected_ignored)
+        self.assertEqual(result['ignored_by_reason']['empty'], 1)
+        self.assertFalse(result['diagnostics_truncated'])
         self.assertEqual(result['models_directory'], str(root))
         self.assertTrue(result['read_only'])
+
+    def test_local_model_catalog_ignores_zero_direntry_ids_and_supports_unicode_names(self):
+        from windows_app.backend import adapter as adapter_module
+
+        root = Path(self.tmp.name) / 'модели с пробелом'
+        root.mkdir()
+        model = root / '模型 空格-Q4.gguf'
+        _write_gguf_header(model)
+        class ZeroIdEntry:
+            name = model.name
+            stat_calls = 0
+            def stat(self, *args, **kwargs):
+                self.stat_calls += 1
+                return type('ZeroStat', (), {'st_dev': 0, 'st_ino': 0,
+                                             'st_size': model.stat().st_size,
+                                             'st_mode': model.stat().st_mode})()
+        zero_id_entry = ZeroIdEntry()
+        class Listing:
+            def __init__(self): self.entries = iter([zero_id_entry])
+            def __enter__(self): return self
+            def __iter__(self): return self.entries
+            def __exit__(self, *_args): return False
+        picker_home = Path(self.tmp.name) / 'picker-home-unicode'
+        picker_home.mkdir()
+        with (mock.patch.object(pick_model, 'MODELS', root),
+              mock.patch.object(pick_model, 'LAST', picker_home / 'last_model.txt'),
+              mock.patch.object(pick_model, 'ROOT', picker_home),
+              mock.patch.object(adapter_module.os, 'scandir', return_value=Listing())):
+            result = self.adapter.local_models()
+        self.assertTrue(result['ok'], result)
+        self.assertEqual([item['name'] for item in result['models']], [model.name])
+        self.assertEqual(result['models'][0]['size_bytes'], model.stat().st_size)
+        self.assertEqual(zero_id_entry.stat_calls, 0, 'catalog should use a fresh path stat and descriptor identity')
+        self.assertEqual(result['ignored_count'], 0)
+        self.assertEqual(model.read_bytes()[:4], b'GGUF')
+
+    def test_local_model_catalog_scans_twelve_entries_into_six_models_and_two_projectors(self):
+        root = Path(self.tmp.name) / 'D AI' / 'models'
+        root.mkdir(parents=True)
+        originals = {}
+        for index in range(6):
+            path = root / f'fixture-{index}-Q4.gguf'
+            _write_gguf_header(path, 3)
+            originals[path.name] = path.read_bytes()
+        for index in range(2):
+            path = root / f'mmproj-fixture-{index}-F16.gguf'
+            _write_gguf_header(path, 2)
+            originals[path.name] = path.read_bytes()
+        (root / 'ignored-folder.gguf').mkdir()
+        (root / 'notes.md').write_text('not a model', encoding='utf-8')
+        (root / 'weights-a.safetensors').write_bytes(b'fixture')
+        (root / 'weights-b.safetensors').write_bytes(b'fixture')
+        picker_home = Path(self.tmp.name) / 'picker-home-12'
+        picker_home.mkdir()
+        with (mock.patch.object(pick_model, 'MODELS', root),
+              mock.patch.object(pick_model, 'LAST', picker_home / 'last_model.txt'),
+              mock.patch.object(pick_model, 'ROOT', picker_home)):
+            result = self.adapter.local_models()
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['scanned_entries'], 12)
+        self.assertEqual(len(result['models']), 6)
+        self.assertEqual(len(result['projectors']), 2)
+        self.assertEqual(result['ignored_count'], 1)
+        self.assertEqual(result['ignored'][0]['name'], 'ignored-folder.gguf')
+        self.assertEqual(result['ignored'][0]['reason'], 'not_regular')
+        self.assertEqual({path.name: path.read_bytes() for path in root.glob('*.gguf') if path.is_file()}, originals)
+
+    def test_local_model_catalog_reports_corruption_and_access_denial_per_file(self):
+        from windows_app.backend import model_lifecycle as lifecycle_module
+
+        root = Path(self.tmp.name) / 'models-with-diagnostics'
+        root.mkdir()
+        locked = root / 'locked-Q4.gguf'
+        _write_gguf_header(locked)
+        corrupt = root / 'corrupt-Q4.gguf'
+        corrupt.write_bytes(b'not a gguf')
+        open_plain = lifecycle_module._open_plain_file
+
+        def deny_locked(path):
+            if Path(path).name == locked.name:
+                raise PermissionError(13, 'access denied')
+            return open_plain(path)
+
+        picker_home = Path(self.tmp.name) / 'picker-home-diagnostics'
+        picker_home.mkdir()
+        with (mock.patch.object(pick_model, 'MODELS', root),
+              mock.patch.object(pick_model, 'LAST', picker_home / 'last_model.txt'),
+              mock.patch.object(pick_model, 'ROOT', picker_home),
+              mock.patch.object(lifecycle_module, '_open_plain_file', side_effect=deny_locked)):
+            result = self.adapter.local_models()
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['models'], [])
+        self.assertEqual(result['ignored_by_reason'], {'access_denied': 1, 'invalid_header': 1})
+        by_name = {item['name']: item for item in result['ignored']}
+        self.assertIn('ACL', by_name['locked-Q4.gguf']['diagnostic'])
+        self.assertEqual(by_name['locked-Q4.gguf']['system_error']['errno'], 13)
+        self.assertIn('заголов', by_name['corrupt-Q4.gguf']['diagnostic'].casefold())
 
     def test_local_model_planner_uses_allowlisted_filename_and_returns_read_only_estimate(self):
         root = Path(self.tmp.name) / 'models'
