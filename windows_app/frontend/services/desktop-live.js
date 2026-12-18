@@ -72,6 +72,9 @@ export async function setGenerationLimit(value) {
   notifyTelemetry();
 }
 function notifyTelemetry() { window.dispatchEvent(new Event('b2-telemetry')); }
+function notifyWorkspaceChanged(session_id) {
+  window.dispatchEvent(new CustomEvent('b1-workspace-changed', {detail:{session_id}}));
+}
 
 export async function listLiveProjects() { return api('projects'); }
 export async function mutateLiveProject(action, fields = {}) {
@@ -93,6 +96,12 @@ export async function mutateLiveSession(action, fields = {}) {
 export async function listLiveCapabilities() { return (await api('capabilities')).capabilities; }
 export async function listLiveSkills() { return (await api('skills')).skills; }
 export async function getLiveSkillDocument(skill_id) { return (await api('skill_document', {skill_id})).document; }
+export async function listLiveWorkspaceFiles(session_id = snapshot?.state?.session_id) {
+  return api('workspace_files', {session_id});
+}
+export async function readLiveWorkspaceFile(session_id, path) {
+  return (await api('workspace_file', {session_id, path})).file;
+}
 async function api(action, fields = {}) {
   const response = await fetch('/api/b1', {
     method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf},
@@ -386,6 +395,7 @@ function applyEvents(events) {
       snapshot.terminal = {session_id:event.session_id, request_id:event.request_id,
                            status:event.status, finish_reason:event.finish_reason};
       snapshot.active = null;
+      notifyWorkspaceChanged(event.session_id);
       return true;
     }
   }
@@ -507,6 +517,7 @@ if (desktopLive) {
       }
       lastError = data.failed?.length ? `Не удалось сохранить файлов: ${data.failed.length}.` : data.session_metadata_saved === false ? 'Файлы записаны, но список файлов не удалось сохранить в истории.' : '';
       await refreshSnapshot();
+      if (data.files.length) notifyWorkspaceChanged(sid);
     } catch (_) { online = false; }
     finally { mutation++; actionBusy = false; render(); }
   });

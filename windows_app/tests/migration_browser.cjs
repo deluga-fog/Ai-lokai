@@ -109,8 +109,20 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await api('set_generation_options', {options:{stream:true}});
    const aState = (await api('snapshot')).state;
    assert.ok(aState.uploaded_files.some(f=>f.name === 'browser-image.png'));
+   await nav('chat');
+   await page.locator('#b1-file').setInputFiles({name:'browser-note.txt',mimeType:'text/plain',buffer:Buffer.from('WORKSPACE-PREVIEW-SENTINEL')});
+   await page.locator('#b1-files button').waitFor();
+   await page.locator('#b1-files button').click(); // keep the uploaded file, remove it only from the next-send queue
+   await page.locator('.panel-tabs [data-tab=files]').click();
+   await page.locator('#live-files-list [data-workspace-file-path="browser-note.txt"]').waitFor();
+   await page.locator('#live-files-list [data-workspace-file-path="browser-note.txt"]').click();
+   await page.locator('#live-file-preview pre').getByText('WORKSPACE-PREVIEW-SENTINEL', {exact:true}).waitFor();
    await history(); await open(b);
    assert.ok(!(await api('snapshot')).state.uploaded_files.some(f=>f.name === 'browser-image.png'));
+   await page.waitForFunction(id => document.querySelector('#live-files-list')?.dataset.sessionId === id, b);
+   await page.locator('#live-files-refresh').click();
+   assert.equal(await page.locator('#live-files-list [data-workspace-file-path="browser-note.txt"]').count(), 0,
+                'a chat must not list another chat workspace');
    await nav('tools');
    const webTool = page.locator('#live-tools-list .settings-card').filter({has:page.getByRole('heading',{name:'web_search',exact:true})});
    await webTool.getByText('Доступен в текущем режиме').waitFor();

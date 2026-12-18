@@ -112,6 +112,42 @@ class BackendAdapter:
             return _ok(document=result, content_type="text/plain; charset=utf-8")
         return _call(read)
 
+    def workspace_files(self, session_id: str):
+        def read():
+            import agent
+            with self._manager.lock:
+                current_id = str(self._manager.session.get('id', ''))
+                if not isinstance(session_id, str) or not session_id or session_id != current_id:
+                    return _error('session_mismatch', 'Сначала выберите нужный чат.')
+                workspace = self._manager.session.get('cwd')
+                if not workspace:
+                    raise ValueError('workspace unavailable')
+                result = agent.workspace_ops.list_workspace_files(
+                    workspace, skip_dirs=agent.UI_CHANGE_SKIP_DIRS)
+                return _ok(session_id=current_id, files=result['files'], truncated=result['truncated'],
+                           scanned_entries=result['scanned_entries'], read_only=True,
+                           scope='current_chat_workspace', hidden_sensitive_files=True)
+        return _call(read)
+
+    def workspace_file(self, session_id: str, path: str):
+        def read():
+            import agent
+            with self._manager.lock:
+                current_id = str(self._manager.session.get('id', ''))
+                if not isinstance(session_id, str) or not session_id or session_id != current_id:
+                    return _error('session_mismatch', 'Сначала выберите нужный чат.')
+                workspace = self._manager.session.get('cwd')
+                if not workspace:
+                    raise ValueError('workspace unavailable')
+                try:
+                    result = agent.workspace_ops.read_workspace_preview(
+                        workspace, path, skip_dirs=agent.UI_CHANGE_SKIP_DIRS)
+                except agent.workspace_ops.WorkspaceError:
+                    return _error('preview_unavailable', 'Файл недоступен для безопасного текстового предпросмотра.')
+                return _ok(session_id=current_id, file={'path': path, **result},
+                           content_type='text/plain; charset=utf-8', read_only=True)
+        return _call(read)
+
     def update_permission_policy(self, action: str, effect: str = "", rule: str = ""):
         def update():
             import agent

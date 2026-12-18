@@ -80,3 +80,11 @@
 
 .is-live .skill-card p { overflow-wrap:anywhere; }
 .is-live .skill-document { max-height:55vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; background:#141a17; padding:12px; user-select:text; }
+.is-live .live-workspace-files { min-width:0; }
+.is-live .live-workspace-files > .search-field { display:grid; grid-template-columns:1fr; gap:5px; margin:10px 0; }
+.is-live .live-workspace-files > button { max-width:100%; }
+.is-live .live-file-list { max-height:30vh; min-height:24px; overflow:auto; margin:8px 0; }
+.is-live .live-file-list .file-row { display:block; white-space:normal; overflow-wrap:anywhere; line-height:1.45; }
+.is-live #live-file-preview { max-height:36vh; overflow:auto; overflow-wrap:anywhere; }
+.is-live #live-file-preview pre { white-space:pre-wrap; overflow-wrap:anywhere; background:#141a17; border:1px solid #313b35; border-radius:5px; padding:10px; font:11px/1.5 var(--mono); color:#c3cec6; }
+.is-live #live-files-status { color:#a9b8ad; font-size:11px; overflow-wrap:anywhere; }

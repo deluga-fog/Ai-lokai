@@ -78,6 +78,74 @@ class AdapterTests(unittest.TestCase):
         self.assertTrue(self.adapter.select_session(other)['ok'])
         self.assertEqual(agent.load_session(other)['title'], 'Второй')
 
+    def test_workspace_browser_is_read_only_scoped_bounded_and_skips_sensitive_paths(self):
+        sid = self.adapter.state()['state']['session_id']
+        workspace = Path(self.manager.session['cwd'])
+        nested = workspace / 'docs'
+        nested.mkdir(parents=True)
+        (nested / 'notes.txt').write_text('workspace preview sentinel', encoding='utf-8')
+        (workspace / '.env').write_text('PRIVATE-KEY-SENTINEL', encoding='utf-8')
+        (workspace / '.env.production.local').write_text('PRIVATE-PROD-SENTINEL', encoding='utf-8')
+        (workspace / 'large.txt').write_text('x' * (agent.workspace_ops.WORKSPACE_PREVIEW_MAX_BYTES + 20), encoding='utf-8')
+        (workspace / 'binary.dat').write_bytes(b'\x00\x01binary')
+        snapshots = workspace / '.agent_snapshots' / '123' / 'files'
+        snapshots.mkdir(parents=True)
+        (snapshots / 'private.txt').write_text('internal snapshot', encoding='utf-8')
+        outside = Path(self.tmp.name) / 'outside.txt'
+        outside.write_text('outside sentinel', encoding='utf-8')
+        outside_dir = Path(self.tmp.name) / 'outside-workspace'
+        outside_dir.mkdir()
+        (outside_dir / 'outside-secret.txt').write_text('not in the chat', encoding='utf-8')
+        linked = workspace / 'linked.txt'
+        linked_dir = workspace / 'linked-dir'
+        workspace_alias = Path(self.tmp.name) / 'workspace-alias'
+        try:
+            linked.symlink_to(outside)
+            linked_dir.symlink_to(outside_dir, target_is_directory=True)
+            workspace_alias.symlink_to(workspace, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            linked = linked_dir = workspace_alias = None
+
+        inventory = self.adapter.workspace_files(sid)
+        self.assertTrue(inventory['ok'], inventory)
+        paths = {item['path'] for item in inventory['files']}
+        self.assertEqual(paths & {'docs/notes.txt', 'large.txt', 'binary.dat'},
+                         {'docs/notes.txt', 'large.txt', 'binary.dat'})
+        self.assertFalse(any('.env' in path or '.agent_snapshots' in path or path.startswith(('linked.txt', 'linked-dir/')) for path in paths))
+        self.assertNotIn(str(workspace), json.dumps(inventory))
+        if workspace_alias is not None:
+            with self.assertRaises(agent.workspace_ops.WorkspaceError):
+                agent.workspace_ops.list_workspace_files(workspace_alias)
+        limited = agent.workspace_ops.list_workspace_files(workspace, max_files=1)
+        self.assertEqual(len(limited['files']), 1)
+        self.assertTrue(limited['truncated'])
+        self.assertLessEqual(limited['scanned_entries'], 5000)
+        note = self.adapter.workspace_file(sid, 'docs/notes.txt')
+        self.assertTrue(note['ok'], note)
+        self.assertEqual(note['file']['text'], 'workspace preview sentinel')
+        self.assertTrue(note['read_only'])
+        large = self.adapter.workspace_file(sid, 'large.txt')
+        self.assertTrue(large['ok'], large)
+        self.assertTrue(large['file']['truncated'])
+        self.assertEqual(len(large['file']['text']), agent.workspace_ops.WORKSPACE_PREVIEW_MAX_BYTES)
+        for path in ('../outside.txt', '.env', '.agent_snapshots/123/files/private.txt', 'binary.dat'):
+            self.assertFalse(self.adapter.workspace_file(sid, path)['ok'], path)
+        if linked is not None:
+            self.assertFalse(self.adapter.workspace_file(sid, 'linked.txt')['ok'])
+        self.assertFalse(self.adapter.workspace_files('../other-session')['ok'])
+        self.assertTrue(self.adapter.rename_session(sid, 'Workspace browser test')['ok'])
+
+        other = self.adapter.create_history_session()['state']['session_id']
+        self.assertNotEqual(other, sid)
+        self.assertEqual(self.adapter.workspace_files(other)['files'], [])
+        self.assertFalse(self.adapter.workspace_files(sid)['ok'])
+        self.assertFalse(self.adapter.workspace_file(sid, 'docs/notes.txt')['ok'])
+        selected = self.adapter.select_session(sid)
+        self.assertTrue(selected['ok'], selected)
+        self.assertEqual(self.adapter.workspace_file(sid, 'docs/notes.txt')['file']['text'],
+                         'workspace preview sentinel')
+        self.assertEqual((nested / 'notes.txt').read_text(encoding='utf-8'), 'workspace preview sentinel')
+
     def test_desktop_skill_inventory_reads_registered_docs_not_user_notes(self):
         root = Path(self.tmp.name) / 'skills'
         folder = root / 'run_command'

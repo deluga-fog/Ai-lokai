@@ -1,4 +1,4 @@
-import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, stopLiveTurn } from "./services/desktop-live.js";
+import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, saveSessionComponents, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, listLiveWorkspaceFiles, readLiveWorkspaceFile, stopLiveTurn } from "./services/desktop-live.js";
 import {
   state,
   defaults,
@@ -36,6 +36,9 @@ if (!desktopLive) {
 }
 applySettings();
 const app = document.getElementById("app");
+let workspaceFileCache = new Map();
+let workspaceFileListRequest = 0;
+let workspaceFilePreviewRequest = 0;
 
 function renderShell() {
   app.innerHTML = shell();
@@ -202,12 +205,94 @@ function renderContent() {
       ),
     );
 }
-function renderPanel() {
-  document.getElementById("work-panel").innerHTML = workPanel();
+function formatWorkspaceFileSize(value) {
+  const size = Number(value);
+  if (!Number.isFinite(size) || size < 0) return 'размер неизвестен';
+  if (size < 1024) return `${size} Б`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} КиБ`;
+  return `${(size / (1024 * 1024)).toFixed(1)} МиБ`;
 }
+function renderWorkspaceFileInventory(sessionId, result) {
+  const list = document.getElementById('live-files-list');
+  const status = document.getElementById('live-files-status');
+  if (!list?.isConnected || !status?.isConnected || list.dataset.sessionId !== sessionId) return;
+  list.replaceChildren();
+  for (const file of result.files || []) {
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'file-row live-workspace-file';
+    button.dataset.workspaceFilePath = file.path; button.dataset.workspaceFileSessionId = sessionId;
+    button.textContent = `${file.path} · ${formatWorkspaceFileSize(file.size_bytes)}`;
+    list.append(button);
+  }
+  status.textContent = result.files?.length
+    ? `Показано файлов: ${result.files.length}${result.truncated ? ' · список ограничен безопасным пределом' : ''}. Только чтение.`
+    : result.truncated ? 'Список ограничен безопасным пределом; файлы могут быть ниже по дереву.' : 'В рабочей папке этого чата файлов нет.';
+}
+async function mountLiveWorkspaceFiles(force = false) {
+  const list = document.getElementById('live-files-list');
+  const status = document.getElementById('live-files-status');
+  if (!list || !status) return;
+  const sessionId = liveTelemetry().snapshot?.state?.session_id;
+  list.dataset.sessionId = String(sessionId || '');
+  if (!sessionId) { status.textContent = 'Состояние чата ещё не загружено.'; return; }
+  const cached = workspaceFileCache.get(sessionId);
+  if (cached) renderWorkspaceFileInventory(sessionId, cached.result);
+  if (!force && cached && Date.now() - cached.at < 15000) return;
+  const request = ++workspaceFileListRequest;
+  if (!cached) status.textContent = 'Загрузка списка файлов…';
+  try {
+    const result = await listLiveWorkspaceFiles(sessionId);
+    if (request !== workspaceFileListRequest || !list.isConnected ||
+        liveTelemetry().snapshot?.state?.session_id !== sessionId || result.session_id !== sessionId ||
+        list.dataset.sessionId !== sessionId) return;
+    const value = {files:Array.isArray(result.files) ? result.files : [], truncated:Boolean(result.truncated)};
+    workspaceFileCache.set(sessionId, {result:value, at:Date.now()});
+    while (workspaceFileCache.size > 8) workspaceFileCache.delete(workspaceFileCache.keys().next().value);
+    renderWorkspaceFileInventory(sessionId, value);
+  } catch (_) {
+    if (request === workspaceFileListRequest && list.isConnected && list.dataset.sessionId === sessionId)
+      status.textContent = cached ? 'Не удалось обновить список; показаны ранее найденные файлы.' : 'Не удалось получить список файлов этого чата.';
+  }
+}
+async function previewWorkspaceFile(button) {
+  const sessionId = button.dataset.workspaceFileSessionId;
+  const path = button.dataset.workspaceFilePath;
+  const output = document.getElementById('live-file-preview');
+  if (!output || !sessionId || !path) return;
+  const request = ++workspaceFilePreviewRequest;
+  const title = document.createElement('strong'); title.textContent = path;
+  const pre = document.createElement('pre'); pre.textContent = 'Чтение UTF-8 текста…';
+  output.replaceChildren(title, pre);
+  try {
+    const file = await readLiveWorkspaceFile(sessionId, path);
+    if (request !== workspaceFilePreviewRequest || !output.isConnected ||
+        liveTelemetry().snapshot?.state?.session_id !== sessionId || state.rightTab !== 'files') return;
+    pre.textContent = file.text;
+    if (file.truncated) {
+      const note = document.createElement('p'); note.className = 'muted';
+      note.textContent = `Показан первый фрагмент (лимит ${formatWorkspaceFileSize(128 * 1024)}).`;
+      output.append(note);
+    }
+  } catch (_) {
+    if (request === workspaceFilePreviewRequest && output.isConnected) {
+      pre.textContent = 'Файл недоступен для текстового предпросмотра. Показ содержимого ограничен безопасным чтением UTF-8.';
+    }
+  }
+}
+function renderPanel() {
+  workspaceFilePreviewRequest++;
+  document.getElementById("work-panel").innerHTML = workPanel();
+  if (desktopLive && state.rightTab === 'files') mountLiveWorkspaceFiles();
+}
+window.addEventListener('b1-workspace-changed', event => {
+  const sessionId = event.detail?.session_id;
+  workspaceFileCache.delete(sessionId);
+  if (state.rightTab === 'files' && liveTelemetry().snapshot?.state?.session_id === sessionId)
+    mountLiveWorkspaceFiles(true);
+});
 window.addEventListener('b2-telemetry', () => {
   if (!desktopLive) return;
-  const {provider, resources} = liveTelemetry();
+  const {provider, resources, snapshot} = liveTelemetry();
   const last = resources?.samples?.at(-1) || {};
   const pct = x => typeof x === 'number' ? `${x.toFixed(0)}%` : '—';
   const mem = (a,b) => typeof a === 'number' && typeof b === 'number' ? `${(a/1073741824).toFixed(1)}/${(b/1073741824).toFixed(1)} ГБ` : '—';
@@ -220,7 +305,14 @@ window.addEventListener('b2-telemetry', () => {
     footer.children[1].setAttribute('role','button'); footer.children[1].setAttribute('tabindex','0');
     footer.children[1].setAttribute('aria-label','Открыть ресурсы');
   }
-  if (document.getElementById('work-panel') && !document.activeElement?.closest('#b2-limit')) renderPanel();
+  if (document.getElementById('work-panel') && !document.activeElement?.closest('#b2-limit')) {
+    if (state.rightTab !== 'files') renderPanel();
+    else {
+      const fileList = document.getElementById('live-files-list');
+      const currentSession = snapshot?.state?.session_id || '';
+      if (fileList && fileList.dataset.sessionId !== currentSession) renderPanel();
+    }
+  }
   if (state.page === 'tasks') renderLiveTaskSnapshot();
 });
 function rememberPanels() {
@@ -236,7 +328,7 @@ function restorePanels(page) {
   state.settings.rightOpen = typeof saved.rightOpen === 'boolean' ? saved.rightOpen : true;
   state.settings.sidebarWidth = clamp(saved.sidebarWidth,190,330,238);
   state.settings.rightWidth = clamp(saved.rightWidth,260,480,310);
-  state.rightTab = ['context','resources'].includes(saved.rightTab) ? saved.rightTab : 'context';
+  state.rightTab = ['context','files','resources'].includes(saved.rightTab) ? saved.rightTab : 'context';
   applySettings();
   const shell = document.querySelector('.desktop-shell');
   shell?.classList.toggle('left-collapsed', !state.settings.sidebarOpen);
@@ -456,6 +548,11 @@ document.addEventListener("click", async (event) => {
     document.querySelectorAll('[data-settings-pane]').forEach(node => { node.hidden = node.dataset.settingsPane !== state.settings.settingsTab; });
     return;
   }
+  if (desktopLive && event.target.closest('#live-files-refresh')) {
+    event.preventDefault(); await mountLiveWorkspaceFiles(true); return;
+  }
+  const workspaceFileButton = desktopLive && event.target.closest('[data-workspace-file-path]');
+  if (workspaceFileButton) { await previewWorkspaceFile(workspaceFileButton); return; }
   if (desktopLive && event.target.closest('.footer > span:nth-child(2)')) {
     state.rightTab = 'resources';
     rememberPanels();
@@ -658,6 +755,10 @@ document.addEventListener("input", (event) => {
             .toLowerCase()
             .includes(el.value.toLowerCase())),
       );
+  if (el.id === 'live-files-search')
+    document.querySelectorAll('#live-files-list [data-workspace-file-path]').forEach(row => {
+      row.hidden = !row.textContent.toLowerCase().includes(el.value.toLowerCase());
+    });
   if (el.id === "model-search" || el.id === "history-search")
     document
       .querySelectorAll("tbody tr")
