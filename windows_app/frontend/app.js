@@ -868,8 +868,9 @@ function liveDictionaryCard() {
 }
 function liveBuiltinModulesCard(capabilities) {
   const labels = {coding:'Код и файлы', web:'Сеть и поиск', vision:'Изображения', blender:'Интеграция Blender'};
-  const unavailable = {disabled_for_session:'выключен для текущего чата', disabled_for_project:'выключен политикой проекта',
-    disabled_in_mode:'недоступен в режиме Chat', vision_not_configured:'Vision не настроен', not_installed:'отсутствует в поставке'};
+  const unavailable = {disabled_globally:'выключен в центре модулей', disabled_for_session:'выключен для текущего чата',
+    disabled_for_project:'выключен политикой проекта', disabled_in_mode:'недоступен в режиме Chat',
+    vision_not_configured:'Vision не настроен', not_installed:'отсутствует в поставке'};
   const groups = new Map();
   for (const item of Array.isArray(capabilities) ? capabilities : []) {
     if (!labels[item.component]) continue;
@@ -889,8 +890,9 @@ function liveBuiltinModulesCard(capabilities) {
 }
 function liveToolsAndSkillsCard(capabilities, skills) {
   const componentLabels = {coding:'Код и файлы', web:'Сеть и поиск', vision:'Изображения', blender:'Blender'};
-  const unavailable = {disabled_for_session:'выключен для текущего чата', disabled_for_project:'выключен политикой проекта',
-    disabled_in_mode:'недоступен в режиме Chat', vision_not_configured:'Vision не настроен', not_installed:'отсутствует в поставке'};
+  const unavailable = {disabled_globally:'выключен в центре модулей', disabled_for_session:'выключен для текущего чата',
+    disabled_for_project:'выключен политикой проекта', disabled_in_mode:'недоступен в режиме Chat',
+    vision_not_configured:'Vision не настроен', not_installed:'отсутствует в поставке'};
   const tools = (Array.isArray(capabilities) ? capabilities : []).filter(item => componentLabels[item.component]);
   const componentByTool = new Map(tools.map(item => [item.id, item.component]));
   const toolCards = tools.map(item => `<article class="settings-card module-tool-card"><h3>${escapeHtml(item.id)}</h3><p>${item.available === true ? 'Доступен сейчас' : escapeHtml(unavailable[item.unavailable_reason] || 'Недоступен по текущему состоянию чата')}</p><p>${escapeHtml(item.instructions || '')}</p><small>Модуль: ${escapeHtml(componentLabels[item.component] || item.component)} · разрешение: ${escapeHtml(item.permission || 'по политике ядра')}${item.skills?.length ? ` · Skills: ${item.skills.map(escapeHtml).join(', ')}` : ''}</small></article>`).join('');

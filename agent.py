@@ -986,7 +986,13 @@ def system_prompt_for_workspace(workspace_dir: Path | None = None) -> str:
     workspace = Path(workspace_dir or AGENT_WORKSPACE_DIR).expanduser().resolve()
     if _REQUEST_MODE.get() == "Chat":
         return "Ты — полезный собеседник. Отвечай на запрос пользователя обычным текстом."
-    restricted = _SESSION_DISABLED.get() - {"blender"}
+    restricted = set(_SESSION_DISABLED.get() - {"blender"})
+    if any(_tool_unavailable_reason(tool.id) == "disabled_globally"
+           for tool in TOOL_REGISTRY.values()):
+        # The legacy prompt contains full tool-specific instructions. When a
+        # Desktop-wide module is off, build the prompt from the same fail-closed
+        # registry used for schemas instead of leaking that stale capability text.
+        restricted.add("global_module")
     if PROMPT_MODE:
         base = (_restricted_system_prompt(workspace, prompt_only=True) if restricted else ANIMAGINE_PROMPT_SYSTEM)
         env = "\nРежим: только текстовые промты Animagine XL 4.0 Opt; реальная генерация изображений выключена.\n"
@@ -3213,7 +3219,7 @@ def ensure_skill_files():
                 pass
 
 
-_HIDDEN_SKILL_REASONS = {"disabled_for_session", "disabled_for_project", "not_installed", "vision_not_configured"}
+_HIDDEN_SKILL_REASONS = {"disabled_globally", "disabled_for_session", "disabled_for_project", "not_installed", "vision_not_configured"}
 
 
 def desktop_skill_inventory() -> list[dict]:

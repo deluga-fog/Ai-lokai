@@ -346,6 +346,12 @@ html.ui-compact-height .is-live #b1-chat .composer-note { margin-top:4px; }
 .is-live .b1-private-thinking > summary > svg, .is-live .b1-activity-icon { color:var(--accent); }
 .is-live .b1-activity-disclaimer, .is-live .b1-activity-time,
 .is-live .b1-activity-confirmed, .is-live .b1-activity-result { color:#C4BCB4; }
+/* Preserve semantic state colors after the broad warm-theme result override. */
+.is-live .b1-activity-result--done { color:#82d2a0; }
+.is-live .b1-activity-result--error { color:#e6948c; }
+.is-live .b1-activity-result--blocked, .is-live .b1-activity-result--unknown { color:#e0c58e; }
+.is-live .b1-activity-result--stopped { color:#c4b895; }
+.is-live .b1-activity-result--running { color:#a9d8bc; }
 .is-live .b1-activity-tool .b1-live-pre, .is-live .b1-live-permission pre,
 .is-live pre, .is-live code { background:#211f1d; color:#EEE9E2; border-color:var(--line); }
 .is-live .module-inventory-grid .settings-card { background:#302E2B; border-color:#524C47; }

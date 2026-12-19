@@ -12,6 +12,24 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
   const assertNoBrowserErrors = stage => browserDiagnostics.assertClean(stage);
   await page.addInitScript(() => {
    window.__voiceTrackStops = 0;
+   window.__openChatWorkspaceCalls = [];
+   window.pywebview = {api:{open_chat_workspace:async sessionId => {
+    window.__openChatWorkspaceCalls.push(sessionId);
+    return {ok:true,message:'Synthetic Explorer open completed.'};
+   }}};
+   window.__clipboardWrites = [];
+   window.__clipboardFallbackCopies = [];
+   window.__clipboardWriteFails = false;
+   Object.defineProperty(navigator, 'clipboard', {configurable:true,value:{writeText:async text => {
+    if (window.__clipboardWriteFails) throw new Error('Synthetic clipboard permission denied');
+    window.__clipboardWrites.push(String(text));
+   }}});
+   document.execCommand = command => {
+    if (command !== 'copy') return false;
+    const focused = document.activeElement;
+    window.__clipboardFallbackCopies.push(focused?.value || window.getSelection()?.toString() || '');
+    return true;
+   };
    const samples = new Int16Array(1600), bytes = new ArrayBuffer(44 + samples.byteLength), view = new DataView(bytes);
    const write = (offset, text) => { for (let i=0;i<text.length;i++) view.setUint8(offset+i,text.charCodeAt(i)); };
    write(0,'RIFF'); view.setUint32(4,36+samples.byteLength,true); write(8,'WAVE'); write(12,'fmt ');
@@ -110,6 +128,14 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
   };
   if (process.env.B21_PHASE === 'first') {
    const migrated = await api('snapshot');
+   const defaultRightPanel = await page.evaluate(() => ({
+    collapsed:document.querySelector('.desktop-shell')?.classList.contains('right-collapsed'),
+    width:getComputedStyle(document.documentElement).getPropertyValue('--right-width').trim(),
+    panelDisplay:getComputedStyle(document.querySelector('#work-panel')).display,
+    expanded:document.querySelector('.topbar [data-action=toggle-right]')?.getAttribute('aria-expanded'),
+   }));
+   assert.deepEqual(defaultRightPanel, {collapsed:true,width:'0px',panelDisplay:'none',expanded:'false'},
+    'the live technical panel is closed by default and consumes no layout width');
    assert.equal(migrated.state.interaction_mode, 'Chat');
    assert.equal(migrated.state.agent_migration?.delegation_reviewer, 'owner-cancelled');
    await page.locator('#b1-migration-note').waitFor({state:'visible'});
@@ -149,7 +175,104 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    });
    assert.equal(uninstalledContextMenu.defaultAllowed, true, 'without the optional module, the normal context menu must remain available');
    assert.equal(uninstalledContextMenu.menuCreated, false, 'an uninstalled dictionary must not expose its context action');
+   const dictionaryLookups = [];
+   const dictionaryRoute = async route => {
+    const request = route.request().postDataJSON();
+    if (request.action === 'dictionary_status') {
+     await route.fulfill({json:{api_version:'1.0-experimental',ok:true,dictionary:{
+      id:'english_russian_dictionary',name:'Англо-русский технический словарь',installed:true,enabled:true,
+      available:true,entry_count:80,license:'MIT',attribution:'vzakaznikov · MIT',source_url:'https://github.com/vzakaznikov/english-russian-dictionary-for-programmers',
+      upstream_commit:'cfc90b26428a735ce616abf189a505cf077e14db',integrity:'synthetic pinned fixture',reason:'ok',
+      lookup_network:false,lookup_uses_llm:false,lookup_writes_chat:false,scope:'application_data_only',
+     }}});
+     return;
+    }
+    if (request.action === 'dictionary_lookup') {
+     dictionaryLookups.push(request.query);
+     await route.fulfill({json:{api_version:'1.0-experimental',ok:true,result:{
+      query:request.query,normalized_query:'thread pool',exact:true,
+      matches:[{term:'thread pool',translations:['группа потоков']}],copy_text:'thread pool — группа потоков',
+      attribution:'vzakaznikov · MIT; Ai-lokai additions · MIT',message:'Точное совпадение',
+      offline:true,network_used:false,llm_used:false,chat_written:false,
+     }}});
+     return;
+    }
+    await route.continue();
+   };
+   await page.route('**/api/b1', dictionaryRoute);
+   await nav('chat'); await nav('modules');
+   await page.locator('.dictionary-card .dictionary-badge').getByText('ВКЛЮЧЁН', {exact:true}).waitFor();
    await nav('chat');
+   const dictionaryBefore = await api('snapshot');
+   const dictionaryActionStart = observedApiActions.length;
+   const dictionaryPrompt = page.locator('#b1-prompt');
+   await dictionaryPrompt.fill('threadPool');
+   await dictionaryPrompt.evaluate(node => { node.focus(); node.setSelectionRange(0,node.value.length); });
+   await dictionaryPrompt.dispatchEvent('contextmenu', {bubbles:true,cancelable:true,clientX:24,clientY:24});
+   await page.locator('.dictionary-context-menu [data-dictionary-lookup]').click();
+   const dictionaryDialog = page.locator('.dictionary-result-dialog');
+   await dictionaryDialog.getByText('Точное совпадение', {exact:true}).waitFor();
+   await dictionaryDialog.locator('.dictionary-result-text').getByText('thread pool — группа потоков', {exact:true}).waitFor();
+   assert.deepEqual(dictionaryLookups, ['threadPool'], 'search sends only the selected phrase to the local dictionary action');
+   const dictionaryAfter = await api('snapshot');
+   const messageTurns = messages => messages.map(message => [message.role, message.content]);
+   assert.deepEqual(messageTurns(dictionaryAfter.state.messages), messageTurns(dictionaryBefore.state.messages),
+    'dictionary lookup does not append to or alter chat turns');
+   assert.ok(!JSON.stringify(dictionaryAfter.state.messages).includes('threadPool'),
+    'the dictionary query is not written into the stored conversation');
+   assert.equal(observedApiActions.slice(dictionaryActionStart).filter(action => action === 'send').length, 0,
+    'dictionary lookup does not start an LLM/chat request');
+   await dictionaryDialog.getByRole('button', {name:'Закрыть',exact:true}).click();
+   await dictionaryPrompt.fill('');
+   await page.unroute('**/api/b1', dictionaryRoute);
+   await nav('modules');
+   await page.locator('.dictionary-card .dictionary-badge').getByText('НЕ УСТАНОВЛЕН', {exact:true}).waitFor();
+   await nav('chat');
+   const panelSnapshot = await api('snapshot');
+   const panelSessionId = panelSnapshot.state.session_id;
+   const expectedWorkspacePath = panelSnapshot.state.workspace_dir;
+   assert.ok(expectedWorkspacePath, 'the synthetic current chat has a workspace path');
+   await page.locator('.topbar [data-action=toggle-right]').click();
+   const panel = page.locator('#work-panel');
+   await panel.waitFor({state:'visible'});
+   assert.deepEqual(await panel.locator('.panel-tabs [data-tab]').evaluateAll(nodes => nodes.map(node => node.dataset.tab)),
+    ['context','files','resources'], 'the live panel is reduced to chat overview, files and statistics');
+   const pathNode = page.locator('#live-chat-workspace-path');
+   await pathNode.waitFor();
+   assert.equal(await pathNode.textContent(), expectedWorkspacePath, 'the complete path is present, not shortened');
+   await pathNode.selectText();
+   assert.equal(await page.evaluate(() => window.getSelection()?.toString() || ''), expectedWorkspacePath,
+    'the full path remains selectable');
+   await page.evaluate(() => window.getSelection()?.removeAllRanges());
+   await page.locator('#live-chat-open-folder').click();
+   await page.locator('#live-chat-path-status').getByText('Synthetic Explorer open completed.', {exact:true}).waitFor();
+   assert.deepEqual(await page.evaluate(() => window.__openChatWorkspaceCalls), [panelSessionId],
+    'opening a chat folder is scoped to the current session ID');
+   await page.locator('#live-chat-copy-path').click();
+   await page.locator('#live-chat-path-status').getByText('Полный путь скопирован.', {exact:true}).waitFor();
+   assert.deepEqual(await page.evaluate(() => window.__clipboardWrites), [expectedWorkspacePath]);
+   await page.evaluate(() => { window.__clipboardWriteFails = true; });
+   await page.locator('#live-chat-copy-path').click();
+   await page.locator('#live-chat-path-status').getByText('Полный путь скопирован.', {exact:true}).waitFor();
+   assert.deepEqual(await page.evaluate(() => window.__clipboardFallbackCopies), [expectedWorkspacePath],
+    'the legacy clipboard fallback also copies the complete path');
+   await page.locator('.panel-tabs [data-tab=resources]').click();
+   await panel.getByRole('heading', {name:'Последний ответ',exact:true}).waitFor();
+   await panel.getByRole('heading', {name:'Текущий чат',exact:true}).waitFor();
+   await panel.locator('.panel-row').getByText('Промпт-токены · сумма', {exact:true}).waitFor();
+   await panel.locator('.panel-row').getByText('Ответов', {exact:true}).waitFor();
+   await panel.locator('.panel-row').getByText('Последняя скорость', {exact:true}).waitFor();
+   const panelStats = await panel.innerText();
+   assert.ok(panelStats.includes('Не передано') || panelStats.includes('Не сообщён'),
+    'missing provider usage/context stays explicitly unknown instead of being displayed as zero');
+   const quickResources = await panel.locator('.chat-quick-metrics').innerText();
+   assert.ok(quickResources.includes('Ресурсы пока не переданы.'),
+    'the compact panel explains an absent hardware sample once rather than listing fake zeros');
+   assert.doesNotMatch(quickResources, /0\.0\s*(?:ГБ|%)/);
+   await panel.locator('.panel-tabs [data-tab=context]').click();
+   await page.locator('.topbar [data-action=toggle-right]').click();
+   await page.waitForFunction(() => document.querySelector('.desktop-shell')?.classList.contains('right-collapsed')
+    && getComputedStyle(document.documentElement).getPropertyValue('--right-width').trim() === '0px');
    // Prepare two real chat records so the live task tray can be checked while
    // the user views a different chat, not only when navigating to another page.
    const taskSourceSession = (await api('snapshot')).state.session_id;
@@ -199,6 +322,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
        args:{command:'synthetic stopped'},result:'Ход остановлен.'},
       {id:'search-blocked',name:'web_search',status:'blocked',activity_segment:1,
        args:{query:'synthetic blocked'},result:'Заблокировано политикой'},
+      {id:'unknown-status',name:'write_file',status:'future-state',activity_segment:1,
+       args:{path:'unknown.txt'},result:'unknown status fixture'},
       {id:'tests-running',name:'run_tests',status:'running',activity_segment:1,
        args:{path:'synthetic project'}},
      ],
@@ -233,11 +358,23 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await activity.getByText('Записаны файлы: 2', {exact:false}).waitFor();
    assert.equal(await activity.locator('.b1-activity-group').count(), 1,
                 'only adjacent successful unconfirmed tools should group');
-   assert.equal(await activity.locator('.b1-activity-tool').count(), 8);
+   assert.equal(await activity.locator('.b1-activity-tool').count(), 9);
    assert.equal(await activity.locator('.b1-activity-tool[data-status=error]').count(), 1);
    assert.equal(await activity.locator('.b1-activity-tool[data-status=stopped]').count(), 1);
    assert.equal(await activity.locator('.b1-activity-tool[data-status=blocked]').count(), 1);
    assert.equal(await activity.locator('.b1-activity-tool[data-status=running]').count(), 1);
+   assert.equal(await activity.locator('.b1-activity-tool[data-status=unknown]').count(), 1);
+   const activityStateColors = await activity.evaluate(node => Object.fromEntries(
+    ['done','error','blocked','unknown','stopped','running'].map(status => [status,
+     getComputedStyle(node.querySelector(`.b1-activity-result--${status}`)).color])
+   ));
+   assert.deepEqual(activityStateColors, {
+    done:'rgb(130, 210, 160)', error:'rgb(230, 148, 140)', blocked:'rgb(224, 197, 142)',
+    unknown:'rgb(224, 197, 142)', stopped:'rgb(196, 184, 149)', running:'rgb(169, 216, 188)',
+   }, 'semantic status colors survive the shared warm-theme cascade');
+   assert.ok((await activity.locator('.b1-activity-result--done').first().textContent()).trim().startsWith('✓'));
+   assert.ok((await activity.locator('.b1-activity-result--error').textContent()).trim().startsWith('!'));
+   assert.ok((await activity.locator('.b1-activity-result--stopped').textContent()).trim().startsWith('—'));
    assert.ok(await activity.locator('use[href="#i-terminal"]').count() >= 1);
    assert.ok(await activity.locator('use[href="#i-spark"]').count() >= 1);
    const activityText = await page.locator('#b1-thought').evaluate(node => node.textContent);
@@ -722,6 +859,58 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal(await disabledWebTool.count(), 1, 'the unified module registry shows policy-disabled tools as unavailable');
    const capabilities = await api('capabilities');
    assert.ok(!capabilities.tools.includes('web_search') && !capabilities.tools.includes('run_command'));
+   const moduleSessionBefore = await api('snapshot');
+   const moduleDisableStart = observedApiActions.length;
+   const moduleDisableResponse = page.waitForResponse(response => response.url().endsWith('/api/b1')
+    && response.request().postDataJSON().action === 'modules_set_enabled');
+   await page.locator('.runtime-module-card[data-runtime-module=vision] [data-live-module-toggle]').click();
+   const moduleDisableResult = await (await moduleDisableResponse).json();
+   assert.equal(moduleDisableResult.ok, true);
+   assert.equal(moduleDisableResult.chats_touched, false);
+   assert.equal(moduleDisableResult.workspace_touched, false);
+   assert.ok(observedApiActions.slice(moduleDisableStart).includes('modules_set_enabled'),
+    'the module card switches global availability through the Desktop API');
+   await page.locator('.runtime-module-card[data-runtime-module=vision] .module-state-badge').getByText('ВЫКЛЮЧЕН', {exact:true}).waitFor();
+   const globallyDisabledCapabilities = await api('capabilities');
+   assert.ok(!globallyDisabledCapabilities.tools.includes('read_image'));
+   const disabledVision = globallyDisabledCapabilities.capabilities.find(item => item.id === 'read_image');
+   assert.equal(disabledVision.unavailable_reason, 'disabled_globally');
+   assert.equal(Object.hasOwn(disabledVision, 'schema'), false);
+   assert.equal(Object.hasOwn(disabledVision, 'instructions'), false);
+   assert.equal((await api('skills')).skills.some(skill => skill.id === 'read_image'), false,
+    'globally-disabled modules do not expose their skill inventory');
+   const blockedSkillRead = await page.evaluate(async () => {
+    const csrf = document.querySelector('meta[name=b1-csrf]').content;
+    const response = await fetch('/api/b1', {method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},
+     body:JSON.stringify({action:'skill_document',skill_id:'read_image'})});
+    return response.json();
+   });
+   assert.equal(blockedSkillRead.ok, false);
+   assert.equal(Object.hasOwn(blockedSkillRead, 'document'), false,
+    'the server refuses direct reads of a globally-disabled skill');
+   await nav('chat'); await nav('modules');
+   const disabledVisionCard = page.locator('#live-module-capabilities .module-tool-card').filter({
+    has:page.getByRole('heading',{name:'read_image',exact:true})
+   });
+   await disabledVisionCard.getByText('выключен в центре модулей', {exact:true}).waitFor();
+   assert.equal(await page.locator('#live-module-capabilities .skill-card[data-skill-card=read_image]').count(), 0);
+   const moduleSessionAfter = await api('snapshot');
+   assert.deepEqual(moduleSessionAfter.state.messages, moduleSessionBefore.state.messages,
+    'module toggle leaves the selected chat history untouched');
+   const moduleEnableResponse = page.waitForResponse(response => response.url().endsWith('/api/b1')
+    && response.request().postDataJSON().action === 'modules_set_enabled');
+   await page.locator('.runtime-module-card[data-runtime-module=vision] [data-live-module-toggle]').click();
+   const moduleEnableResult = await (await moduleEnableResponse).json();
+   assert.equal(moduleEnableResult.ok, true);
+   assert.equal(moduleEnableResult.chats_touched, false);
+   assert.equal(moduleEnableResult.workspace_touched, false);
+   await page.locator('.runtime-module-card[data-runtime-module=vision] .module-state-badge').getByText('ВКЛЮЧЁН', {exact:true}).waitFor();
+   const restoredVision = (await api('modules_status')).modules.find(item => item.id === 'vision');
+   assert.equal(restoredVision.enabled, true, 'the module manager can re-enable a built-in component');
+   assert.notEqual((await api('capabilities')).capabilities.find(item => item.id === 'read_image').unavailable_reason,
+    'disabled_globally', 'the restored module is no longer blocked by its global state');
+   assert.deepEqual((await api('snapshot')).state.messages, moduleSessionBefore.state.messages,
+    'restoring the module also preserves history');
    await nav('chat'); await send('project policy check');
    const activeTaskSession = (await api('snapshot')).state.session_id;
    await page.locator('#b1-prompt').fill('background browser stop');

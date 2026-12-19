@@ -193,6 +193,58 @@ class AdapterTests(unittest.TestCase):
             self.assertFalse(next(skill for skill in self.adapter.skills()['skills']
                                  if skill['id'] == 'run_command')['available'])
 
+    def test_global_module_disable_hides_instructions_skills_and_direct_calls(self):
+        from desktop_modules import DesktopModuleManager
+
+        data_root = Path(self.tmp.name) / 'desktop-data'
+        modules = DesktopModuleManager(data_root)
+        modules.set_enabled('coding', False, confirmed=True)
+        skill_root = Path(self.tmp.name) / 'skills-disabled'
+        for skill_id in ('run_command', 'run_tests'):
+            folder = skill_root / skill_id
+            folder.mkdir(parents=True)
+            (folder / 'SKILL.md').write_text(f'# {skill_id} secret instruction', encoding='utf-8')
+
+        workspace = Path(self.manager.session['cwd'])
+        preserved = workspace / 'keep-after-module-toggle.txt'
+        preserved.write_text('chat workspace data', encoding='utf-8')
+        history_before = copy.deepcopy(self.manager.session['messages'])
+        with mock.patch.object(agent, 'SKILLS_DIR', skill_root), \
+             mock.patch.object(agent, 'DESKTOP_COMPONENT_DISABLED', modules.is_disabled):
+            report = self.adapter.capabilities()
+            self.assertNotIn('run_command', report['tools'])
+            self.assertNotIn('run_tests', report['tools'])
+            unavailable = {item['id']: item for item in report['capabilities']
+                           if item.get('id') in {'run_command', 'run_tests'}}
+            self.assertEqual(set(unavailable), {'run_command', 'run_tests'})
+            for item in unavailable.values():
+                self.assertFalse(item['available'])
+                self.assertEqual(item['unavailable_reason'], 'disabled_globally')
+                self.assertNotIn('schema', item)
+                self.assertNotIn('instructions', item)
+
+            skills = self.adapter.skills()
+            self.assertTrue(skills['ok'], skills)
+            self.assertFalse({'run_command', 'run_tests'} & {item['id'] for item in skills['skills']})
+            self.assertNotIn('secret instruction', json.dumps(skills))
+            self.assertFalse(self.adapter.skill_document('run_command')['ok'])
+
+            with agent.session_tool_scope(self.manager.session):
+                schema_names = {item['function']['name'] for item in agent._tools_schema_for_mode()}
+                self.assertFalse({'run_command', 'run_tests'} & schema_names)
+                prompt = agent.system_prompt_for_workspace(workspace)
+                for tool_id in ('run_command', 'run_tests'):
+                    self.assertNotIn(tool_id, prompt)
+                    self.assertNotIn(agent.TOOL_REGISTRY[tool_id].instructions, prompt)
+                self.assertNotIn('secret instruction', prompt)
+                with mock.patch.object(agent, 'tool_run_command') as handler:
+                    result = agent.run_tool({'name':'run_command', 'args':{'command':'echo must not run'}}, False, workspace)
+                    self.assertIn('отключён', result)
+                    handler.assert_not_called()
+
+        self.assertEqual(self.manager.session['messages'], history_before)
+        self.assertEqual(preserved.read_text(encoding='utf-8'), 'chat workspace data')
+
     def test_desktop_permission_editor_only_makes_restrictive_changes(self):
         policy_file = Path(agent.PERMISSIONS_FILE)
         policy_file.parent.mkdir(parents=True, exist_ok=True)

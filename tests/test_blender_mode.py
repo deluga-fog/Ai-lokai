@@ -218,6 +218,37 @@ print('VIEWS=' + ','.join(cfg['views']))
         self.assertIn('VIEWS=front,back', result)
         self.assertEqual(self.blend.read_bytes(), b'BLENDER')
 
+    def test_render_cancel_kills_child_without_publishing_output_or_changing_scene(self):
+        import subprocess
+        plan = blender_tools.prepare({'action':'render','blend':'scene.blend','level':'solid'},
+                                     self.root, self.exe)
+        proc = mock.Mock(pid=123)
+        proc.wait.side_effect = [subprocess.TimeoutExpired(cmd='blender', timeout=0.25), -9]
+        proc.poll.return_value = None
+        killer = mock.Mock()
+        with mock.patch.object(blender_tools.subprocess, 'Popen', return_value=proc) as start:
+            result = blender_tools.execute(plan, self.root, self.exe, lambda:True, killer, timeout=10)
+        self.assertIn('отменена пользователем', result)
+        self.assertIn('исходная сцена не сохранена', result)
+        start.assert_called_once()
+        killer.assert_called_once_with(proc)
+        proc.wait.assert_any_call(timeout=0.25)
+        self.assertEqual([path for path in (self.root / 'blender_renders').rglob('*.png')], [])
+        self.assertEqual(self.blend.read_bytes(), b'BLENDER')
+
+    def test_render_process_error_is_reported_without_atlas_or_scene_overwrite(self):
+        plan = blender_tools.prepare({'action':'render','blend':'scene.blend','level':'solid'},
+                                     self.root, self.exe)
+        proc = mock.Mock(pid=123)
+        proc.wait.return_value = 2
+        with mock.patch.object(blender_tools.subprocess, 'Popen', return_value=proc):
+            result = blender_tools.execute(plan, self.root, self.exe, lambda:False, lambda p:p.kill(), timeout=10)
+        self.assertIn('Ошибка Blender', result)
+        self.assertIn('exit_code=2', result)
+        self.assertIn('Атлас не создан', result)
+        self.assertEqual([path for path in (self.root / 'blender_renders').rglob('*.png')], [])
+        self.assertEqual(self.blend.read_bytes(), b'BLENDER')
+
     @unittest.skipIf(os.name == 'nt', 'symlink test')
     def test_output_rejects_link_outside_workspace(self):
         outside = self.root / 'outside'
