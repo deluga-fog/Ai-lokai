@@ -604,7 +604,7 @@ export function liveChatPage() {
       </div>
       <div class="b1-composer-footer">
         <div class="b1-composer-left">
-          <button type="button" id="b1-attach" class="b1-attach-button" aria-label="Прикрепить файлы" title="Прикрепить файлы"><svg aria-hidden="true"><use href="#i-composer-tools"></use></svg></button>
+          <button type="button" id="b1-attach" class="b1-attach-button" aria-label="Прикрепить файлы" title="Прикрепить файлы"><svg aria-hidden="true"><use href="#i-paperclip"></use></svg></button>
           <select id="b1-interaction-mode" aria-label="Режим чата"><option value="Chat">Chat</option><option value="Agent">Agent</option></select>
         </div>
         <div class="b1-composer-right">
@@ -1457,10 +1457,21 @@ if (desktopLive) {
   });
   document.addEventListener('paste', event => {
     if (event.target.id !== 'b1-prompt') return;
-    const items = Array.from(event.clipboardData?.items || []).filter(item => item.kind === 'file');
+    const clipboard = event.clipboardData;
+    const items = Array.from(clipboard?.items || []).filter(item => item.kind === 'file');
     const files = items.map(item => item.getAsFile()).filter(Boolean);
-    if (!files.length) return; // Preserve ordinary text paste.
-    event.preventDefault(); void uploadChatFiles(files);
+    if (!files.length) files.push(...Array.from(clipboard?.files || []));
+    if (!files.length) return; // Leave ordinary text paste to the browser.
+    event.preventDefault();
+    const prompt = event.target;
+    const pastedText = clipboard?.getData('text/plain') || '';
+    if (pastedText) {
+      const start = Number.isInteger(prompt.selectionStart) ? prompt.selectionStart : prompt.value.length;
+      const end = Number.isInteger(prompt.selectionEnd) ? prompt.selectionEnd : prompt.value.length;
+      prompt.setRangeText(pastedText, start, end, 'end');
+      prompt.dispatchEvent(new Event('input', {bubbles:true}));
+    }
+    void uploadChatFiles(files);
   });
   document.addEventListener('click', async (event) => {
     const target = event.target instanceof Element ? event.target : null;

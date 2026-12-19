@@ -20,6 +20,13 @@ async function activeRequest(page) {
     return r.json();
   });
 }
+async function currentSnapshot(page) {
+  return page.evaluate(async () => {
+    const csrf = document.querySelector('meta[name="b1-csrf"]').content;
+    const r = await fetch('/api/b1', {method:'POST', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify({action:'snapshot'})});
+    return r.json();
+  });
+}
 async function createNewChat(page) {
   const previousSession = await page.locator('#b1-prompt').getAttribute('data-session-id');
   await page.locator('#b1-new').click();
@@ -34,7 +41,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH || await bin.executablePath(), args:bin ? bin.args : [], headless:true});
   const page = await browser.newPage({viewport:{width:1366,height:768}});
-  const errors=[], apiActions=[];
+  const errors=[], apiActions=[], uploadRequests=[];
   let expectedFailedRequests = 0;
   let arenaFakeKey = false;
   const arenaFake = {
@@ -92,6 +99,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
     },
   });
   page.on('request', r => { if (r.url().endsWith('/api/b1')) apiActions.push(r.postDataJSON().action); });
+  page.on('request', r => { if (new URL(r.url()).pathname === '/api/b1-upload') uploadRequests.push(r); });
   page.on('request', r => { if (new URL(r.url()).hostname !== '127.0.0.1') errors.push('external request'); });
   const noModelRoute = route => route.fulfill({json:{ready:false,provider:'koboldcpp',models:[],
     message:'Модель недоступна: подключите локальный KoboldCpp.'}});
@@ -306,6 +314,81 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await leftToggle.click();
   await page.waitForFunction(() => !document.querySelector('.desktop-shell')?.classList.contains('left-collapsed'));
   await createNewChat(page);
+  const attachmentPrompt = page.locator('#b1-prompt');
+  const attachButton = page.getByRole('button', {name:'Прикрепить файлы'});
+  assert.equal(await attachButton.getAttribute('title'), 'Прикрепить файлы');
+  assert.equal(await attachButton.locator('svg use').getAttribute('href'), '#i-paperclip');
+  assert.equal(await page.locator('#i-paperclip path').count(), 1, 'the control uses a real paperclip glyph');
+  assert.equal(await page.locator('#b1-file').getAttribute('aria-label'), 'Выбрать файлы для вложения');
+  assert.equal(await page.locator('#b1-file').isVisible(), false, 'the untranslated native file input stays hidden');
+  assert.doesNotMatch(await page.locator('#b1-composer').innerText(), /Choose Files|No file chosen/i);
+  const fileChooserPromise = page.waitForEvent('filechooser');
+  await attachButton.click();
+  const fileChooser = await fileChooserPromise;
+  assert.equal(fileChooser.isMultiple(), true, 'the Russian-labeled clip button opens a multi-file chooser');
+  await fileChooser.setFiles({name:'clip-button.txt',mimeType:'text/plain',buffer:Buffer.from('attached')});
+  await page.locator('#b1-files .b1-file-name').getByText('clip-button.txt · 8 Б · путь к файлу', {exact:true}).waitFor();
+  const queueRemoveButton = page.getByRole('button', {name:'Убрать «clip-button.txt» из очереди сообщения'});
+  assert.equal(await queueRemoveButton.isVisible(), true, 'attachment card has an accessible remove action');
+  await queueRemoveButton.click();
+  await page.waitForFunction(() => document.querySelectorAll('#b1-files [data-remove-attachment]').length === 0);
+  assert((await currentSnapshot(page)).state.uploaded_files.some(file => file.name === 'clip-button.txt'),
+    'removing the card only clears the send queue; the chat attachment remains saved');
+  const uploadsBeforePaste = uploadRequests.length;
+
+  await attachmentPrompt.fill('plain paste remains available');
+  const plainPaste = await attachmentPrompt.evaluate(el => {
+    const transfer = new DataTransfer();
+    transfer.setData('text/plain', 'ordinary clipboard text');
+    const event = new ClipboardEvent('paste', {clipboardData:transfer,bubbles:true,cancelable:true});
+    el.dispatchEvent(event);
+    return {prevented:event.defaultPrevented,value:el.value};
+  });
+  assert.equal(plainPaste.prevented, false, 'ordinary text paste remains with the browser default');
+  assert.equal(uploadRequests.length, uploadsBeforePaste, 'text-only paste does not start an upload');
+
+  await attachmentPrompt.fill('leftRIGHT');
+  const imagePaste = await attachmentPrompt.evaluate(el => {
+    el.focus(); el.setSelectionRange(4, 9);
+    const transfer = new DataTransfer();
+    transfer.setData('text/plain', '+clipboard');
+    transfer.items.add(new File([new Uint8Array([137,80,78,71,13,10,26,10])], 'clipboard.png', {type:'image/png'}));
+    const event = new ClipboardEvent('paste', {clipboardData:transfer,bubbles:true,cancelable:true});
+    el.dispatchEvent(event);
+    return {prevented:event.defaultPrevented,value:el.value};
+  });
+  assert.deepEqual(imagePaste, {prevented:true,value:'left+clipboard'},
+    'pasting an image preserves the clipboard text and replaces only the current selection');
+  await page.locator('#b1-files .b1-file-name').getByText('clipboard.png · 8 Б', {exact:false}).waitFor();
+  assert.equal(uploadRequests.length, uploadsBeforePaste + 1, 'pasted image is uploaded once into the active chat workspace');
+  await page.locator('#b1-files [data-remove-attachment]').click();
+  await page.waitForFunction(() => document.querySelectorAll('#b1-files [data-remove-attachment]').length === 0);
+  assert((await currentSnapshot(page)).state.uploaded_files.some(file => file.name === 'clipboard.png'),
+    'removing a file from the send queue does not remove its saved chat attachment');
+
+  const dropState = await attachmentPrompt.evaluate(el => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['drop'], 'dropped.txt', {type:'text/plain'}));
+    const over = new DragEvent('dragover', {dataTransfer:transfer,bubbles:true,cancelable:true});
+    el.dispatchEvent(over);
+    const dragOver = over.defaultPrevented && document.querySelector('#b1-composer').classList.contains('drag-over');
+    const drop = new DragEvent('drop', {dataTransfer:transfer,bubbles:true,cancelable:true});
+    el.dispatchEvent(drop);
+    return {dragOver,prevented:drop.defaultPrevented};
+  });
+  assert.deepEqual(dropState, {dragOver:true,prevented:true}, 'drag/drop exposes an active target and handles files');
+  await page.locator('#b1-files .b1-file-name').getByText('dropped.txt · 4 Б', {exact:false}).waitFor();
+  assert.equal(uploadRequests.length, uploadsBeforePaste + 2, 'dropped file is uploaded exactly once');
+  await page.locator('#b1-files [data-remove-attachment]').click();
+  await page.waitForFunction(() => document.querySelectorAll('#b1-files [data-remove-attachment]').length === 0);
+  assert((await currentSnapshot(page)).state.uploaded_files.some(file => file.name === 'dropped.txt'));
+
+  const uploadsBeforeLimit = uploadRequests.length;
+  const tooManyFiles = Array.from({length:21}, (_,index) => ({name:`limit-${index}.txt`,mimeType:'text/plain',buffer:Buffer.alloc(0)}));
+  await page.locator('#b1-file').setInputFiles(tooManyFiles);
+  await page.locator('#b1-status').getByText('Лимит вложений в сообщении: 20 файлов', {exact:false}).waitFor();
+  assert.equal(uploadRequests.length, uploadsBeforeLimit, 'the 20-file limit rejects locally without an API request');
+
   const mobileDraft = 'Draft remains with an attachment on narrow resize';
   const mobilePrompt = page.locator('#b1-prompt');
   await mobilePrompt.fill(mobileDraft);
@@ -341,7 +424,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true,
     'the narrow live shell has no horizontal overflow');
   await page.screenshot({path:path.join(process.cwd(), 'FIX4_SCREENSHOTS', '023-live-mobile.png'), animations:'disabled'});
-  console.log('Fix4 #023 navigation, panel independence, free-area centering, drafts, attachments, resize and composer controls: OK');
+  console.log('Fix4 #015 attachments (accessible chooser, text/image paste, drop, saved paths and limits) + #023 navigation/composer/panels: OK');
   await page.unroute('**/api/ready', noModelRoute);
   await page.setViewportSize({width:1366,height:768});
   await page.waitForFunction(() => !document.querySelector('.desktop-shell')?.classList.contains('responsive-overlay'));

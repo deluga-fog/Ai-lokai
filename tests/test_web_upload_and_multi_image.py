@@ -110,6 +110,20 @@ class WebUploadAndMultiImageTests(unittest.TestCase):
                     f"multipart/form-data; boundary={boundary}",
                     multipart_body(boundary, [("big.bin", b"12345", "application/octet-stream")]),
                 )
+        with mock.patch.object(web_app, "MAX_UPLOAD_BATCH_BYTES", 3):
+            with self.assertRaisesRegex(ValueError, "100 МБ"):
+                web_app._parse_multipart_uploads(
+                    f"multipart/form-data; boundary={boundary}",
+                    multipart_body(boundary, [("one.bin", b"12", "application/octet-stream"),
+                                              ("two.bin", b"34", "application/octet-stream")]),
+                )
+        with mock.patch.object(web_app, "MAX_UPLOAD_FILES", 1):
+            with self.assertRaisesRegex(ValueError, "не более 1 файлов"):
+                web_app._parse_multipart_uploads(
+                    f"multipart/form-data; boundary={boundary}",
+                    multipart_body(boundary, [("one.bin", b"1", "application/octet-stream"),
+                                              ("two.bin", b"2", "application/octet-stream")]),
+                )
         with self.assertRaisesRegex(ValueError, "multipart/form-data"):
             web_app._parse_multipart_uploads("application/json", b"{}")
 
@@ -166,6 +180,24 @@ class WebUploadAndMultiImageTests(unittest.TestCase):
         manager.busy = False
         with self.assertRaisesRegex(ValueError, "25 МБ"):
             manager.upload_files([{"name": "x.bin", "data": b"x" * (web_app.MAX_UPLOAD_FILE_BYTES + 1)}])
+
+    def test_desktop_upload_enforces_file_count_and_batch_bytes_before_writing(self):
+        manager = manager_for_test(self.workspace)
+        with mock.patch.object(web_app, "MAX_UPLOAD_FILES", 2):
+            with self.assertRaisesRegex(ValueError, "не более 2 файлов"):
+                manager.upload_files([
+                    {"name": "one.txt", "data": b"1"},
+                    {"name": "two.txt", "data": b"2"},
+                    {"name": "three.txt", "data": b"3"},
+                ])
+        with mock.patch.object(web_app, "MAX_UPLOAD_FILE_BYTES", 10), \
+             mock.patch.object(web_app, "MAX_UPLOAD_BATCH_BYTES", 5):
+            with self.assertRaisesRegex(ValueError, "100 МБ"):
+                manager.upload_files([
+                    {"name": "one.txt", "data": b"123"},
+                    {"name": "two.txt", "data": b"456"},
+                ])
+        self.assertEqual(list(self.workspace.iterdir()), [], "invalid uploads must be rejected before writing any files")
 
     def test_http_upload_route_accepts_browser_multipart_and_saves_files(self):
         manager = manager_for_test(self.workspace)
