@@ -38,9 +38,30 @@
 /picker_setup.request
 /picker_setup.status
 
+# JavaScript test/runtime dependencies
+/node_modules/
+
 # Python and common editor artefacts
 __pycache__/
 *.py[cod]
 .venv/
 venv/
 .pytest_cache/
+
+# Private Arena usage ledger (only if enabled)
+/arena_usage.sqlite*
+/diagnostics/
+
+# Separate B2 test data
+/B2_DATA/
+
+# Generated local B2 source archive
+/B2_DESKTOP_TEST.zip
+
+# Local Windows build workspace
+/.b21-bootstrap/
+/.b21-build-env/
+/.b21-build-work/
+/b21-build-output/
+
+/B21_BUILD_SOURCE.zip

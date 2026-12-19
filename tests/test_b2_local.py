@@ -1,0 +1,107 @@
+"""B2 launcher and synthetic OpenAI-compatible stream; no real provider."""
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+import agent
+import b2_launch
+import web_app
+
+
+class Response:
+    status = 200
+    headers = {'Content-Type': 'text/event-stream'}
+    def __init__(self, chunks): self.body = io.BytesIO(chunks)
+    def __enter__(self): return self
+    def __exit__(self, *_): self.body.close()
+    def __iter__(self): return iter(self.body)
+
+
+def sse(*objects):
+    return b''.join(('data: ' + json.dumps(obj) + '\n\n').encode() for obj in objects)
+
+
+class B2LocalTests(unittest.TestCase):
+    def test_launcher_forces_local_provider_and_isolated_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = b2_launch.b2_environment(Path(tmp), {'LLM_BASE_URL':'https://paid.example/v1',
+                'LLM_API_KEY':'secret', 'ARENA_API_KEY':'secret', 'AI_CHAT_DIR':'other',
+                'AGENT_WORKSPACE_DIR':'other', 'AI_NO_STREAM':'1', 'PYTHONPATH':'other', 'PATH':'kept'})
+            self.assertEqual(env['LLM_BASE_URL'], 'http://127.0.0.1:5001/v1')
+            self.assertNotIn('LLM_API_KEY', env)
+            self.assertNotIn('ARENA_API_KEY', env)
+            self.assertNotIn('PYTHONPATH', env)
+            self.assertNotIn('AI_NO_STREAM', env)
+            self.assertEqual(env['AI_WEB_PORT'], '18765')
+            self.assertEqual(env['AI_WEB_EXACT_PORT'], '1')
+            self.assertEqual(env['AGENT_WORKSPACE_DIR'], str(Path(tmp) / 'B2_DATA/workspaces'))
+            self.assertEqual(env['AI_CHAT_DIR'], str(Path(tmp) / 'B2_DATA/chats'))
+            self.assertEqual(env['AI_PERMISSIONS'], str(Path(tmp) / 'B2_DATA/permissions.json'))
+
+    def test_launcher_rejects_redirected_data_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'copy'; root.mkdir()
+            outside = Path(tmp) / 'outside'; outside.mkdir()
+            try: (root / 'B2_DATA').symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError): self.skipTest('symlinks unavailable')
+            with self.assertRaises(ValueError): b2_launch.b2_environment(root, {})
+
+    def test_real_usage_event_and_incomplete_stream(self):
+        events = []
+        data = sse({'choices':[{'delta':{'content':'partial'}, 'finish_reason':None}],
+                    'usage':{'prompt_tokens':7, 'completion_tokens':3, 'total_tokens':10}})
+        cancel = mock.Mock(hit=False)
+        req = mock.Mock(full_url='http://127.0.0.1:5001/v1/chat/completions')
+        with mock.patch.object(agent, '_open_url_with_cancel', return_value=Response(data)), \
+             mock.patch.object(agent, '_ui_event', side_effect=lambda kind, **kw: events.append((kind, kw))), \
+             mock.patch.object(agent, 'WEB_MODE', False):
+            self.assertEqual(agent._stream_chat_read(req, 1, agent._StreamProgress(), cancel), ('partial', ''))
+        self.assertIn(('generation_usage', {'prompt_tokens':7, 'completion_tokens':3, 'total_tokens':10}), events)
+        self.assertIn(('generation_finished', {'finish_reason':'connection_error'}), events)
+
+    def test_non_stream_exact_usage_is_reported_and_quiet_calls_are_suppressed(self):
+        response = {
+            'choices':[{'message':{'role':'assistant','content':'synthetic answer'},'finish_reason':'stop'}],
+            'usage':{
+                'prompt_tokens':7, 'completion_tokens':3, 'total_tokens':10,
+                'reasoning_tokens':99, 'completion_tokens_details':{'reasoning_tokens':2},
+                'cached_tokens':4,
+            },
+        }
+        events = []
+        with (
+            mock.patch.object(agent, 'WEB_MODE', True),
+            mock.patch.object(agent, 'DESKTOP_GENERATION_OPTIONS', None),
+            mock.patch.object(agent, '_open_model_json', return_value=response),
+            mock.patch.object(agent, '_ui_event', side_effect=lambda kind, **kw: events.append((kind, kw))),
+        ):
+            self.assertEqual(agent._call_model_plain('http://127.0.0.1:5001/v1', 'fake', [], with_tools=False),
+                             'synthetic answer')
+            self.assertIn(('generation_usage', {
+                'prompt_tokens':7, 'completion_tokens':3, 'total_tokens':10, 'reasoning_tokens':2,
+            }), events)
+            events.clear()
+            self.assertEqual(agent._call_model_plain('http://127.0.0.1:5001/v1', 'fake', [],
+                                                     with_tools=False, quiet=True), 'synthetic answer')
+            self.assertFalse(any(kind == 'generation_usage' for kind, _ in events))
+
+    def test_model_readiness_reports_provider_name_without_assuming_json(self):
+        class Ready:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            def read(self, *_): return b'{"data":[{"id":"synthetic-model"}]}'
+        manager = object.__new__(web_app.WebManager)
+        manager.base_url = 'http://127.0.0.1:5001/v1'
+        with mock.patch.object(web_app.urllib.request, 'build_opener') as opener:
+            opener.return_value.open.return_value = Ready()
+            result = manager.model_readiness()
+        self.assertTrue(result['ready'])
+        self.assertEqual(result['model_id'], 'synthetic-model')
+
+
+if __name__ == '__main__': unittest.main()

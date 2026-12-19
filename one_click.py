@@ -18,13 +18,14 @@ if _PROJECT_DIR not in sys.path:
     sys.path.insert(0, _PROJECT_DIR)
 
 from launcher_common import process_alive, read_pid, legacy_agent_running, http_ready
+from runtime_paths import RuntimePaths
 
 ROOT = Path(__file__).resolve().parent
-PICKER_REQUEST = ROOT / "picker_setup.request"
-PICKER_STATUS = ROOT / "picker_setup.status"
-REVIEWER_CONFIG = ROOT / "agent_reviewer.conf"
-AGENT_PID = ROOT / "agent.pid"
-PRIMARY_PID = ROOT / "primary_server.pid"
+RUNTIME_PATHS = RuntimePaths.plan(ROOT)
+PICKER_REQUEST = RUNTIME_PATHS.legacy_file("picker_setup.request")
+PICKER_STATUS = RUNTIME_PATHS.legacy_file("picker_setup.status")
+AGENT_PID = RUNTIME_PATHS.legacy_file("agent.pid")
+PRIMARY_PID = RUNTIME_PATHS.legacy_file("primary_server.pid")
 
 
 
@@ -33,15 +34,6 @@ def agent_running() -> bool:
 
 
 
-def reviewer_enabled() -> bool:
-    try:
-        for line in REVIEWER_CONFIG.read_text(encoding="utf-8", errors="replace").splitlines():
-            key, sep, value = line.partition("=")
-            if sep and key.strip().lower() == "enabled":
-                return value.strip() == "1"
-    except OSError:
-        pass
-    return False
 
 
 def start_picker() -> None:
@@ -75,25 +67,12 @@ def wait_setup(token: str, timeout: int = 900) -> str | None:
         except (OSError, ValueError):
             pass
         if time.time() >= next_note:
-            print("Жду выбора проверяющей модели в окне Local AI Server…", flush=True)
+            print("Жду завершения выбора локальной модели в окне Local AI Server…", flush=True)
             next_note = time.time() + 10
         time.sleep(0.5)
     return None
 
 
-def wait_reviewer(timeout: int = 360) -> bool:
-    if not reviewer_enabled():
-        return True
-    deadline = time.time() + timeout
-    next_note = time.time() + 10
-    while time.time() < deadline:
-        if http_ready(5002):
-            return True
-        if time.time() >= next_note:
-            print("Жду проверяющую модель на порту 5002…", flush=True)
-            next_note = time.time() + 10
-        time.sleep(1)
-    return False
 
 
 def _agent_environment() -> dict:
@@ -124,12 +103,6 @@ def launch_agent() -> int:
         except Exception as exc:
             print(f"Не удалось безопасно завершить прежний агент: {exc}")
             return 1
-    if reviewer_enabled() and not wait_reviewer():
-        print("Проверяющая не поднялась за 6 минут. Отключаю её; запускаю основной чат без проверки.")
-        try:
-            REVIEWER_CONFIG.write_text("enabled=0\n", encoding="utf-8")
-        except OSError:
-            pass
     print("Сервер готов. Открываю сайт в браузере; терминальный чат не запускаю. "
           "Это окно оставь открытым для работы сайта; логи KoboldCpp смотри в панели «Логи KoboldCpp».\n",
           flush=True)
@@ -142,13 +115,13 @@ def launch_agent() -> int:
 
 
 def main() -> int:
-    required = ("agent.py", "workspace_ops.py", "workspace_metrics.py", "blender_tools.py", "blender_render.py", "blender_inspect.py", "web_app.py", "web_ui.html", "web/static/app.js", "web/static/app.css", "launcher_common.py", "pick_model.py")
+    required = ("agent.py", "runtime_paths.py", "project_policy.py", "arena_security.py", "workspace_ops.py", "workspace_metrics.py", "web_app.py", "web_ui.html", "web/static/app.js", "web/static/app.css", "launcher_common.py", "pick_model.py")
     missing = [name for name in required if not (ROOT / name).is_file()]
     if missing:
         print("[ОШИБКА] В папке проекта не хватает файлов: " + ", ".join(missing) + ". "
               "Распакуй полный архив рядом с 3_ONE_CLICK_ALL.bat.", flush=True)
         return 1
-    print("Запускаю выбор модели/проверяющей в отдельном окне…", flush=True)
+    print("Запускаю выбор локальной модели в отдельном окне…", flush=True)
     already_running = http_ready(5001) or process_alive(read_pid(PRIMARY_PID))
     token = ""
     if already_running:
@@ -172,7 +145,7 @@ def main() -> int:
             print("Выбор не завершился за 15 минут. Основной сервер не трогаю.")
             return 1
         if action == "cancel":
-            print("Настройка проверяющей отменена.")
+            print("Выбор локальной модели отменён.")
         elif action == "failed":
             print("Настройка не завершилась; оставляю работающие серверы без изменений.")
         if not wait_primary(timeout=900):
@@ -194,8 +167,6 @@ def main() -> int:
             print("Основная модель не ответила за 15 минут. Проверь окно Local AI Server.")
             return 1
 
-    if reviewer_enabled() and not wait_reviewer():
-        print("Проверяющая пока недоступна; смотри отдельное окно KoboldCpp на порту 5002.")
     return launch_agent()
 
 

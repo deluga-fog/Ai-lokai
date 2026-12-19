@@ -1,0 +1,528 @@
+const assert = require('node:assert/strict');
+const { attachBrowserDiagnostics } = require('./browser_diagnostics.cjs');
+const { chromium } = require('playwright-core');
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/mV0AAAAASUVORK5CYII=', 'base64');
+(async () => {
+ const context = await chromium.launchPersistentContext(process.env.B21_PROFILE, {
+  executablePath: process.env.CHROMIUM_PATH, args:['--no-sandbox'], headless:true, viewport:{width:1600,height:1000},
+ });
+ try {
+  const page = context.pages()[0] || await context.newPage();
+  const browserDiagnostics = attachBrowserDiagnostics(page, 'migration e2e');
+  const assertNoBrowserErrors = stage => browserDiagnostics.assertClean(stage);
+  await page.addInitScript(() => {
+   window.__voiceTrackStops = 0;
+   const samples = new Int16Array(1600), bytes = new ArrayBuffer(44 + samples.byteLength), view = new DataView(bytes);
+   const write = (offset, text) => { for (let i=0;i<text.length;i++) view.setUint8(offset+i,text.charCodeAt(i)); };
+   write(0,'RIFF'); view.setUint32(4,36+samples.byteLength,true); write(8,'WAVE'); write(12,'fmt ');
+   view.setUint32(16,16,true); view.setUint16(20,1,true); view.setUint16(22,1,true); view.setUint32(24,16000,true);
+   view.setUint32(28,32000,true); view.setUint16(32,2,true); view.setUint16(34,16,true); write(36,'data');
+   view.setUint32(40,samples.byteLength,true); new Uint8Array(bytes,44).set(new Uint8Array(samples.buffer));
+   window.__voicePermissionDenied = false;
+   Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:async()=>{
+    if(window.__voicePermissionDenied) throw new DOMException('Synthetic microphone permission denied','NotAllowedError');
+    return {getTracks:()=>[{stop:()=>window.__voiceTrackStops++}]};
+   }}});
+   class SyntheticRecorder {
+    static isTypeSupported(){return false;}
+    constructor(){this.state='inactive';this.mimeType='audio/wav';this.ondataavailable=null;this.onstop=null;}
+    start(){this.state='recording';}
+    stop(){this.state='inactive';queueMicrotask(()=>{this.ondataavailable?.({data:new Blob([bytes],{type:'audio/wav'})});this.onstop?.();});}
+   }
+   Object.defineProperty(window,'MediaRecorder',{configurable:true,value:SyntheticRecorder});
+  });
+  await page.goto('http://127.0.0.1:18765/desktop/', {waitUntil:'load'});
+  await page.waitForTimeout(100);
+  assertNoBrowserErrors('initial Desktop load');
+  await page.locator('#b1-provider').getByText('synthetic-b2-model', {exact:false}).waitFor();
+  await page.waitForFunction(() => !document.querySelector('#b1-send').disabled);
+  const api = (action, fields={}) => page.evaluate(async ({action,fields}) => {
+   const csrf = document.querySelector('meta[name=b1-csrf]').content;
+   const res = await fetch('/api/b1',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({action,...fields})});
+   const data = await res.json(); if (!res.ok || !data.ok) throw new Error(JSON.stringify(data)); return data;
+  }, {action,fields});
+  const nav = async name => { await page.locator(`.desktop-nav [data-page=${name}]`).click(); };
+  const history = async () => { await nav('history'); await page.locator('#live-history-list .history-entry').first().waitFor(); };
+  const open = async id => {
+   await page.locator(`[data-history-action=open][data-session-id="${id}"]`).click();
+   await page.locator('#b1-prompt').waitFor();
+   await page.waitForFunction(id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id, id);
+  };
+  const rename = async (id, title) => {
+   page.once('dialog', d => d.accept(title));
+   await page.locator(`[data-history-action=rename][data-session-id="${id}"]`).click();
+   await page.locator('.history-entry h2').getByText(title, {exact:true}).waitFor();
+  };
+  const send = async (text, expected='stream synthetic response') => {
+   await page.locator('#b1-prompt').fill(text);
+   await page.locator('#b1-composer button[type=submit]').click();
+   await page.waitForFunction(() => !document.querySelector('#b1-send').disabled);
+   await page.getByText(expected, {exact:false}).last().waitFor();
+  };
+  if (process.env.B21_PHASE === 'first') {
+   const migrated = await api('snapshot');
+   assert.equal(migrated.state.interaction_mode, 'Chat');
+   assert.equal(migrated.state.agent_migration?.delegation_reviewer, 'owner-cancelled');
+   await page.locator('#b1-migration-note').waitFor({state:'visible'});
+   const legacyDetails = page.locator('#b1-history .b1-message-details');
+   await legacyDetails.getByText('Архивный результат Reviewer · миграция отменена', {exact:true}).waitFor();
+   await legacyDetails.getByText('Архивный вызов субагента', {exact:false}).waitFor();
+   await legacyDetails.getByText('Остановлено', {exact:false}).waitFor();
+   const archivedCall = legacyDetails.locator('details.b1-activity-tool').filter({hasText:'Архивный вызов субагента'});
+   await archivedCall.locator('summary').click();
+   assert.equal(await archivedCall.evaluate(node => node.open), true);
+   const archivedText = await archivedCall.locator('pre.b1-live-pre').textContent();
+   assert.match(archivedText, /ИСТОРИЧЕСКИЙ РЕЗУЛЬТАТ \(не возобновляется\)/);
+   assert.match(archivedText, /Legacy task <img src=x onerror=alert\(1\)>/);
+   assert.match(archivedText, /Historical child result <svg onload=alert\(1\)>/);
+   assert.equal(await page.locator('#b1-history img').count(), 0, 'legacy trace text must not create HTML');
+   assert.equal(await page.locator('.desktop-nav [data-page=translator]').count(), 0,
+                'the separate LLM translator is not a Desktop section');
+   const defaultCapabilities = await api('capabilities');
+   assert.equal(defaultCapabilities.tools.length, 0, 'migrated legacy history must default to Chat');
+   assert.equal(defaultCapabilities.tools.includes('run_agent'), false);
+   const dictionaryStatus = await api('dictionary_status');
+   assert.equal(dictionaryStatus.dictionary.installed, false);
+   assert.equal(dictionaryStatus.dictionary.enabled, false);
+   await nav('modules');
+   await page.locator('[data-module-component=coding]').waitFor();
+   await page.locator('[data-module-component=blender]').waitFor();
+   await page.locator('.dictionary-card .dictionary-badge').getByText('НЕ УСТАНОВЛЕН', {exact:true}).waitFor();
+   const uninstalledContextMenu = await page.evaluate(() => {
+    const target = document.querySelector('#live-modules-manager .dictionary-card p');
+    const selection = window.getSelection();
+    const range = document.createRange(); range.selectNodeContents(target);
+    selection.removeAllRanges(); selection.addRange(range);
+    const event = new MouseEvent('contextmenu', {bubbles:true, cancelable:true, clientX:20, clientY:20});
+    const defaultAllowed = target.dispatchEvent(event);
+    const menuCreated = Boolean(document.querySelector('.dictionary-context-menu'));
+    selection.removeAllRanges(); return {defaultAllowed, menuCreated};
+   });
+   assert.equal(uninstalledContextMenu.defaultAllowed, true, 'without the optional module, the normal context menu must remain available');
+   assert.equal(uninstalledContextMenu.menuCreated, false, 'an uninstalled dictionary must not expose its context action');
+   await nav('chat');
+   // Contract fixture through the actual Desktop snapshot renderer: no model thought
+   // text, accurate terminal states, success-only grouping, and credential redaction.
+   let activityFixtureMode = 'running';
+   await page.route('**/api/b1', async route => {
+    const request = route.request().postDataJSON();
+    if (request.action !== 'snapshot') { await route.continue(); return; }
+    const response = await route.fetch();
+    const data = await response.json();
+    data.active = {
+     session_id:data.state.session_id, request_id:'synthetic-activity-fixture', answer:'streamed synthetic answer',
+     reasoning:'PRIVATE-THOUGHT-SENTINEL', elapsed_seconds:2.5, model_error:'', interrupted:false,
+     tools:[
+      {id:'write-a',name:'write_file',status:'done',activity_segment:0,elapsed:0.02,
+       args:{path:'one.txt',content:'"api_key":"SYNTHETIC-ARG-SECRET"'},
+       fileChanges:[{action:'create',path:'one.txt',content:'client_secret = SYNTHETIC-FILE-SECRET'}],
+       result:'Authorization: Bearer SYNTHETIC-BEARER-SECRET'},
+      {id:'write-b',name:'write_file',status:'done',activity_segment:0,elapsed:1.25,
+       args:{path:'two.txt'},result:'sk-SYNTHETIC-KEY-SECRET-123456'},
+      {id:'write-confirmed',name:'write_file',status:'done',confirmed:true,activity_segment:0,elapsed:0.1,
+       args:{path:'confirmed.txt'},result:'synthetic confirmed result'},
+      {id:'write-after',name:'write_file',status:'done',activity_segment:1,elapsed:0.3,
+       args:{path:'after-confirm.txt'},result:'synthetic result'},
+      {id:'command-error',name:'run_command',status:'error',activity_segment:1,elapsed:0.4,
+       args:{command:'echo API_TOKEN=SYNTHETIC-ENV-SECRET'},result:'Ошибка: password=SYNTHETIC-RESULT-SECRET'},
+      {id:'command-stopped',name:'run_command',status:'stopped',activity_segment:1,
+       args:{command:'synthetic stopped'},result:'Ход остановлен.'},
+      {id:'search-blocked',name:'web_search',status:'blocked',activity_segment:1,
+       args:{query:'synthetic blocked'},result:'Заблокировано политикой'},
+      {id:'tests-running',name:'run_tests',status:'running',activity_segment:1,
+       args:{path:'synthetic project'}},
+     ],
+     permission:activityFixtureMode === 'permission' ? {
+      id:'synthetic-permission',session_id:data.state.session_id,request_id:'synthetic-activity-fixture',
+      command:'curl -H "Authorization: Bearer SYNTHETIC-PERMISSION-SECRET" --api-key SYNTHETIC-API-KEY',
+      why:'Подтвердите операцию token=SYNTHETIC-WHY-SECRET',
+      analysis:{klass:'net',sensitive:['secret=SYNTHETIC-RISK-SECRET'],danger:[],external_targets:[]},choices:['y','n'],
+     } : null,
+    };
+    data.terminal = null;
+    await route.fulfill({response,json:data});
+   });
+   await page.emulateMedia({reducedMotion:'no-preference'});
+   await page.reload({waitUntil:'load'});
+   await page.locator('#b1-activity-status').getByText('Проверка выполняется', {exact:true}).waitFor();
+   assert.equal(await page.locator('#b1-thought').evaluate(node => node.hidden), false);
+   const activeMotion = await page.evaluate(() => ({
+    spinner:getComputedStyle(document.querySelector('#b1-activity-spinner')).animationName,
+    shine:getComputedStyle(document.querySelector('#b1-activity-status')).animationName,
+    cursor:getComputedStyle(document.querySelector('#b1-history .b1-message-streaming .message-text'),'::after').animationName,
+   }));
+   assert.match(activeMotion.spinner, /b1-activity-spin/);
+   assert.match(activeMotion.shine, /b1-activity-shine/);
+   assert.match(activeMotion.cursor, /b1-activity-cursor/);
+   await page.locator('#b1-thought > summary').click();
+   const activity = page.locator('#b1-thought .b1-activity-items');
+   await activity.getByText('Записаны файлы: 2', {exact:false}).waitFor();
+   assert.equal(await activity.locator('.b1-activity-group').count(), 1,
+                'only adjacent successful unconfirmed tools should group');
+   assert.equal(await activity.locator('.b1-activity-tool').count(), 8);
+   assert.equal(await activity.locator('.b1-activity-tool[data-status=error]').count(), 1);
+   assert.equal(await activity.locator('.b1-activity-tool[data-status=stopped]').count(), 1);
+   assert.equal(await activity.locator('.b1-activity-tool[data-status=blocked]').count(), 1);
+   assert.equal(await activity.locator('.b1-activity-tool[data-status=running]').count(), 1);
+   assert.ok(await activity.locator('use[href="#i-terminal"]').count() >= 1);
+   assert.ok(await activity.locator('use[href="#i-spark"]').count() >= 1);
+   const activityText = await page.locator('#b1-thought').evaluate(node => node.textContent);
+   for (const secret of ['PRIVATE-THOUGHT-SENTINEL','SYNTHETIC-ARG-SECRET','SYNTHETIC-FILE-SECRET',
+    'SYNTHETIC-BEARER-SECRET','SYNTHETIC-KEY-SECRET','SYNTHETIC-ENV-SECRET','SYNTHETIC-RESULT-SECRET'])
+    assert.ok(!activityText.includes(secret), `activity must redact ${secret}: ${activityText}`);
+   assert.ok(activityText.includes('[СКРЫТО]') || activityText.includes('[СКРЫТЫЙ КЛЮЧ]'));
+   await page.emulateMedia({reducedMotion:'reduce'});
+   const reducedMotion = await page.evaluate(() => ({
+    spinner:getComputedStyle(document.querySelector('#b1-activity-spinner')).animationName,
+    shine:getComputedStyle(document.querySelector('#b1-activity-status')).animationName,
+    cursor:getComputedStyle(document.querySelector('#b1-history .b1-message-streaming .message-text'),'::after').animationName,
+   }));
+   assert.deepEqual(reducedMotion, {spinner:'none',shine:'none',cursor:'none'}, 'reduced-motion must stop all activity animations');
+   activityFixtureMode = 'permission';
+   await page.reload({waitUntil:'load'});
+   await page.locator('#b1-permission').waitFor({state:'visible'});
+   const permissionText = await page.locator('#b1-permission').evaluate(node => node.textContent);
+   for (const secret of ['SYNTHETIC-PERMISSION-SECRET','SYNTHETIC-API-KEY','SYNTHETIC-WHY-SECRET','SYNTHETIC-RISK-SECRET'])
+    assert.ok(!permissionText.includes(secret), `confirmation dialog must redact ${secret}`);
+   await page.unroute('**/api/b1');
+   await page.reload({waitUntil:'load'});
+   await page.waitForFunction(() => !document.querySelector('#b1-send').disabled);
+   await page.emulateMedia({reducedMotion:'no-preference'});
+  }
+  if (process.env.B21_PHASE === 'first') {
+   // Independent widths and open state across sections, using actual keyboard resizers.
+   await page.locator('.left-resize').focus(); await page.keyboard.press('ArrowRight');
+   await page.locator('.topbar [data-action=toggle-right]').click();
+   await page.locator('.right-resize').focus(); await page.keyboard.press('ArrowLeft');
+   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim()), '248px');
+   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--right-width').trim()), '320px');
+   assert.equal(await page.locator('.desktop-shell').evaluate(n=>n.classList.contains('right-collapsed')), false);
+   await nav('settings');
+   assert.equal(await page.locator('.desktop-shell').evaluate(n=>n.classList.contains('right-collapsed')), true);
+   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--right-width').trim()), '310px');
+   await page.locator('.left-resize').focus(); await page.keyboard.press('ArrowLeft');
+   await nav('chat');
+   assert.equal(await page.locator('.desktop-shell').evaluate(n=>n.classList.contains('right-collapsed')), false);
+   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim()), '248px');
+   await page.locator('.topbar [data-action=toggle-right]').click();
+   await nav('settings');
+   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim()), '228px');
+   await nav('chat');
+   const skillInventory = await api('skills');
+   const runCommandSkill = skillInventory.skills.find(skill => skill.id === 'run_command');
+   assert.ok(runCommandSkill, 'run_command skill must be present in the static registry');
+   assert.equal(runCommandSkill.available, true, 'synthetic B2 setup must create the registered SKILL.md');
+   assert.equal(runCommandSkill.notes_available, true,
+                'fixture must exist at B2_DATA/skills/run_command/MY_NOTES.md');
+   assert.ok(!JSON.stringify(skillInventory).includes('PRIVATE-NOTES-SENTINEL'),
+             'the skills API must not read MY_NOTES.md contents');
+   await nav('skills');
+   const skillCard = page.locator('[data-skill-card=run_command]');
+   await skillCard.waitFor();
+   await skillCard.getByText('MY_NOTES.md: есть; не читается интерфейсом', {exact:false}).waitFor();
+   assert.ok(!(await page.locator('body').innerText()).includes('PRIVATE-NOTES-SENTINEL'));
+   await skillCard.locator('[data-skill-document]').click();
+   await skillCard.locator('.skill-document').getByText('# Навык: команды терминала', {exact:false}).waitFor();
+   assert.ok(!(await page.locator('body').innerText()).includes('PRIVATE-NOTES-SENTINEL'));
+   const localCatalog = await api('local_models');
+   assert.deepEqual(localCatalog.models, [], 'invalid synthetic fixture bytes must never be treated as real GGUF models');
+   assert.equal(localCatalog.ignored_count, 2, 'both fake GGUF fixtures should be explicitly rejected');
+   await nav('local');
+   await page.getByText('Модель, сообщённая сервером: synthetic-b2-model', {exact:true}).waitFor();
+   await page.locator('#live-local-catalog-status').getByText('подходящие GGUF не найдены', {exact:false}).waitFor();
+   await page.locator('.local-models-ignored').getByText('demo-Q4.gguf', {exact:false}).waitFor();
+   assert.equal(await page.locator('#live-local-plan-submit').isDisabled(), true,
+                'the synthetic fixture must not be selected or offered for memory planning');
+   await page.locator('#live-local-model-directory').fill(process.env.B21_MODEL_DIRECTORY);
+   await page.locator('#live-local-directory-form button[type=submit]').click();
+   await page.waitForFunction(() => Array.from(document.querySelector('#live-local-model-select')?.options || []).some(option => option.value === 'existing-Q4.gguf'));
+   await page.locator('#live-local-catalog-status').getByText(process.env.B21_MODEL_DIRECTORY, {exact:false}).waitFor();
+   const selectedCatalog = await api('local_models');
+   assert.equal(selectedCatalog.models_directory, process.env.B21_MODEL_DIRECTORY);
+   assert.deepEqual(selectedCatalog.models.map(item => item.name), ['existing-Q4.gguf']);
+   assert.equal(selectedCatalog.projectors[0]?.name, 'mmproj-existing-F16.gguf');
+   assert.equal(selectedCatalog.read_only, true);
+   const syntheticPlannerCalls = [];
+   await page.route('**/api/b1', async route => {
+    const request = route.request().postDataJSON();
+    if (request.action === 'local_models') {
+     await route.fulfill({json:{api_version:'1.0-experimental',ok:true,directory_exists:true,
+      models:[{name:'fixture-ui-only.gguf',size_bytes:1024,gguf_version:3,metadata_supported:false,
+       description:'Synthetic UI fixture only.',has_matching_projector:false,default_context_tokens:8192}],
+      projectors:[],ignored:[],ignored_count:0,scanned_entries:1,truncated:false,
+      last_selected_name:'fixture-ui-only.gguf',scope:'local_models_directory',read_only:true}});
+    } else if (request.action === 'plan_local_model') {
+     syntheticPlannerCalls.push({name:request.name,context_tokens:request.context_tokens});
+     await route.fulfill({json:{api_version:'1.0-experimental',ok:true,model:request.name,context_tokens:request.context_tokens,
+      plan:{memory_verdict:'synthetic UI fixture; hardware not measured',gpu_layers_auto:0,gpu_blocks_auto:0,gpu_blocks_total:0,
+       gpu_vram_gib:null,cpu_ram_gib:null,ram_required_with_reserve_gib:null,ram_available_gib:null,vram_available_gib:null,
+       kv_cache_gib:null,kv_vram_gib:null,kv_ram_gib:null,vram_reserve_gib:null,vram_measured:false,ram_measured:false,
+       exact_weight_profile:false,vision_projector_in_ram:false},read_only:true,
+      note:'Mocked UI response only; no model or hardware was tested.'}});
+    } else await route.continue();
+   });
+   await page.locator('#live-local-catalog-refresh').click();
+   await page.locator('#live-local-model-select').selectOption('fixture-ui-only.gguf');
+   await page.locator('#live-local-context').fill('4096');
+   await page.locator('#live-local-plan-submit').click();
+   await page.locator('#live-local-plan-result').getByText('synthetic UI fixture; hardware not measured', {exact:true}).waitFor();
+   await page.locator('#live-local-plan-result').getByText('не измерена', {exact:false}).first().waitFor();
+   assert.deepEqual(syntheticPlannerCalls, [{name:'fixture-ui-only.gguf',context_tokens:4096}]);
+   await page.unroute('**/api/b1');
+   const beforeVoiceMessages = (await api('snapshot')).state.messages;
+   await nav('voice');
+   await page.locator('#live-voice-capability-status').getByText('Локальное распознавание и озвучка готовы.', {exact:true}).waitFor();
+   await page.locator('#live-voice-speaker').selectOption('synthetic-voice');
+   await page.locator('#live-voice-text').fill('Synthetic local speech.');
+   await page.locator('#live-voice-transcript').fill('Older editable draft');
+   await page.evaluate(() => { window.__voicePermissionDenied = true; });
+   await page.locator('#live-voice-record').click();
+   await page.locator('#live-voice-record-status').getByText('Нет разрешения на микрофон.', {exact:false}).waitFor();
+   assert.equal(await page.locator('#live-voice-record-status').evaluate(node => node.classList.contains('error')), true);
+   await page.evaluate(() => { window.__voicePermissionDenied = false; });
+   await page.locator('#live-voice-record').click();
+   await page.locator('#live-voice-record-status').getByText('Запись…', {exact:false}).waitFor();
+   assert.equal(await page.locator('#live-voice-speak').isDisabled(), true, 'TTS must stay disabled while recording is active');
+   assert.equal(await page.locator('#live-voice-use-transcript').isDisabled(), true, 'transcript insertion must stay disabled while recording');
+   await page.locator('#live-voice-record').click();
+   await page.waitForFunction(() => document.querySelector('#live-voice-transcript')?.value === 'synthetic spoken query');
+   assert.equal(await page.evaluate(() => window.__voiceTrackStops), 1, 'microphone tracks were not released after recording');
+   await page.locator('#live-voice-use-transcript').click();
+   assert.equal(await page.locator('#b1-prompt').inputValue(), 'synthetic spoken query');
+   const afterVoiceMessages = (await api('snapshot')).state.messages;
+   assert.deepEqual(afterVoiceMessages.map(({role,content}) => ({role,content})),
+                    beforeVoiceMessages.map(({role,content}) => ({role,content})),
+                    'recognized text must enter only the draft and must not be sent to chat automatically');
+   await nav('voice');
+   await page.locator('#live-voice-capability-status').getByText('Локальное распознавание и озвучка готовы.', {exact:true}).waitFor();
+   assert.equal(await page.locator('#live-voice-speaker').inputValue(), 'synthetic-voice', 'speaker selection was lost before TTS');
+   await page.locator('#live-voice-text').fill('Synthetic local speech.');
+   await page.locator('#live-voice-speak').click();
+   await page.locator('#live-voice-audio').waitFor({state:'visible'});
+   await page.locator('#live-voice-speech-status').getByText(/Аудио готово/).waitFor();
+   assert.match(await page.locator('#live-voice-audio').getAttribute('src'), /^blob:/);
+   await page.waitForFunction(() => !document.querySelector('#live-voice-speak').disabled);
+   await nav('chat');
+   const memoryBefore = await api('snapshot');
+   const memorySession = memoryBefore.state.session_id;
+   const contextSnapshot = await api('context', {session_id:memorySession});
+   assert.equal(contextSnapshot.context.session_id, memorySession);
+   assert.equal(contextSnapshot.context.method, 'existing_core_character_estimate_with_usage_calibration');
+   const messagesBeforeCompaction = memoryBefore.state.messages.length;
+   await nav('memory');
+   await page.locator('#live-context-data').getByText('Использовано по оценке ядра', {exact:true}).waitFor();
+   await page.locator('#live-context-data').getByText('Порог автоматического compaction', {exact:true}).waitFor();
+   assert.equal(await page.locator('#live-context-data progress').count(), 1);
+   assert.ok((await page.locator('.live-memory').innerText()).includes('MY_NOTES.md'));
+   let compactRequests = 0;
+   await page.route('**/api/b1', async route => {
+    const request = route.request().postDataJSON();
+    if (request.action === 'compact') {
+     compactRequests++;
+     assert.equal(request.session_id, memorySession);
+     await route.fulfill({json:{api_version:'1.0-experimental',ok:true,session_id:memorySession,
+      status:'[synthetic UI compaction acknowledgement; no model call]',changed:true,
+      context:contextSnapshot.context,compaction:'existing_core_manual_auto_compact',automatic_retry:false}});
+    } else await route.continue();
+   });
+   page.once('dialog', dialog => dialog.accept());
+   await page.locator('#live-context-compact').click();
+   await page.locator('#live-context-status').getByText('synthetic UI compaction acknowledgement', {exact:false}).waitFor();
+   assert.equal(compactRequests, 1, 'the UI must send exactly one explicit compaction request');
+   assert.equal((await api('snapshot')).state.messages.length, messagesBeforeCompaction,
+                'the synthetic UI acknowledgement must not change history');
+   await page.unroute('**/api/b1');
+   await nav('blender');
+   await page.waitForFunction(() => document.querySelector('#live-blender-status')?.textContent.includes('Компонент: доступен'));
+   const blenderStatus = await api('blender_status', {session_id:memorySession});
+   assert.equal(blenderStatus.blender.component_available, true);
+   assert.equal(blenderStatus.blender.executable_exists, false, 'no Blender binary is part of the synthetic test');
+   assert.equal(await page.locator('#live-blender-action-form').count(), 0,
+                'manual Blender operations must not be exposed on the module settings page');
+   assert.equal(await page.locator('#live-blender-confirm').count(), 0,
+                'operation confirmation stays in the current chat, not in a second module UI');
+   const renderSettings = {
+    preview:{width:640,height:360,resolution_percentage:80,samples:24,denoise:true,device:'CPU',time_limit_seconds:345},
+    final:{width:1280,height:720,resolution_percentage:100,samples:80,denoise:false,device:'CPU',time_limit_seconds:900},
+   };
+   if (process.env.B21_PHASE === 'first') {
+    for (const mode of ['preview','final']) {
+     for (const key of ['width','height','resolution_percentage','samples','time_limit_seconds'])
+      await page.locator(`#live-blender-settings-form [name=\"${mode}.${key}\"]`).fill(String(renderSettings[mode][key]));
+     await page.locator(`#live-blender-settings-form [name=\"${mode}.device\"]`).selectOption(renderSettings[mode].device);
+     if (renderSettings[mode].denoise) await page.locator(`#live-blender-settings-form [name=\"${mode}.denoise\"]`).check();
+     else await page.locator(`#live-blender-settings-form [name=\"${mode}.denoise\"]`).uncheck();
+    }
+    await page.locator('#live-blender-settings-save').click();
+    await page.locator('#live-blender-settings-status').getByText('сохранены отдельно', {exact:false}).waitFor();
+   }
+   const savedBlenderSettings = (await api('blender_status', {session_id:memorySession})).blender;
+   assert.deepEqual(savedBlenderSettings.render_settings, renderSettings,
+                    'separate per-mode settings must persist in disposable Desktop data');
+   assert.equal(savedBlenderSettings.job, null, 'saving settings must never launch Blender');
+   for (const mode of ['preview','final']) {
+    for (const [key,value] of Object.entries(renderSettings[mode])) {
+     const field = page.locator(`#live-blender-settings-form [name=\"${mode}.${key}\"]`);
+     if (key === 'denoise') assert.equal(await field.isChecked(), value);
+     else assert.equal(await field.inputValue(), String(value));
+    }
+   }
+   const chatModeCapabilities = await api('capabilities');
+   assert.ok(!chatModeCapabilities.tools.includes('blender'), 'Chat mode must not expose Blender to the model');
+   await api('set_interaction_mode', {session_id:memorySession,mode:'Agent'});
+   const agentCapabilities = await api('capabilities');
+   const blenderCapability = agentCapabilities.capabilities.find(item => item.id === 'blender' && item.available);
+   assert.ok(blenderCapability, 'Desktop Agent mode should receive the installed Blender tool');
+   const blenderSchema = blenderCapability.schema.function.parameters.properties;
+   assert.ok(blenderSchema.action.enum.includes('final_render'));
+   for (const userSetting of ['width','height','resolution_percentage','samples','denoise','device','time_limit_seconds'])
+    assert.equal(Object.hasOwn(blenderSchema,userSetting), false, `${userSetting} is user-owned and must not enter the model schema`);
+   await api('set_interaction_mode', {session_id:memorySession,mode:'Chat'});
+   const searchSnapshot = await api('search_diagnostics', {session_id:memorySession});
+   assert.equal(searchSnapshot.probes_network, false, 'diagnostics snapshot must not make a network probe');
+   assert.ok(!JSON.stringify(searchSnapshot).includes('PRIVATE-SEARCH-QUERY'));
+   let searchDiagnosticRequests = 0;
+   await page.route('**/api/b1', async route => {
+    const request = route.request().postDataJSON();
+    if (request.action === 'search_diagnostics') searchDiagnosticRequests++;
+    await route.continue();
+   });
+   let logRequests = 0;
+   await page.route(/\/api\/logs\?/, async route => { logRequests++; await route.continue(); });
+   await nav('diagnostics');
+   await page.locator('#live-search-diagnostics-data').getByText('поиск ещё не выполнялся', {exact:false}).waitFor();
+   await page.locator('#live-search-diagnostics-refresh').click();
+   assert.ok(searchDiagnosticRequests >= 2, 'opening and refreshing diagnostics should only read the local snapshot');
+   assert.equal(await page.locator('#live-reviewer-status').count(), 0, 'retired Reviewer controls must not be exposed');
+   assert.equal(logRequests, 0, 'logs must not be loaded automatically');
+   await page.locator('#live-log-load').click();
+   await page.locator('#live-log-text').getByText('<img src=x onerror=alert(1)> synthetic log', {exact:true}).waitFor();
+   assert.equal(logRequests, 1);
+   assert.equal(await page.locator('#live-log-text img').count(), 0);
+   await page.unroute(/\/api\/logs\?/);
+   await nav('settings');
+   await page.locator('[data-settings-tab=workspace]').click();
+   await page.locator('#live-permission-restrict [name=effect]').selectOption('deny');
+   await page.locator('#live-permission-restrict [name=rule]').selectOption('class:net');
+   await page.locator('#live-permission-restrict button[type=submit]').click();
+   await page.locator('.live-policy-list code').getByText('class:net', {exact:true}).waitFor();
+   await nav('chat');
+   const initial = (await api('snapshot')).state;
+   assert.equal(initial.vision_enabled, true, 'synthetic model/projector fixture did not activate vision');
+   const a = initial.session_id;
+   await history(); await rename(a, 'Альфа vision');
+   await page.locator('#live-history-new').click(); await page.locator('#b1-prompt').waitFor();
+   const b = (await api('snapshot')).state.session_id; assert.notEqual(a,b);
+   await page.locator('[data-chat-mode="Agent"]').click();
+   await page.waitForFunction(() => document.querySelector('[data-chat-mode="Agent"]')?.getAttribute('aria-pressed') === 'true');
+   const newChatMode = await api('snapshot');
+   assert.equal(newChatMode.state.interaction_mode, 'Agent');
+   assert.ok(!(await api('capabilities')).tools.includes('run_agent'), 'retired delegation must never be offered in Agent mode');
+   await history(); await rename(b, 'Бета проект');
+   await page.locator('#live-history-search').fill('Альфа');
+   assert.equal(await page.locator('.history-entry').count(), 1);
+   await open(a);
+   await page.locator('#b1-file').setInputFiles({name:'browser-image.png',mimeType:'image/png',buffer:png});
+   await page.locator('#b1-files').getByText('browser-image.png ·', {exact:false}).waitFor();
+   await page.locator('#b1-files').getByText('изображение доступно модели', {exact:false}).waitFor();
+   assert.equal(await page.locator('#b1-new').isDisabled(), true);
+   await history();
+   await page.locator(`[data-history-action=open][data-session-id="${b}"]`).click();
+   await page.getByText('Уберите вложения из очереди', {exact:false}).waitFor();
+   assert.equal((await api('snapshot')).state.session_id,a);
+   await api('set_generation_options', {options:{stream:false}});
+   await nav('chat');
+   await page.locator('[data-chat-mode="Agent"]').click();
+   await page.waitForFunction(() => document.querySelector('[data-chat-mode="Agent"]')?.getAttribute('aria-pressed') === 'true');
+   await send('vision browser request', 'settings synthetic response');
+   assert.equal(await page.locator('#b1-history .b1-message-details').last().getByText(/Reviewer/).count(), 0,
+                'a fresh answer must not start the retired Reviewer');
+   await nav('cost');
+   await page.locator('#live-cost-prompt').getByText('4', {exact:true}).waitFor();
+   await page.locator('#live-cost-completion').getByText('3', {exact:true}).waitFor();
+   await page.locator('#live-cost-total').getByText('7', {exact:true}).waitFor();
+   await page.getByText('Денежная стоимость: не рассчитана.', {exact:false}).waitFor();
+   await api('set_generation_options', {options:{stream:true}});
+   const aState = (await api('snapshot')).state;
+   assert.ok(aState.uploaded_files.some(f=>f.name === 'browser-image.png'));
+   await nav('chat');
+   await page.locator('#b1-file').setInputFiles({name:'browser-note.txt',mimeType:'text/plain',buffer:Buffer.from('WORKSPACE-PREVIEW-SENTINEL')});
+   await page.locator('#b1-files button').waitFor();
+   await page.locator('#b1-files button').click(); // keep the uploaded file, remove it only from the next-send queue
+   await page.locator('.topbar [data-action=toggle-right]').click();
+   await page.locator('.panel-tabs [data-tab=files]').click();
+   await page.locator('#live-files-list [data-workspace-file-path="browser-note.txt"]').waitFor();
+   await page.locator('#live-files-list [data-workspace-file-path="browser-note.txt"]').click();
+   await page.locator('#live-file-preview pre').getByText('WORKSPACE-PREVIEW-SENTINEL', {exact:true}).waitFor();
+   await history(); await open(b);
+   const reopenedB = await api('snapshot');
+   assert.equal(reopenedB.state.interaction_mode, 'Agent', 'the per-chat mode must survive reopening');
+   assert.ok(!(await reopenedB.state.uploaded_files).some(f=>f.name === 'browser-image.png'));
+   await page.locator('#b1-migration-note').waitFor({state:'hidden'});
+   await page.waitForFunction(id => document.querySelector('#live-files-list')?.dataset.sessionId === id, b);
+   await page.locator('#live-files-refresh').click();
+   assert.equal(await page.locator('#live-files-list [data-workspace-file-path="browser-note.txt"]').count(), 0,
+                'a chat must not list another chat workspace');
+   await nav('tools');
+   const webTool = page.locator('#live-tools-list .settings-card').filter({has:page.getByRole('heading',{name:'web_search',exact:true})});
+   await webTool.getByText('Доступен в текущем чате и режиме').waitFor();
+   await nav('projects'); await page.locator('#live-project-create').waitFor();
+   await page.locator('#live-project-create [name=web]').check();
+   await page.locator('#live-project-create [name=coding]').check();
+   await page.locator('#live-project-create button[type=submit]').click();
+   await page.locator('.live-project-form').waitFor();
+   const projectId = await page.locator('.live-project-form').getAttribute('data-project-id');
+   await page.locator(`[data-project-assign="${projectId}"]`).click();
+   await page.getByText(`Текущая политика: ${projectId}`, {exact:true}).waitFor();
+   await nav('tools');
+   await page.waitForFunction(() => {
+    const text = document.querySelector('#live-tools-list')?.innerText || '';
+    return text && !text.includes('Загрузка реестра') && !text.includes('web_search');
+   }, null, {timeout:10000});
+   assert.equal(await webTool.count(), 0, 'tools disabled by project policy must not be listed as available');
+   const capabilities = await api('capabilities');
+   assert.ok(!capabilities.tools.includes('web_search') && !capabilities.tools.includes('run_command'));
+   await nav('chat'); await send('project policy check');
+   await page.locator('#b1-prompt').fill('background browser stop');
+   await page.locator('#b1-composer button[type=submit]').click();
+   await page.getByText('slow synthetic stream fragment', {exact:false}).last().waitFor();
+   await nav('tasks');
+   await page.locator('#live-task-active').waitFor({state:'visible'});
+   await page.locator('#live-task-state').getByText('Ход выполняется.', {exact:true}).waitFor();
+   assert.ok(Number(await page.locator('#live-task-elapsed').textContent().then(v=>parseInt(v,10))) >= 0);
+   await page.locator('#live-task-stop').click();
+   await page.locator('#live-task-none').getByText('Нет активного хода.', {exact:true}).waitFor();
+   await history();
+   page.once('dialog', d=>d.accept());
+   await page.locator(`[data-history-action=delete][data-session-id="${a}"]`).click();
+   await page.locator(`[data-history-action=delete][data-session-id="${a}"]`).waitFor({state:'detached'});
+   await page.evaluate(state => localStorage.setItem('migration-e2e-fixture',JSON.stringify(state)), {a,b,projectId});
+  } else {
+   const state = await page.evaluate(() => JSON.parse(localStorage.getItem('migration-e2e-fixture')));
+   assert.ok(state);
+   await nav('voice');
+   await page.locator('#live-voice-capability-status').getByText('Локальное распознавание и озвучка готовы.', {exact:true}).waitFor();
+   assert.equal(await page.locator('#live-voice-speaker').inputValue(), 'synthetic-voice', 'selected speaker did not survive the browser/backend restart');
+   await nav('chat');
+   const restartedSession = await api('snapshot');
+   assert.equal(restartedSession.state.interaction_mode, 'Agent', 'per-chat Agent mode must survive the backend restart');
+   // Chat and settings retain independent geometry after backend/browser restart.
+   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim()), '248px');
+   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--right-width').trim()), '320px');
+   await nav('settings');
+   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim()), '228px');
+   await history();
+   assert.equal(await page.locator(`[data-history-action=open][data-session-id="${state.a}"]`).count(), 0);
+   await page.getByText('Бета проект', {exact:true}).waitFor();
+   await open(state.b);
+   assert.ok(!(await api('snapshot')).state.uploaded_files.some(f=>f.name === 'browser-image.png'));
+   await nav('settings'); await page.locator('[data-settings-tab=workspace]').click();
+   await page.locator('.live-policy-list code').getByText('class:net', {exact:true}).waitFor();
+   await nav('projects');
+   await page.getByText(`Текущая политика: ${state.projectId}`, {exact:true}).waitFor();
+   const caps = await api('capabilities'); assert.ok(!caps.tools.includes('web_search') && !caps.tools.includes('run_command'));
+  }
+  assertNoBrowserErrors('after migration browser assertions');
+  console.log(`Desktop migration browser ${process.env.B21_PHASE}: OK`);
+ } finally { await context.close(); }
+})().catch(e=>{console.error(e);process.exitCode=1});

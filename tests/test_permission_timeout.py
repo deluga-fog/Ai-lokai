@@ -26,6 +26,7 @@ def manager_for_test():
     manager.closed = False
     manager.lock = threading.RLock()
     manager.busy = True
+    manager.active_request = ('test-session', 'test-request')
     manager.hub = web_app.EventHub()
     manager.collected = []
     manager.request_published = threading.Event()
@@ -46,8 +47,10 @@ def analysis():
 
 def start_request(manager):
     outcome = {}
-    worker = threading.Thread(target=lambda: outcome.setdefault(
-        "choice", manager.ask_permission("python example.py", analysis(), "script")), daemon=True)
+    def ask():
+        with agent.web_request_scope(manager.active_request):
+            outcome["choice"] = manager.ask_permission("python example.py", analysis(), "script")
+    worker = threading.Thread(target=ask, daemon=True)
     worker.start()
     if not manager.request_published.wait(2):
         raise AssertionError("permission event was not published")
@@ -72,7 +75,7 @@ class PermissionTimeoutTests(unittest.TestCase):
             self.assertFalse(manager.resolve_permission(request["id"], "y"))
             self.assertEqual(manager.pending_permissions, {})
         closed = [item for item in manager.collected if item["type"] == "permission_closed"]
-        self.assertEqual(closed, [{"type": "permission_closed", "id": request["id"], "reason": "timed_out"}])
+        self.assertEqual(closed, [{"type": "permission_closed", "id": request["id"], "reason": "timed_out", "approved": False, "session_id": "test-session", "request_id": "test-request"}])
 
     def test_late_click_is_rejected_even_before_waiting_worker_cleans_up(self):
         manager = manager_for_test()
@@ -210,7 +213,8 @@ class PermissionTimeoutTests(unittest.TestCase):
              mock.patch.object(agent, "WEB_CANCEL_EVENT", threading.Event()), \
              mock.patch.object(agent, "WEB_PERMISSION_HANDLER", side_effect=manager.ask_permission), \
              mock.patch.object(agent, "_load_policy", return_value={"allow": [], "ask": [], "deny": []}), \
-             mock.patch.object(agent, "_run_live") as shell:
+             mock.patch.object(agent, "_run_live") as shell, \
+             agent.web_request_scope(manager.active_request):
             result = agent.tool_run_command("python example.py", False, workspace_dir=Path(tmp))
         self.assertIn("ТАЙМ-АУТ", result)
         self.assertIn("не ответил", result)
@@ -240,7 +244,6 @@ class PermissionTimeoutTests(unittest.TestCase):
                  mock.patch.object(agent, "call_model", side_effect=model), \
                  mock.patch.object(agent, "_compact_history", return_value=0), \
                  mock.patch.object(agent, "_auto_compact", return_value=""), \
-                 mock.patch.object(agent, "_reviewer_config", return_value={"enabled": False}), \
                  mock.patch.object(agent, "_INTERRUPTED", {"flag": False, "reason": ""}), \
                  mock.patch.object(agent, "INJECT", {"buf": bytearray(), "queue": [], "cut": False, "was_cut": False, "after_cr": False}):
                 agent.chat_turn("unused", "fake-model", messages, False, workspace)
@@ -279,10 +282,10 @@ class PermissionTimeoutTests(unittest.TestCase):
                  mock.patch.object(agent, "_run_live") as shell, \
                  mock.patch.object(agent, "call_model", side_effect=fake_model), \
                  mock.patch.object(agent, "_compact_history", return_value=0), \
-                 mock.patch.object(agent, "_auto_compact", return_value=""), \
-                 mock.patch.object(agent, "_reviewer_config", return_value={"enabled": False}):
+                 mock.patch.object(agent, "_auto_compact", return_value=""):
                 manager = web_app.WebManager()
                 manager.model_readiness = lambda: {"ready": True, "message": "test model"}
+                manager.set_session_interaction_mode(str(manager.session["id"]), "Agent")
                 manager.send("Создай result.txt")
                 thread = manager.turn_thread
                 self.assertIsNotNone(thread)
@@ -301,6 +304,7 @@ class PermissionTimeoutTests(unittest.TestCase):
                 self.assertEqual((workspace / "result.txt").read_text(encoding="utf-8"), "alternative")
                 self.assertIn("Готово", manager.session["messages"][-1]["content"])
                 shell.assert_not_called()
+                manager.close()
 
     @unittest.skipUnless(shutil.which("node"), "optional Node runtime not installed")
     def test_actual_ui_functions_keep_new_permission_open_after_old_response(self):

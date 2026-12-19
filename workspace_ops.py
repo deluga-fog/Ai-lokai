@@ -259,6 +259,227 @@ def create_directory(workspace, path: str, *, parents=False):
         parent.mkdir(exist_ok=parents)
 
 
+WORKSPACE_BROWSER_SKIP_DIRS = {
+    ".git", "node_modules", "__pycache__", ".venv", "venv", "snapshots",
+    ".agent_snapshots", "models", "build", "dist", "out", "target", "coverage",
+    ".ssh", ".aws", ".azure", ".gnupg", ".kube", "credentials", "secrets",
+}
+WORKSPACE_BROWSER_SECRET_NAMES = {
+    ".netrc", ".npmrc", ".pypirc", "credentials", "credentials.json",
+    "secrets.json", "id_rsa", "id_ed25519",
+}
+WORKSPACE_BROWSER_SECRET_SUFFIXES = {".pem", ".key", ".p12", ".pfx", ".sqlite", ".sqlite3", ".db"}
+WORKSPACE_PREVIEW_MAX_BYTES = 128 * 1024
+
+
+def _workspace_browser_root(workspace):
+    path = Path(workspace).expanduser()
+    try:
+        st = path.lstat()
+    except OSError as exc:
+        raise WorkspaceError("рабочая папка недоступна") from exc
+    if _is_link_or_reparse(st) or not stat.S_ISDIR(st.st_mode):
+        raise WorkspaceError("рабочая папка заменена ссылкой или недоступна")
+    try:
+        resolved = path.resolve(strict=True)
+        current = resolved.stat()
+    except OSError as exc:
+        raise WorkspaceError("рабочая папка недоступна") from exc
+    if (not stat.S_ISDIR(current.st_mode) or
+            (getattr(st, "st_ino", 0) and getattr(current, "st_ino", 0) and
+             (st.st_dev, st.st_ino) != (current.st_dev, current.st_ino))):
+        raise WorkspaceError("рабочая папка изменилась во время проверки")
+    return resolved
+
+
+def _workspace_browser_hidden(parts, skip_dirs=()):
+    """Keep internal trees and obvious credential stores out of the read-only UI."""
+    parts = tuple(str(part).lower() for part in parts)
+    blocked_dirs = WORKSPACE_BROWSER_SKIP_DIRS | {str(item).lower() for item in skip_dirs}
+    if any(part in blocked_dirs or part.startswith((".agent-tmp-", ".env"))
+           or part in WORKSPACE_BROWSER_SECRET_NAMES for part in parts[:-1]):
+        return True
+    name = parts[-1] if parts else ""
+    return (name in WORKSPACE_BROWSER_SECRET_NAMES or name.startswith(".env")
+            or Path(name).suffix.lower() in WORKSPACE_BROWSER_SECRET_SUFFIXES
+            or name.endswith((".secret", ".token", ".credentials"))
+            or name.startswith(".agent-tmp-"))
+
+
+def _workspace_browser_dirfd_supported():
+    return (os.name != "nt" and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")
+            and os.open in os.supports_dir_fd and os.stat in os.supports_dir_fd
+            and os.scandir in os.supports_fd)
+
+
+def _list_workspace_files_dirfd(root, skip_dirs, max_files, max_entries, max_depth):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    root_fd = os.open(str(root), flags)
+    try:
+        if not stat.S_ISDIR(os.fstat(root_fd).st_mode):
+            raise WorkspaceError("рабочая папка недоступна")
+    except BaseException:
+        os.close(root_fd)
+        raise
+    pending = [(root_fd, ())]
+    files, scanned, truncated, stop = [], 0, False, False
+    try:
+        while pending and not stop:
+            directory_fd, parent_parts = pending.pop()
+            try:
+                with os.scandir(directory_fd) as entries:
+                    for entry in entries:
+                        if scanned >= max_entries:
+                            truncated, stop = True, True
+                            break
+                        scanned += 1
+                        name = entry.name
+                        try:
+                            name.encode("utf-8", errors="strict")
+                        except UnicodeEncodeError:
+                            continue
+                        if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+                            continue
+                        parts = parent_parts + (name,)
+                        if _workspace_browser_hidden(parts, skip_dirs):
+                            continue
+                        try:
+                            st = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                        except OSError:
+                            truncated = True
+                            continue
+                        if _is_link_or_reparse(st):
+                            continue
+                        if stat.S_ISDIR(st.st_mode):
+                            if len(parts) >= max_depth:
+                                truncated = True
+                                continue
+                            child_fd = None
+                            try:
+                                child_fd = os.open(name, flags, dir_fd=directory_fd)
+                                child_st = os.fstat(child_fd)
+                                if not stat.S_ISDIR(child_st.st_mode):
+                                    continue
+                                pending.append((child_fd, parts))
+                                child_fd = None
+                            except OSError:
+                                truncated = True
+                            finally:
+                                if child_fd is not None:
+                                    os.close(child_fd)
+                        elif stat.S_ISREG(st.st_mode):
+                            if len(files) >= max_files:
+                                truncated, stop = True, True
+                                break
+                            files.append({"path": "/".join(parts), "name": name,
+                                          "size_bytes": max(0, int(st.st_size))})
+            except OSError:
+                truncated = True
+            finally:
+                os.close(directory_fd)
+    finally:
+        for directory_fd, _parts in pending:
+            try:
+                os.close(directory_fd)
+            except OSError:
+                pass
+    files.sort(key=lambda item: item["path"].casefold())
+    return {"files": files, "truncated": truncated, "scanned_entries": scanned}
+
+
+def list_workspace_files(workspace, *, skip_dirs=(), max_files=500, max_entries=5000, max_depth=12):
+    """Bounded inventory of regular files; never follows symlinks or reparse points."""
+    for value in (max_files, max_entries, max_depth):
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            raise WorkspaceError("неверный предел обзора файлов")
+    root = _workspace_browser_root(workspace)
+    if _workspace_browser_dirfd_supported():
+        return _list_workspace_files_dirfd(root, skip_dirs, max_files, max_entries, max_depth)
+    files, pending = [], [(root, ())]
+    scanned, truncated = 0, False
+    while pending:
+        directory, parent_parts = pending.pop()
+        try:
+            entries = os.scandir(directory)
+        except OSError:
+            truncated = True
+            continue
+        with entries:
+            for entry in entries:
+                if scanned >= max_entries:
+                    truncated = True
+                    pending.clear()
+                    break
+                scanned += 1
+                try:
+                    entry.name.encode("utf-8", errors="strict")
+                except UnicodeEncodeError:
+                    continue
+                if any(ord(ch) < 32 or ord(ch) == 127 for ch in entry.name):
+                    continue
+                parts = parent_parts + (entry.name,)
+                if _workspace_browser_hidden(parts, skip_dirs):
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    truncated = True
+                    continue
+                if _is_link_or_reparse(st):
+                    continue
+                if stat.S_ISDIR(st.st_mode):
+                    if len(parts) >= max_depth:
+                        truncated = True
+                    else:
+                        pending.append((Path(entry.path), parts))
+                elif stat.S_ISREG(st.st_mode):
+                    if len(files) >= max_files:
+                        truncated = True
+                        pending.clear()
+                        break
+                    files.append({"path": "/".join(parts), "name": entry.name,
+                                  "size_bytes": max(0, int(st.st_size))})
+    files.sort(key=lambda item: item["path"].casefold())
+    return {"files": files, "truncated": truncated, "scanned_entries": scanned}
+
+
+def read_workspace_preview(workspace, value: str, *, max_bytes=WORKSPACE_PREVIEW_MAX_BYTES,
+                           skip_dirs=()):
+    """Read a small UTF-8 text prefix beneath one workspace; never execute/render it."""
+    if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or not 1 <= max_bytes <= WORKSPACE_PREVIEW_MAX_BYTES:
+        raise WorkspaceError("неверный предел предпросмотра")
+    if not isinstance(value, str) or not value or Path(value).is_absolute():
+        raise WorkspaceError("нужен относительный путь файла")
+    root = _workspace_browser_root(workspace)
+    root, parts = workspace_relative_path(root, value)
+    if _workspace_browser_hidden(parts, skip_dirs):
+        raise WorkspaceError("этот путь недоступен в обзоре файлов")
+    with WorkspaceParent(root, value, create_parents=False) as parent:
+        st = parent._stat_leaf()
+        if st is None or not stat.S_ISREG(st.st_mode):
+            raise WorkspaceError("файл недоступен для предпросмотра")
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        fd = (os.open(parent.leaf, flags, dir_fd=parent.fd) if parent._use_dirfd
+              else os.open(str(parent.path), flags))
+        with os.fdopen(fd, "rb") as source:
+            opened = os.fstat(source.fileno())
+            if not stat.S_ISREG(opened.st_mode):
+                raise WorkspaceError("цель не является обычным файлом")
+            data = source.read(max_bytes + 1)
+            truncated = len(data) > max_bytes or opened.st_size > max_bytes
+    data = data[:max_bytes]
+    if b"\0" in data:
+        raise WorkspaceError("предпросмотр доступен только для UTF-8 текста")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        if truncated and exc.end == len(data):
+            text = data[:exc.start].decode("utf-8")
+        else:
+            raise WorkspaceError("предпросмотр доступен только для UTF-8 текста") from exc
+    return {"text": text, "truncated": truncated, "size_bytes": max(0, int(opened.st_size))}
+
+
 def _literal_tokens(command: str):
     """Accept only a small shell-neutral subset; never execute the command text."""
     if not isinstance(command, str) or not command.strip():

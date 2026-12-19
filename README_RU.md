@@ -47,3 +47,5 @@ python -m unittest discover -s tests
 ## Лицензия
 
 [MIT](LICENSE)
+
+Для облачной модели через ключ Arena API: [инструкция по запуску](ARENA_API_RU.md).
