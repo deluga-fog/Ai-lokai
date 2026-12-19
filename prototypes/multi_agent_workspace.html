@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ai-lokai · Multi-Agent Workspace — прототип</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg:#252523; --panel:#2c2b28; --panel-raised:#302f2b; --sidebar:#211f1e;
+      --line:#524c47; --line-soft:#413d39; --text:#f4f0eb; --muted:#bdb5ad;
+      --mint:#91d9bd; --mint-deep:#20362e; --gold:#d8bf8f;
+      font:14px/1.45 "Segoe UI",system-ui,sans-serif;
+    }
+    * { box-sizing:border-box; }
+    body { min-width:320px; min-height:100vh; margin:0; background:var(--bg); color:var(--text); }
+    button,select,textarea { font:inherit; }
+    button,select,textarea { color:inherit; }
+    button { border:1px solid var(--line); border-radius:7px; background:#302e2b; padding:7px 10px; cursor:pointer; }
+    button:hover { border-color:#83998e; background:#383632; }
+    button:focus-visible,select:focus-visible,textarea:focus-visible,[role=separator]:focus-visible { outline:2px solid var(--mint); outline-offset:2px; }
+    .app { min-height:100vh; display:flex; flex-direction:column; }
+    .topbar { display:flex; align-items:center; gap:14px; min-height:66px; padding:10px 20px; border-bottom:1px solid var(--line-soft); background:var(--sidebar); }
+    .brand { display:flex; align-items:center; gap:10px; min-width:220px; }
+    .brand-mark { display:grid; grid-template-columns:repeat(2,8px); grid-template-rows:repeat(2,8px); gap:2px; transform:rotate(-4deg); }
+    .brand-mark i { display:block; border-radius:2px; background:var(--mint); }
+    .brand-mark i:nth-child(2),.brand-mark i:nth-child(3) { background:#668c7a; }
+    .brand-name { font-size:16px; font-weight:650; letter-spacing:.01em; white-space:nowrap; }
+    .brand-subtitle { margin-left:8px; color:var(--muted); font-size:12px; }
+    .top-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-left:auto; }
+    .top-actions [aria-pressed=true] { border-color:#7bb69b; background:var(--mint-deep); color:#e7f5ec; }
+    .count-label { color:var(--muted); font-size:12px; margin-right:3px; }
+    .notice { margin:12px 20px 8px; padding:9px 12px; border-left:3px solid var(--gold); border-radius:4px; background:#302b22; color:#eadcc0; }
+    .notice strong { color:#f1e6d0; }
+    .layout-hint { margin:0 20px 8px; color:var(--muted); font-size:12px; }
+    .workspace-scroll { flex:1 1 auto; min-height:0; overflow:auto; padding:4px 12px 14px; }
+    #workspace { display:grid; width:100%; min-height:calc(100vh - 162px); align-content:stretch; }
+    .workspace-pane { display:flex; flex-direction:column; min-width:0; min-height:280px; overflow:hidden; border:1px solid var(--line); border-radius:10px; background:var(--panel); }
+    .pane-header { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:49px; padding:7px 10px; border-bottom:1px solid var(--line-soft); background:var(--panel-raised); }
+    .pane-heading { min-width:0; }
+    .pane-kicker { display:block; color:var(--mint); font-size:10px; letter-spacing:.08em; }
+    .pane-title { overflow:hidden; margin:1px 0 0; font-size:13px; font-weight:600; text-overflow:ellipsis; white-space:nowrap; }
+    .pane-focus { flex:none; padding:5px 8px; font-size:11px; }
+    .pane-controls { display:grid; grid-template-columns:minmax(0,1fr) minmax(110px,.7fr); gap:8px; padding:8px 10px; border-bottom:1px solid var(--line-soft); }
+    .pane-controls label { display:grid; gap:3px; min-width:0; color:var(--muted); font-size:11px; }
+    .pane-controls select { width:100%; min-width:0; border:1px solid #5a544e; border-radius:5px; background:#1d1c1a; padding:6px 24px 6px 7px; font-size:12px; }
+    .pane-status { grid-column:1/-1; min-height:16px; color:var(--muted); font-size:10px; }
+    .pane-status[data-mode=Agent] { color:#b9dfc9; }
+    .thread { flex:1 1 160px; min-height:120px; overflow:auto; padding:10px; scroll-behavior:auto; scrollbar-color:#625b54 transparent; }
+    .thread-empty { display:grid; min-height:100%; place-items:center; padding:20px; color:#c0b9b1; text-align:center; }
+    .thread-empty strong { display:block; margin-bottom:4px; color:#e9e3db; }
+    .message { max-width:100%; margin:0 0 9px; padding:8px 9px; border:1px solid #403d38; border-radius:8px; background:#252421; overflow-wrap:anywhere; }
+    .message.user { margin-left:12%; border-color:#45574d; background:#28342d; }
+    .message small { display:block; margin-bottom:3px; color:#aaa39b; font-size:10px; }
+    .message p { margin:0; white-space:pre-wrap; }
+    .draft-area { padding:8px 10px 9px; border-top:1px solid var(--line-soft); background:#292825; }
+    .draft-area label { display:block; margin-bottom:4px; color:#d3ccc4; font-size:11px; }
+    .draft-area textarea { display:block; width:100%; min-height:64px; max-height:155px; resize:vertical; border:1px solid #5a544e; border-radius:7px; background:#1e1d1b; padding:8px; font:13px/1.45 "Cascadia Code",Consolas,monospace; }
+    .draft-footer { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-top:6px; }
+    .draft-note { color:#aaa39b; font-size:10px; }
+    .draft-clear { padding:4px 7px; font-size:10px; }
+    .splitter { position:relative; z-index:2; touch-action:none; user-select:none; background:transparent; }
+    .splitter::after { content:""; position:absolute; inset:25% 3px; border-radius:4px; background:#55504a; transition:background .12s; }
+    .splitter:hover::after,.splitter:focus-visible::after { background:var(--mint); }
+    .splitter[data-orientation=vertical] { cursor:col-resize; }
+    .splitter[data-orientation=horizontal] { cursor:row-resize; }
+    .splitter[data-orientation=horizontal]::after { inset:3px 25%; }
+    .workspace-footer { display:flex; justify-content:space-between; gap:10px; padding:8px 20px 12px; color:#aaa39b; font-size:11px; }
+    .workspace-footer strong { color:#d5cec6; font-weight:500; }
+    @media(max-width:760px) {
+      .topbar { align-items:flex-start; flex-direction:column; gap:7px; padding:10px 13px; }
+      .brand { min-width:0; }
+      .top-actions { margin-left:0; }
+      .notice,.layout-hint { margin-left:13px; margin-right:13px; }
+      .workspace-scroll { padding-left:7px; padding-right:7px; }
+      .workspace-pane { min-height:260px; }
+      .pane-controls { grid-template-columns:minmax(0,1fr) minmax(92px,.65fr); }
+      .workspace-footer { padding-left:13px; padding-right:13px; }
+    }
+    @media(prefers-reduced-motion:reduce) { *,*::before,*::after { scroll-behavior:auto!important; transition:none!important; } }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand" aria-label="Ai-lokai">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span class="brand-name">Ai-lokai</span>
+        <span class="brand-subtitle">рабочее пространство · макет</span>
+      </div>
+      <div class="top-actions" role="group" aria-label="Количество областей">
+        <span class="count-label">Области</span>
+        <button type="button" class="layout-choice" data-count="1" aria-pressed="true">1</button>
+        <button type="button" class="layout-choice" data-count="2" aria-pressed="false">2</button>
+        <button type="button" class="layout-choice" data-count="4" aria-pressed="false">4</button>
+        <button type="button" class="layout-choice" data-count="8" aria-pressed="false">8</button>
+        <button type="button" id="restore-layout" aria-label="Восстановить сетку областей">Вернуть сетку</button>
+      </div>
+    </header>
+    <p class="notice"><strong>Только прототип.</strong> Каждая область — чат, который пользователь открывает вручную; это не субагенты. Здесь нет реальных запросов, исполнения инструментов или доступа к данным приложения.</p>
+    <p class="layout-hint" id="layout-hint">Выберите число областей. Перетаскивайте разделители или используйте стрелки клавиатуры; черновики и прокрутка изолированы в каждой области.</p>
+    <main class="workspace-scroll">
+      <div id="workspace" aria-label="Области чатов"></div>
+    </main>
+    <footer class="workspace-footer"><span><strong>Локальный макет:</strong> поля сохраняются только в памяти этой вкладки.</span><span id="workspace-status" role="status" aria-live="polite">Запросы отключены.</span></footer>
+  </div>
+  <script>
+    (() => {
+      'use strict';
+      const chats = {
+        'chat-a': {title:'Чат · интерфейс', messages:[
+          ['assistant','Макетная история. В этом чате пользователь обсуждает интерфейс.'],
+          ['user','Покажи 2 области рядом.'],
+          ['assistant','Переключите сетку кнопкой «2»; прокрутка этой области останется отдельной.'],
+          ['user','А этот текст отправится в модель?'],
+          ['assistant','Нет. Это отдельный HTML-прототип: запросы и отправка отключены.']
+        ]},
+        'chat-b': {title:'Чат · Blender', messages:[
+          ['assistant','Фиктивная история для проверки независимых областей.'],
+          ['user','Нужно проверить камеру сцены и обзорный ракурс.'],
+          ['assistant','Пользователь вручную открывает каждый чат; макет не запускает Blender и не вызывает модель.']
+        ]},
+        'chat-c': {title:'Чат · код', messages:[
+          ['assistant','Пример длинной локальной истории. Прокручивайте только эту область; соседние чаты не перемещаются.'],
+          ...Array.from({length:18},(_,index)=>[index%2?'assistant':'user',`Пример сообщения ${index+1}. Прокрутка и черновик этой области независимы.`])
+        ]},
+        'chat-d': {title:'Чат · заметки', messages:[
+          ['assistant','Краткая синтетическая история. Режим и черновик хранятся отдельно для этой области макета.'],
+          ['user','Откройте ещё один чат в соседней области.']
+        ]},
+        'chat-e': {title:'Чат · проект A', messages:[['assistant','Фиктивный пример чата проекта A.']]},
+        'chat-f': {title:'Чат · проект B', messages:[['assistant','Фиктивный пример чата проекта B.']]},
+        'chat-g': {title:'Чат · архив', messages:[['assistant','Фиктивный архивный чат; его история не меняется.']]},
+        'chat-h': {title:'Чат · новый', messages:[['assistant','Новый чат появится только после ручного выбора в области.']]
+        }
+      };
+      const shapeFor = count => count === 1 ? {cols:1,rows:1} : count === 2 ? {cols:2,rows:1}
+        : count === 4 ? {cols:2,rows:2} : {cols:4,rows:2};
+      const workspace = document.getElementById('workspace');
+      const status = document.getElementById('workspace-status');
+      const panes = [];
+      let layoutCount = 1;
+      let focusedPane = null;
+      let shape = shapeFor(layoutCount);
+      let columnWeights = [1];
+      let rowWeights = [1];
+      const clamp = (value,min,max) => Math.max(min,Math.min(max,value));
+      const add = (parent,tag,className,text) => {
+        const node=document.createElement(tag);
+        if (className) node.className=className;
+        if (text !== undefined) node.textContent=text;
+        parent.append(node); return node;
+      };
+      function paneState(pane) {
+        const key=pane.chatId || '__none__';
+        let saved=pane.sessionStates.get(key);
+        if (!saved) { saved={draft:'',mode:'Chat',scroll:0}; pane.sessionStates.set(key,saved); }
+        return saved;
+      }
+      function savePane(pane) {
+        const saved=paneState(pane);
+        saved.draft=pane.draft.value;
+        saved.mode=pane.mode.value;
+        saved.scroll=pane.thread.scrollTop;
+      }
+      function paintThread(pane) {
+        pane.thread.replaceChildren();
+        if (!pane.chatId) {
+          const empty=add(pane.thread,'div','thread-empty');
+          const text=add(empty,'div');
+          add(text,'strong','', 'Чат не выбран');
+          add(text,'span','', 'Откройте один из локальных примеров вручную. Ничего не запускается и не отправляется.');
+          return;
+        }
+        const fixture=chats[pane.chatId];
+        for (const [role,text] of fixture.messages) {
+          const item=add(pane.thread,'article',`message ${role==='user'?'user':'assistant'}`);
+          add(item,'small','',role==='user'?'Пользователь · пример':'Ассистент · пример');
+          add(item,'p','',text);
+        }
+      }
+      function updatePaneStatus(pane) {
+        const mode=pane.mode.value;
+        pane.paneStatus.dataset.mode=mode;
+        pane.paneStatus.textContent=mode==='Agent'
+          ? 'Agent · только выбранный режим макета; инструменты не исполняются.'
+          : 'Chat · обычный режим показан только для макета.';
+      }
+      function changeChat(pane,chatId) {
+        savePane(pane);
+        pane.chatId=chatId;
+        pane.title.textContent=chatId ? chats[chatId].title : `Область ${pane.index+1} · чат не выбран`;
+        const saved=paneState(pane);
+        pane.mode.value=saved.mode;
+        pane.draft.value=saved.draft;
+        paintThread(pane);
+        pane.thread.scrollTop=saved.scroll;
+        pane.picker.value=chatId;
+        updatePaneStatus(pane);
+        status.textContent=chatId ? `${pane.title.textContent} открыт вручную в области ${pane.index+1}.` : `Область ${pane.index+1}: чат не выбран.`;
+      }
+      function buildPane(index) {
+        const element=document.createElement('section');
+        element.className='workspace-pane';
+        element.setAttribute('aria-label',`Область чата ${index+1}`);
+        const pane={index,element,chatId:'',sessionStates:new Map()};
+        const header=add(element,'header','pane-header');
+        const heading=add(header,'div','pane-heading');
+        add(heading,'span','pane-kicker','ОБЛАСТЬ '+String(index+1).padStart(2,'0'));
+        pane.title=add(heading,'h2','pane-title',`Область ${index+1} · чат не выбран`);
+        pane.focus=add(header,'button','pane-focus','На весь экран');
+        pane.focus.type='button'; pane.focus.setAttribute('aria-pressed','false');
+        pane.focus.addEventListener('click',()=>{
+          focusedPane=focusedPane===index?null:index;
+          applyLayout();
+          status.textContent=focusedPane===null?'Сетка областей восстановлена.':`Область ${index+1} развёрнута; её состояние сохранено.`;
+        });
+        const controls=add(element,'div','pane-controls');
+        const chatLabel=add(controls,'label','','Открыть чат вручную');
+        pane.picker=add(chatLabel,'select');
+        const blank=add(pane.picker,'option','','Не выбран'); blank.value='';
+        for (const [id,chat] of Object.entries(chats)) {
+          const option=add(pane.picker,'option','',chat.title+' · пример'); option.value=id;
+        }
+        pane.picker.addEventListener('change',()=>changeChat(pane,pane.picker.value));
+        const modeLabel=add(controls,'label','','Режим');
+        pane.mode=add(modeLabel,'select');
+        for (const value of ['Chat','Agent']) { const option=add(pane.mode,'option','',value); option.value=value; }
+        pane.mode.addEventListener('change',()=>{ savePane(pane); updatePaneStatus(pane); });
+        pane.paneStatus=add(controls,'div','pane-status','Chat · обычный режим показан только для макета.');
+        pane.paneStatus.setAttribute('role','status');
+        pane.thread=add(element,'div','thread');
+        pane.thread.setAttribute('role','log'); pane.thread.setAttribute('aria-live','off');
+        pane.thread.setAttribute('aria-label',`История области ${index+1}; только демонстрационные сообщения`);
+        pane.draftArea=add(element,'div','draft-area');
+        const draftLabel=add(pane.draftArea,'label','','Независимый черновик · отправка отключена');
+        pane.draft=add(draftLabel,'textarea');
+        pane.draft.maxLength=12000;
+        pane.draft.placeholder='Текст остаётся в этой области и не отправляется…';
+        pane.draft.setAttribute('aria-label',`Черновик области ${index+1}; отправка отключена`);
+        pane.draft.addEventListener('input',()=>savePane(pane));
+        const footer=add(pane.draftArea,'div','draft-footer');
+        add(footer,'span','draft-note','Режим, черновик и прокрутка — локально для этой области.');
+        const clear=add(footer,'button','draft-clear','Очистить черновик'); clear.type='button';
+        clear.addEventListener('click',()=>{ pane.draft.value=''; savePane(pane); pane.draft.focus(); });
+        pane.thread.addEventListener('scroll',()=>savePane(pane),{passive:true});
+        paneState(pane);
+        panes.push(pane);
+        paintThread(pane);
+        return pane;
+      }
+      for (let index=0;index<8;index++) buildPane(index);
+      function gridTemplate(weights) {
+        return weights.flatMap((weight,index)=>index===weights.length-1
+          ? [`minmax(0, ${weight.toFixed(3)}fr)`]
+          : [`minmax(0, ${weight.toFixed(3)}fr)`,'10px']).join(' ');
+      }
+      function updateGridStyles() {
+        if (focusedPane!==null) {
+          workspace.style.gridTemplateColumns='minmax(0,1fr)';
+          workspace.style.gridTemplateRows='minmax(0,1fr)';
+          return;
+        }
+        workspace.style.gridTemplateColumns=gridTemplate(columnWeights);
+        workspace.style.gridTemplateRows=gridTemplate(rowWeights);
+      }
+      function updateSplitterValue(node,weights,index) {
+        const total=weights[index]+weights[index+1];
+        node.setAttribute('aria-valuenow',String(Math.round(weights[index]/total*100)));
+        node.setAttribute('aria-valuetext',`${Math.round(weights[index]/total*100)} percent left or top`);
+      }
+      function adjustPair(weights,index,delta) {
+        const sum=weights[index]+weights[index+1];
+        const minimum=Math.min(.24,sum*.3);
+        const first=clamp(weights[index]+delta,minimum,sum-minimum);
+        weights[index]=first; weights[index+1]=sum-first;
+      }
+      function makeSplitter(orientation,index) {
+        const vertical=orientation==='vertical';
+        const node=document.createElement('div');
+        node.className='splitter';
+        node.dataset.orientation=orientation;
+        node.setAttribute('role','separator');
+        node.setAttribute('tabindex','0');
+        node.setAttribute('aria-orientation',vertical?'vertical':'horizontal');
+        node.setAttribute('aria-label',vertical?`Изменить ширину областей ${index} и ${index+1}`:`Изменить высоту рядов ${index} и ${index+1}`);
+        node.setAttribute('aria-valuemin','18'); node.setAttribute('aria-valuemax','82');
+        const weights=vertical?columnWeights:rowWeights;
+        updateSplitterValue(node,weights,index);
+        let drag=null;
+        node.addEventListener('pointerdown',event=>{
+          if (event.button!==0) return;
+          event.preventDefault();
+          const rect=workspace.getBoundingClientRect();
+          drag={pointerId:event.pointerId,start:vertical?event.clientX:event.clientY,
+            available:Math.max(1,(vertical?rect.width:rect.height)-10*(weights.length-1)),
+            total:weights.reduce((sum,value)=>sum+value,0),initial:[weights[index],weights[index+1]]};
+          node.setPointerCapture(event.pointerId);
+        });
+        node.addEventListener('pointermove',event=>{
+          if (!drag || event.pointerId!==drag.pointerId) return;
+          const point=vertical?event.clientX:event.clientY;
+          const delta=(point-drag.start)/drag.available*drag.total;
+          const sum=drag.initial[0]+drag.initial[1];
+          const minimum=Math.min(.24,sum*.3);
+          const first=clamp(drag.initial[0]+delta,minimum,sum-minimum);
+          weights[index]=first; weights[index+1]=sum-first;
+          updateGridStyles(); updateSplitterValue(node,weights,index);
+        });
+        const finish=event=>{ if (drag && event.pointerId===drag.pointerId) { drag=null; status.textContent='Разделитель настроен.'; } };
+        node.addEventListener('pointerup',finish); node.addEventListener('pointercancel',()=>{drag=null;});
+        node.addEventListener('keydown',event=>{
+          const negative=vertical?['ArrowLeft','ArrowUp']:['ArrowUp','ArrowLeft'];
+          const positive=vertical?['ArrowRight','ArrowDown']:['ArrowDown','ArrowRight'];
+          if (negative.includes(event.key) || positive.includes(event.key)) {
+            event.preventDefault(); adjustPair(weights,index,positive.includes(event.key)?.08:-.08);
+            updateGridStyles(); updateSplitterValue(node,weights,index); status.textContent='Разделитель настроен с клавиатуры.';
+          }
+        });
+        return node;
+      }
+      function applyLayout() {
+        shape=shapeFor(layoutCount);
+        if (columnWeights.length!==shape.cols) columnWeights=Array(shape.cols).fill(1);
+        if (rowWeights.length!==shape.rows) rowWeights=Array(shape.rows).fill(1);
+        const children=[];
+        if (focusedPane!==null) {
+          const pane=panes[focusedPane];
+          pane.element.style.gridColumn='1 / -1'; pane.element.style.gridRow='1 / -1';
+          pane.focus.textContent='Вернуть сетку'; pane.focus.setAttribute('aria-pressed','true');
+          children.push(pane.element);
+          document.querySelectorAll('.layout-choice').forEach(button=>button.setAttribute('aria-pressed',String(Number(button.dataset.count)===layoutCount)));
+          updateGridStyles(); workspace.replaceChildren(...children); return;
+        }
+        for (const pane of panes) {
+          const index=pane.index;
+          pane.focus.textContent='На весь экран'; pane.focus.setAttribute('aria-pressed','false');
+          if (index<layoutCount) {
+            const row=Math.floor(index/shape.cols),col=index%shape.cols;
+            pane.element.style.gridColumn=String(col*2+1); pane.element.style.gridRow=String(row*2+1);
+            children.push(pane.element);
+          }
+        }
+        for (let col=1;col<shape.cols;col++) {
+          const split=makeSplitter('vertical',col-1);
+          split.style.gridColumn=String(col*2); split.style.gridRow='1 / -1'; children.push(split);
+        }
+        for (let row=1;row<shape.rows;row++) {
+          const split=makeSplitter('horizontal',row-1);
+          split.style.gridRow=String(row*2); split.style.gridColumn='1 / -1'; children.push(split);
+        }
+        document.querySelectorAll('.layout-choice').forEach(button=>button.setAttribute('aria-pressed',String(Number(button.dataset.count)===layoutCount)));
+        updateGridStyles(); workspace.replaceChildren(...children);
+      }
+      document.querySelectorAll('.layout-choice').forEach(button=>button.addEventListener('click',()=>{
+        layoutCount=Number(button.dataset.count); focusedPane=null; applyLayout();
+        status.textContent=`Показано областей: ${layoutCount}. Чаты открываются вручную.`;
+      }));
+      document.getElementById('restore-layout').addEventListener('click',()=>{
+        focusedPane=null; applyLayout(); status.textContent='Сетка восстановлена; черновики и прокрутка сохранены.';
+      });
+      applyLayout();
+    })();
+  </script>
+</body>
+</html>

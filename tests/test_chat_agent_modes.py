@@ -196,6 +196,28 @@ class ChatAgentModePayloadTests(unittest.TestCase):
             result = agent.run_tool({"name": "run_agent", "args": {"task": "legacy"}}, False)
         self.assertIn("отменён владельцем миграции Fix4", result)
 
+    def test_agent_turn_owner_cancels_stale_subagent_call_without_child_model_request(self):
+        messages = [
+            {"role": "system", "content": "Original prompt is refreshed for this workspace."},
+            {"role": "user", "content": "Continue this task in the current chat."},
+        ]
+        with TemporaryDirectory() as tmp, _provider() as (url, provider):
+            provider.responses.extend([
+                {"choices": [{"message": {"role": "assistant", "content":
+                    '<tool>{"name":"run_agent","args":{"task":"legacy child task"}}</tool>'},
+                    "finish_reason": "stop"}]},
+                {"choices": [{"message": {"role": "assistant", "content": "I will continue in this chat."},
+                              "finish_reason": "stop"}]},
+            ])
+            self._chat_turn(url, "Agent", messages, Path(tmp))
+            self.assertEqual(len(provider.requests), 2, "only the parent Agent's two turns may reach the provider")
+            names = [{item["function"]["name"] for item in request.get("tools", [])}
+                     for request in provider.requests]
+        self.assertTrue(all("run_agent" not in offered for offered in names))
+        self.assertIn("run_agent", messages[-3]["content"])
+        self.assertIn("отменён владельцем миграции Fix4", messages[-2]["content"])
+        self.assertEqual(messages[-1]["content"], "I will continue in this chat.")
+
     def test_chat_attachments_are_bounded_and_only_supported_local_files_are_inlined(self):
         class DeferredThread:
             def __init__(self, target=None, args=(), kwargs=None, **_options):
@@ -379,6 +401,62 @@ class ChatAgentModePayloadTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=3)
         self.assertEqual(manager.calls, [("session", "chat-1", "Agent"), ("default", "Chat")])
+
+    def test_valid_agent_mode_with_legacy_review_trace_is_owner_cancelled_without_data_loss(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chats = root / "chats"
+            chats.mkdir()
+            old_messages = [
+                {"role": "user", "content": "historical request"},
+                {"role": "assistant", "content": '<tool>{"name":"run_agent","args":{"task":"old"}}</tool>'},
+                {"role": "tool", "content": "Результат инструмента run_agent: archived result"},
+                {"role": "assistant", "content": "historical answer"},
+            ]
+            old_details = [{"review": "Historical Reviewer result", "tools": [
+                {"name": "run_agent", "status": "owner-cancelled", "result": "archived result"}]}]
+            record = {"id": "legacy-agent", "interaction_mode": "Agent", "agent_migration": {"other": "preserve"},
+                      "messages": old_messages, "ui_details": old_details}
+            (chats / "legacy-agent.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+            with (mock.patch.object(agent, "chat_dir", return_value=chats),
+                  mock.patch.object(agent, "AGENT_WORKSPACE_DIR", root / "work")):
+                migrated = agent.load_session("legacy-agent")
+            saved = json.loads((chats / "legacy-agent.json").read_text(encoding="utf-8"))
+        self.assertEqual(migrated["interaction_mode"], "Chat")
+        self.assertEqual(migrated["agent_migration"], {"other": "preserve", "delegation_reviewer": "owner-cancelled"})
+        self.assertEqual(migrated["messages"][1:], old_messages)
+        self.assertEqual(migrated["ui_details"], old_details)
+        self.assertEqual(saved["messages"][1:], old_messages)
+        self.assertEqual(saved["ui_details"], old_details)
+
+    def test_native_legacy_subagent_tool_call_migrates_to_chat_without_data_loss(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chats = root / "chats"
+            chats.mkdir()
+            old_messages = [
+                {"role": "system", "content": "legacy system"},
+                {"role": "user", "content": "legacy request"},
+                {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "legacy-native-call", "type": "function",
+                    "function": {"name": "run_agent", "arguments": '{"task":"old child"}'},
+                }]},
+                {"role": "tool", "tool_call_id": "legacy-native-call", "name": "run_agent",
+                 "content": "old child result"},
+            ]
+            record = {"id": "native-legacy", "interaction_mode": "Agent", "messages": old_messages,
+                      "ui_details": [{"review": "historical Reviewer result"}]}
+            (chats / "native-legacy.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+            with (mock.patch.object(agent, "chat_dir", return_value=chats),
+                  mock.patch.object(agent, "AGENT_WORKSPACE_DIR", root / "work")):
+                migrated = agent.load_session("native-legacy")
+            saved = json.loads((chats / "native-legacy.json").read_text(encoding="utf-8"))
+        self.assertEqual(migrated["interaction_mode"], "Chat")
+        self.assertEqual(migrated["agent_migration"], {"delegation_reviewer": "owner-cancelled"})
+        self.assertEqual(migrated["messages"][1:], old_messages[1:])
+        self.assertEqual(migrated["ui_details"], record["ui_details"])
+        self.assertEqual(saved["messages"][1:], old_messages[1:])
+        self.assertEqual(saved["ui_details"], record["ui_details"])
 
     def test_default_mode_persistence_and_legacy_history_migration(self):
         with TemporaryDirectory() as tmp:

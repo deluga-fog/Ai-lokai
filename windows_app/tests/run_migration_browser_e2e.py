@@ -182,7 +182,9 @@ def main():
             env = dict(os.environ, BROWSER='true', B21_PROFILE=str(Path(tmp) / 'browser'),
                       B21_MODEL_DIRECTORY=str(existing_models),
                       B21_MANUAL_MODEL_DIRECTORY=str(manual_models))
-            for phase in ('first', 'second'):
+            dictionary_only = os.environ.get('B21_DICTIONARY_ONLY') == '1'
+            phases = ('first',) if dictionary_only else ('first', 'second')
+            for phase in phases:
                 proc = subprocess.Popen([sys.executable, '-I', '-u', str(root / 'b2_launch.py')], cwd=root,
                                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                 lines = []
@@ -199,7 +201,7 @@ def main():
                     try:
                         subprocess.run(['node', str(ROOT / 'windows_app/tests/migration_browser.cjs')],
                                        env=dict(env, B21_PHASE=phase), check=True, timeout=120)
-                        if phase == 'first':
+                        if phase == 'first' and not dictionary_only:
                             assert provider.slow_started.is_set(), 'active task stop scenario did not reach the provider'
                     finally:
                         provider.slow_release.set()
@@ -210,6 +212,8 @@ def main():
                     except subprocess.TimeoutExpired:
                         proc.kill()
                         proc.wait(timeout=5)
+            if dictionary_only:
+                return
             assert len(provider.voice_transcriptions) == 1, provider.voice_transcriptions
             transcription = provider.voice_transcriptions[0]
             audio_bytes = base64.b64decode(transcription['audio_data'], validate=True)

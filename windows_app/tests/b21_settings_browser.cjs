@@ -9,6 +9,14 @@ const { chromium } = require('playwright-core');
    // This phase intentionally aborts one upload response to test ambiguous outcome handling.
    isExpectedConsoleError: message => message === 'Failed to load resource: net::ERR_FAILED',
   });
+  if (process.env.B21_PHASE === 'first') await page.addInitScript(() => {
+   const key = 'ai-lokai-desktop-live-v1';
+   const saved = JSON.parse(localStorage.getItem(key) || '{}');
+   saved.pagePanels = {...(saved.pagePanels || {}), settings:{
+    ...(saved.pagePanels?.settings || {}), sidebarOpen:true, rightOpen:true, rightWidth:360,
+   }};
+   localStorage.setItem(key, JSON.stringify(saved));
+  });
   await page.goto('http://127.0.0.1:18765/desktop/', {waitUntil:'load'});
   await page.waitForTimeout(100);
   browserDiagnostics.assertClean('initial Desktop load');
@@ -16,6 +24,18 @@ const { chromium } = require('playwright-core');
   await page.locator('[data-page=settings]').click();
   await page.locator('#live-generation').waitFor({state:'attached'});
   if (process.env.B21_PHASE === 'first') {
+   const settingsChatPanel = await page.evaluate(() => ({
+    collapsed:document.querySelector('.desktop-shell')?.classList.contains('right-collapsed'),
+    width:getComputedStyle(document.documentElement).getPropertyValue('--right-width').trim(),
+    panelDisplay:getComputedStyle(document.querySelector('#work-panel')).display,
+    toggleHidden:document.querySelector('.topbar [data-action=toggle-right]')?.hidden,
+    expanded:document.querySelector('.topbar [data-action=toggle-right]')?.getAttribute('aria-expanded'),
+   }));
+   assert.deepEqual(settingsChatPanel, {collapsed:true,width:'0px',panelDisplay:'none',toggleHidden:true,expanded:'false'},
+    'settings never shows or reserves the chat data panel, even when a stale page layout had it open');
+   await page.locator('.topbar [data-action=toggle-right]').evaluate(button => button.click());
+   assert.equal(await page.locator('.desktop-shell').evaluate(node => node.classList.contains('right-collapsed')),
+    true, 'programmatic panel toggles cannot reopen chat data on settings');
    await page.locator('[data-setting=scale]').fill('115');
    await page.locator('[data-setting=textSize]').fill('19');
    await page.locator('[data-setting=composerWidth]').selectOption('wide');

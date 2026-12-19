@@ -165,6 +165,66 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
       assert.equal(composingWhileReading.top, readingPosition, 'composer growth must retain the reader position');
       assert.equal(composingWhileReading.jumpHidden, false, 'the return-to-bottom control remains available while reading');
       assert(composingWhileReading.composerBottom<=composingWhileReading.viewportHeight, `composer stays visible while attachments or input resize: ${JSON.stringify(composingWhileReading)}`);
+
+      const measureEndGap = () => page.evaluate(() => {
+        const scroll=document.querySelector('#b1-conversation-scroll');
+        scroll.scrollTop=scroll.scrollHeight;
+        const candidates=[...scroll.querySelectorAll('#b1-history > .message, #b1-active-details > *, #b1-thought, #b1-permission')]
+          .filter(node=>!node.hidden&&!node.closest('[hidden]')&&getComputedStyle(node).display!=='none'
+            &&node.getBoundingClientRect().height>0)
+          .map(node=>({node,rect:node.getBoundingClientRect()}))
+          .sort((left,right)=>left.rect.bottom-right.rect.bottom);
+        const last=candidates.at(-1);
+        const composer=document.querySelector('#b1-composer').getBoundingClientRect();
+        const frame=document.querySelector('.b1-conversation-frame').getBoundingClientRect();
+        const composerWrap=document.querySelector('.composer-wrap').getBoundingClientRect();
+        const style=getComputedStyle(scroll);
+        return {gap:last?composer.top-last.rect.bottom:null,
+          last:last?.node.id||last?.node.className||'',composerTop:composer.top,composerBottom:composer.bottom,
+          composerHeight:composerWrap.height,composerWrapBottom:composerWrap.bottom,viewportHeight:window.innerHeight,
+          frameHeight:frame.height,scrollTop:scroll.scrollTop,scrollHeight:scroll.scrollHeight,
+          clientHeight:scroll.clientHeight,paddingBottom:style.paddingBottom,bodyZoom:getComputedStyle(document.body).zoom};
+      });
+      const messageGap=await measureEndGap();
+      assert(messageGap.gap>=32&&messageGap.gap<=48,
+        `the last message must have a 32–48px end gap above the composer: ${JSON.stringify(messageGap)}`);
+
+      const composerHeightBeforeAttachments=await page.locator('.composer-wrap').evaluate(node=>node.getBoundingClientRect().height);
+      await page.evaluate(() => {
+        const list=document.querySelector('#b1-files');
+        for(let index=0;index<3;index++){
+          const card=document.createElement('div'); card.className='b1-file-card';
+          card.textContent=`Synthetic attachment ${index+1} · ${'long filename metadata '.repeat(3)}`; list.append(card);
+        }
+      });
+      await page.waitForTimeout(100);
+      const attachmentGap=await measureEndGap();
+      assert(attachmentGap.composerHeight>composerHeightBeforeAttachments,
+        `synthetic queued attachments must grow the composer: ${JSON.stringify({composerHeightBeforeAttachments,attachmentGap})}`);
+      assert(attachmentGap.gap>=32&&attachmentGap.gap<=48,
+        `attachment growth must retain a 32–48px end gap: ${JSON.stringify(attachmentGap)}`);
+      assert(attachmentGap.composerWrapBottom<=attachmentGap.viewportHeight,
+        `the composer must remain fully visible after attachment growth: ${JSON.stringify(attachmentGap)}`);
+
+      const permissionGap=await page.evaluate(() => {
+        const permission=document.querySelector('#b1-permission'); permission.hidden=false;
+        permission.querySelector('#b1-why').textContent='Synthetic permission request: confirm this operation.';
+        permission.querySelector('#b1-command').textContent=Array.from({length:18},(_,i)=>`synthetic command line ${i+1}`).join('\n');
+        permission.querySelector('#b1-risk').textContent='Synthetic permission detail';
+        const scroll=document.querySelector('#b1-conversation-scroll'); scroll.scrollTop=scroll.scrollHeight;
+        const last=permission.getBoundingClientRect(),composer=document.querySelector('#b1-composer').getBoundingClientRect();
+        return {gap:composer.top-last.bottom,permissionHeight:last.height};
+      });
+      assert(permissionGap.gap>=32&&permissionGap.gap<=48,
+        `the permission card must end 32–48px above the composer: ${JSON.stringify(permissionGap)}`);
+      for(const viewport of [{width:1366,height:768},{width:760,height:600},{width:760,height:480}]){
+        await page.setViewportSize(viewport); await page.waitForTimeout(80);
+        const resizedGap=await measureEndGap();
+        assert(resizedGap.gap>=32&&resizedGap.gap<=48,
+          `the 32–48px gap must survive viewport resize at ${viewport.width}x${viewport.height}: ${JSON.stringify(resizedGap)}`);
+        assert(resizedGap.composerWrapBottom<=resizedGap.viewportHeight,
+          `the composer must remain visible at ${viewport.width}x${viewport.height}: ${JSON.stringify(resizedGap)}`);
+      }
     }
     await browser.close();
   }

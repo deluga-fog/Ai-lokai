@@ -635,7 +635,10 @@ function resizePromptField(prompt) {
   prompt.style.height = 'auto';
   const style = getComputedStyle(prompt);
   const borders = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
-  const maxHeight = Math.max(80, Math.min((window.innerHeight || 600) * 0.6, 720));
+  const viewportMaxHeight = Math.max(80, Math.min((window.innerHeight || 600) * 0.6, 720));
+  const configuredMaxHeight = Number.parseFloat(style.maxHeight);
+  const maxHeight = Number.isFinite(configuredMaxHeight) && configuredMaxHeight > 0
+    ? Math.min(viewportMaxHeight, configuredMaxHeight) : viewportMaxHeight;
   const contentHeight = prompt.scrollHeight + borders;
   prompt.style.height = `${Math.min(contentHeight, maxHeight)}px`;
   prompt.style.overflowY = contentHeight > maxHeight ? 'auto' : 'hidden';

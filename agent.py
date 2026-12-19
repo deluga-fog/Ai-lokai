@@ -7132,20 +7132,64 @@ def list_sessions() -> list:
     return out
 
 
+def _has_retired_delegation_or_reviewer_trace(data: dict) -> bool:
+    """Identify archived traces without executing, rewriting, or discarding them."""
+    messages = data.get("messages")
+    for message in messages if isinstance(messages, list) else ():
+        if not isinstance(message, dict):
+            continue
+        if message.get("role") == "assistant":
+            content = _message_text(message.get("content"))
+            try:
+                call = parse_tool_call(content)
+            except ValueError:
+                call = None
+            if isinstance(call, dict) and str(call.get("name", "")).casefold() == "run_agent":
+                return True
+            for tool_call in message.get("tool_calls", []) if isinstance(message.get("tool_calls"), list) else ():
+                function = tool_call.get("function", {}) if isinstance(tool_call, dict) else {}
+                if isinstance(function, dict) and str(function.get("name", "")).casefold() == "run_agent":
+                    return True
+        if message.get("role") == "tool":
+            content = _message_text(message.get("content"))
+            if re.match(r"\s*Результат инструмента\s+(?:run_agent|reviewer)\b", content, re.IGNORECASE):
+                return True
+
+    details = data.get("ui_details")
+    for record in details if isinstance(details, list) else ():
+        if not isinstance(record, dict):
+            continue
+        if any(isinstance(record.get(key), str) and record[key].strip()
+               for key in ("review", "reviewer_result")):
+            return True
+        if any(isinstance(record.get(key), list) and record[key]
+               for key in ("reviews", "reviewer_results")):
+            return True
+        tools = record.get("tools")
+        if isinstance(tools, list) and any(
+                isinstance(tool, dict) and str(tool.get("name", "")).casefold() in {"run_agent", "reviewer"}
+                for tool in tools):
+            return True
+    return False
+
+
 def load_session(session_id: str) -> dict:
     data = json.loads((chat_dir() / (session_id + ".json")).read_text(encoding="utf-8"))
     data.setdefault("id", session_id)
     data["messages"] = data.get("messages") or []
     data.setdefault("uploaded_files", [])
     migrated = False
-    if "interaction_mode" not in data:
-        # Existing histories remain visible, but retired delegation/reviewer traces never resume.
+    old_mode = "interaction_mode" not in data or data.get("interaction_mode") not in CHAT_MODES
+    retired_trace = _has_retired_delegation_or_reviewer_trace(data)
+    if old_mode or retired_trace:
+        # Existing histories remain readable, but legacy delegation/reviewer turns
+        # are owner-cancelled and the next request starts in the ordinary Chat mode.
         data["interaction_mode"] = "Chat"
-        data["agent_migration"] = {"delegation_reviewer": "owner-cancelled"}
-        migrated = True
-    elif data.get("interaction_mode") not in CHAT_MODES:
-        data["interaction_mode"] = "Chat"
-        data["agent_migration"] = {"delegation_reviewer": "owner-cancelled"}
+        migration = data.get("agent_migration")
+        if not isinstance(migration, dict):
+            migration = {}
+            data["agent_migration"] = migration
+        migration["delegation_reviewer"] = "owner-cancelled"
         migrated = True
     else:
         data["interaction_mode"] = normalize_chat_mode(data.get("interaction_mode"))

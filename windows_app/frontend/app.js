@@ -118,7 +118,7 @@ function liveCostPage() {
     return sum;
   };
   const show = key => !known(key) ? 'Не передано' : total(key) === null ? 'Сумма слишком велика для точного счёта' : String(total(key));
-  return `<section class="section-screen live-cost"><h1>Использование и расходы</h1><p>Сводка только по текущему чату и только по точным счётчикам, переданным провайдером. Другие чаты не перечитываются.</p><section class="settings-card"><h2>Провайдер: ${escapeHtml(provider?.model_id || snapshot?.state?.connection?.model || 'локальный KoboldCpp')}</h2><p>Ответов с данными usage: ${usageRows.length} из ${assistant.length}. Старые ходы без точных счётчиков и ответы без usage не оцениваются.</p><dl class="live-cost-grid"><dt>Промпт-токены</dt><dd id="live-cost-prompt">${show('prompt_tokens')}</dd><dt>Токены ответа</dt><dd id="live-cost-completion">${show('completion_tokens')}</dd><dt>Всего токенов</dt><dd id="live-cost-total">${show('total_tokens')}</dd><dt>Reasoning tokens</dt><dd id="live-cost-reasoning">${show('reasoning_tokens')}</dd></dl><p><strong>Денежная стоимость: не рассчитана.</strong> Локальный KoboldCpp не сообщает тарифы или цену; стоимость не считается нулевой. Облачные вызовы и интеграция <code>arena_ledger.py</code> в Desktop не включены.</p></section></section>`;
+  return `<section class="section-screen live-cost"><h1>Использование и расходы</h1><p>Сводка только по текущему чату и только по точным счётчикам, переданным провайдером. Другие чаты не перечитываются.</p><section class="settings-card"><h2>Провайдер: ${escapeHtml(provider?.model_id || snapshot?.state?.connection?.model || 'локальный KoboldCpp')}</h2><p>Ответов с данными usage: ${usageRows.length} из ${assistant.length}. Старые ходы без точных счётчиков и ответы без usage не оцениваются.</p><dl class="live-cost-grid"><dt>Промпт-токены</dt><dd id="live-cost-prompt">${show('prompt_tokens')}</dd><dt>Токены ответа</dt><dd id="live-cost-completion">${show('completion_tokens')}</dd><dt>Всего токенов</dt><dd id="live-cost-total">${show('total_tokens')}</dd><dt>Reasoning tokens</dt><dd id="live-cost-reasoning">${show('reasoning_tokens')}</dd></dl><p><strong>Денежная стоимость: не рассчитана в сводке текущего чата.</strong> Локальный KoboldCpp не сообщает тарифы или цену; стоимость не считается нулевой. Отдельный журнал Arena находится в настройках облачного провайдера и показывает только точную цену, сообщённую Arena; он не объединяется с этой сводкой.</p></section></section>`;
 }
 function liveVoicePage() {
   return `<section class="section-screen live-voice"><h1>Голос</h1>
@@ -1485,7 +1485,10 @@ function syncResponsivePanelOverlay() {
   const leftToggle = shell.querySelector('.topbar [data-action="toggle-left"]');
   leftToggle?.setAttribute('aria-label', state.settings.sidebarOpen ? 'Свернуть навигацию' : 'Открыть навигацию');
   leftToggle?.setAttribute('aria-expanded', String(state.settings.sidebarOpen));
+  const settingsPage = state.page === 'settings';
+  shell.classList.toggle('right-collapsed', settingsPage || !state.settings.rightOpen);
   const rightToggle = shell.querySelector('.topbar [data-action="toggle-right"]');
+  if (rightToggle) rightToggle.hidden = settingsPage;
   rightToggle?.setAttribute('aria-label', state.settings.rightOpen ? 'Закрыть данные чата' : 'Открыть данные чата');
   rightToggle?.setAttribute('aria-expanded', String(state.settings.rightOpen));
 }
@@ -1499,7 +1502,8 @@ function restorePanels(page) {
   if (!desktopLive) return;
   const saved = state.settings.pagePanels[page] || (page === 'chat' ? state.settings : defaults);
   state.settings.sidebarOpen = typeof saved.sidebarOpen === 'boolean' ? saved.sidebarOpen : true;
-  state.settings.rightOpen = typeof saved.rightOpen === 'boolean' ? saved.rightOpen : false;
+  state.settings.rightOpen = page === 'settings' ? false
+    : typeof saved.rightOpen === 'boolean' ? saved.rightOpen : false;
   state.settings.sidebarWidth = clamp(saved.sidebarWidth,190,330,238);
   state.settings.rightWidth = clamp(saved.rightWidth,260,480,310);
   state.rightTab = ['context','files','resources'].includes(saved.rightTab) ? saved.rightTab : 'context';
@@ -1540,6 +1544,7 @@ function navigate(page) {
   syncResponsivePanelOverlay();
 }
 function togglePanel(name) {
+  if (desktopLive && name === 'right' && state.page === 'settings') return;
   const key = name === "left" ? "sidebarOpen" : "rightOpen";
   state.settings[key] = !state.settings[key];
   applySettings();
@@ -2646,9 +2651,12 @@ function dictionaryDialogUi() {
       await navigator.clipboard.writeText(text);
     } catch (_) {
       const helper = document.createElement('textarea'); helper.value = text;
-      helper.setAttribute('readonly', ''); helper.style.position = 'fixed'; helper.style.opacity = '0';
-      document.body.append(helper); helper.select();
-      const copied = document.execCommand('copy'); helper.remove();
+      helper.setAttribute('readonly', ''); helper.setAttribute('aria-hidden', 'true'); helper.tabIndex = -1;
+      helper.style.position = 'fixed'; helper.style.opacity = '0';
+      dialog.append(helper); helper.select();
+      let copied = false;
+      try { copied = document.execCommand('copy'); } catch (_) { /* keep the manual-selection fallback */ }
+      finally { helper.remove(); }
       if (!copied) { copyStatus.textContent = 'Буфер обмена недоступен; выделите текст вручную.'; return; }
     }
     copyStatus.textContent = 'Результат скопирован.';

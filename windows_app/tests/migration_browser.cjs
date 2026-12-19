@@ -175,20 +175,49 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    });
    assert.equal(uninstalledContextMenu.defaultAllowed, true, 'without the optional module, the normal context menu must remain available');
    assert.equal(uninstalledContextMenu.menuCreated, false, 'an uninstalled dictionary must not expose its context action');
-   const dictionaryLookups = [];
+   const dictionaryLookups = [], dictionaryMutations = [];
+   const dictionaryFixture = {installed:false,enabled:false,reason:'not_installed'};
+   const dictionaryStatusFixture = () => {
+    const installed = dictionaryFixture.installed && dictionaryFixture.reason === 'ok';
+    return {id:'english_russian_dictionary',name:'Англо-русский технический словарь',
+     installed,enabled:installed && dictionaryFixture.enabled,available:installed && dictionaryFixture.enabled,
+     entry_count:installed ? 80 : null,license:'MIT',attribution:'vzakaznikov · MIT',
+     source_url:'https://github.com/vzakaznikov/english-russian-dictionary-for-programmers',
+     upstream_commit:'cfc90b26428a735ce616abf189a505cf077e14db',integrity:'synthetic pinned fixture',
+     reason:dictionaryFixture.reason,lookup_network:false,lookup_uses_llm:false,
+     lookup_writes_chat:false,scope:'application_data_only'};
+   };
    const dictionaryRoute = async route => {
     const request = route.request().postDataJSON();
     if (request.action === 'dictionary_status') {
-     await route.fulfill({json:{api_version:'1.0-experimental',ok:true,dictionary:{
-      id:'english_russian_dictionary',name:'Англо-русский технический словарь',installed:true,enabled:true,
-      available:true,entry_count:80,license:'MIT',attribution:'vzakaznikov · MIT',source_url:'https://github.com/vzakaznikov/english-russian-dictionary-for-programmers',
-      upstream_commit:'cfc90b26428a735ce616abf189a505cf077e14db',integrity:'synthetic pinned fixture',reason:'ok',
-      lookup_network:false,lookup_uses_llm:false,lookup_writes_chat:false,scope:'application_data_only',
-     }}});
+     await route.fulfill({json:{api_version:'1.0-experimental',ok:true,dictionary:dictionaryStatusFixture()}});
+     return;
+    }
+    if (request.action === 'dictionary_install') {
+     dictionaryMutations.push({...request});
+     dictionaryFixture.installed = true; dictionaryFixture.enabled = false; dictionaryFixture.reason = 'ok';
+     await route.fulfill({json:{api_version:'1.0-experimental',ok:true,dictionary:dictionaryStatusFixture(),
+      user_data_touched:false,chats_touched:false,network_used_for_install:true,lookup_network:false}});
+     return;
+    }
+    if (request.action === 'dictionary_set_enabled') {
+     dictionaryMutations.push({...request});
+     dictionaryFixture.enabled = request.enabled === true;
+     await route.fulfill({json:{api_version:'1.0-experimental',ok:true,dictionary:dictionaryStatusFixture(),
+      user_data_touched:false,chats_touched:false}});
+     return;
+    }
+    if (request.action === 'dictionary_uninstall') {
+     dictionaryMutations.push({...request});
+     dictionaryFixture.installed = false; dictionaryFixture.enabled = false; dictionaryFixture.reason = 'not_installed';
+     await route.fulfill({json:{api_version:'1.0-experimental',ok:true,dictionary:dictionaryStatusFixture(),
+      user_data_touched:false,chats_touched:false}});
      return;
     }
     if (request.action === 'dictionary_lookup') {
      dictionaryLookups.push(request.query);
+     assert.ok(dictionaryFixture.installed && dictionaryFixture.enabled,
+      'the UI only requests lookup while the optional dictionary is enabled');
      await route.fulfill({json:{api_version:'1.0-experimental',ok:true,result:{
       query:request.query,normalized_query:'thread pool',exact:true,
       matches:[{term:'thread pool',translations:['группа потоков']}],copy_text:'thread pool — группа потоков',
@@ -200,12 +229,53 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     await route.continue();
    };
    await page.route('**/api/b1', dictionaryRoute);
-   await nav('chat'); await nav('modules');
+   const dictionaryHistoryBefore = await api('snapshot');
+   const dictionaryInstallButton = page.locator('[data-dictionary-action=install]');
+   await dictionaryInstallButton.waitFor();
+   assert.equal(await dictionaryInstallButton.isDisabled(), true,
+    'installation is blocked until the user checks the explicit network-consent box');
+   assert.equal(dictionaryMutations.length, 0, 'opening the manager must not trigger installation or downloads');
+   await page.locator('[data-dictionary-consent]').check();
+   await page.locator('[data-dictionary-action=install]').waitFor({state:'attached'});
+   assert.equal(await page.locator('[data-dictionary-action=install]').isEnabled(), true);
+   const installResponse = page.waitForResponse(response => response.url().endsWith('/api/b1')
+    && response.request().postDataJSON().action === 'dictionary_install');
+   await page.locator('[data-dictionary-action=install]').click();
+   const installResult = await (await installResponse).json();
+   assert.equal(installResult.ok, true);
+   assert.equal(installResult.network_used_for_install, true);
+   assert.equal(installResult.lookup_network, false);
+   assert.equal(installResult.user_data_touched, false);
+   assert.equal(installResult.chats_touched, false);
+   assert.deepEqual(dictionaryMutations[0], {action:'dictionary_install',confirmed:true,restore:false});
+   await page.locator('.dictionary-card .dictionary-badge').getByText('ВЫКЛЮЧЕН', {exact:true}).waitFor();
+   assert.equal(await page.locator('[data-dictionary-enabled]').isChecked(), false,
+    'a successful installation is not silently enabled');
+   await nav('chat');
+   const dictionaryPrompt = page.locator('#b1-prompt');
+   await dictionaryPrompt.fill('threadPool');
+   await dictionaryPrompt.evaluate(node => { node.focus(); node.setSelectionRange(0,node.value.length); });
+   const disabledContextMenu = await page.evaluate(() => {
+    const target = document.querySelector('#b1-prompt');
+    target.focus(); target.setSelectionRange(0,target.value.length);
+    const defaultAllowed = target.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true,cancelable:true,clientX:24,clientY:24}));
+    return {defaultAllowed,menuCreated:Boolean(document.querySelector('.dictionary-context-menu'))};
+   });
+   assert.deepEqual(disabledContextMenu,{defaultAllowed:true,menuCreated:false},
+    'an installed but disabled dictionary leaves the normal context menu available');
+   await nav('modules');
+   const enableResponse = page.waitForResponse(response => response.url().endsWith('/api/b1')
+    && response.request().postDataJSON().action === 'dictionary_set_enabled');
+   await page.locator('[data-dictionary-enabled]').check();
+   const enableResult = await (await enableResponse).json();
+   assert.equal(enableResult.ok, true);
+   assert.equal(enableResult.user_data_touched, false);
+   assert.equal(enableResult.chats_touched, false);
    await page.locator('.dictionary-card .dictionary-badge').getByText('ВКЛЮЧЁН', {exact:true}).waitFor();
+   assert.deepEqual(dictionaryMutations[1], {action:'dictionary_set_enabled',enabled:true});
    await nav('chat');
    const dictionaryBefore = await api('snapshot');
    const dictionaryActionStart = observedApiActions.length;
-   const dictionaryPrompt = page.locator('#b1-prompt');
    await dictionaryPrompt.fill('threadPool');
    await dictionaryPrompt.evaluate(node => { node.focus(); node.setSelectionRange(0,node.value.length); });
    await dictionaryPrompt.dispatchEvent('contextmenu', {bubbles:true,cancelable:true,clientX:24,clientY:24});
@@ -214,6 +284,14 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await dictionaryDialog.getByText('Точное совпадение', {exact:true}).waitFor();
    await dictionaryDialog.locator('.dictionary-result-text').getByText('thread pool — группа потоков', {exact:true}).waitFor();
    assert.deepEqual(dictionaryLookups, ['threadPool'], 'search sends only the selected phrase to the local dictionary action');
+   await dictionaryDialog.getByRole('button', {name:'Копировать результат',exact:true}).click();
+   await dictionaryDialog.getByText('Результат скопирован.', {exact:true}).waitFor();
+   assert.deepEqual(await page.evaluate(() => window.__clipboardWrites), ['thread pool — группа потоков']);
+   await page.evaluate(() => { window.__clipboardWriteFails = true; });
+   await dictionaryDialog.getByRole('button', {name:'Копировать результат',exact:true}).click();
+   await dictionaryDialog.getByText('Результат скопирован.', {exact:true}).waitFor();
+   assert.deepEqual(await page.evaluate(() => window.__clipboardFallbackCopies), ['thread pool — группа потоков']);
+   await page.evaluate(() => { window.__clipboardWriteFails = false; window.__clipboardWrites = []; window.__clipboardFallbackCopies = []; });
    const dictionaryAfter = await api('snapshot');
    const messageTurns = messages => messages.map(message => [message.role, message.content]);
    assert.deepEqual(messageTurns(dictionaryAfter.state.messages), messageTurns(dictionaryBefore.state.messages),
@@ -224,9 +302,53 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     'dictionary lookup does not start an LLM/chat request');
    await dictionaryDialog.getByRole('button', {name:'Закрыть',exact:true}).click();
    await dictionaryPrompt.fill('');
-   await page.unroute('**/api/b1', dictionaryRoute);
    await nav('modules');
+   const disableResponse = page.waitForResponse(response => response.url().endsWith('/api/b1')
+    && response.request().postDataJSON().action === 'dictionary_set_enabled');
+   await page.locator('[data-dictionary-enabled]').uncheck();
+   const disableResult = await (await disableResponse).json();
+   assert.equal(disableResult.ok, true);
+   await page.locator('.dictionary-card .dictionary-badge').getByText('ВЫКЛЮЧЕН', {exact:true}).waitFor();
+   assert.deepEqual(dictionaryMutations[2], {action:'dictionary_set_enabled',enabled:false});
+   dictionaryFixture.installed = false; dictionaryFixture.enabled = false; dictionaryFixture.reason = 'invalid_manifest';
+   await nav('chat'); await nav('modules');
+   await page.locator('.dictionary-card .dictionary-state').getByText('Манифест или контрольная сумма не прошли проверку.', {exact:true}).waitFor();
+   await page.locator('[data-dictionary-consent]').check();
+   const restoreResponse = page.waitForResponse(response => response.url().endsWith('/api/b1')
+    && response.request().postDataJSON().action === 'dictionary_install');
+   await page.locator('[data-dictionary-action=restore]').click();
+   const restoreResult = await (await restoreResponse).json();
+   assert.equal(restoreResult.ok, true);
+   assert.equal(restoreResult.user_data_touched, false);
+   assert.equal(restoreResult.chats_touched, false);
+   assert.deepEqual(dictionaryMutations[3], {action:'dictionary_install',confirmed:true,restore:true});
+   await page.locator('.dictionary-card .dictionary-badge').getByText('ВЫКЛЮЧЕН', {exact:true}).waitFor();
+   let uninstallPrompt = '';
+   page.once('dialog', dialog => { uninstallPrompt = dialog.message(); void dialog.dismiss(); });
+   await page.locator('[data-dictionary-action=uninstall]').click();
+   assert.match(uninstallPrompt, /Удалить только файлы словарного модуля/);
+   assert.equal(dictionaryMutations.length, 4, 'dismissing uninstall confirmation must not call the API');
+   const uninstallResponse = page.waitForResponse(response => response.url().endsWith('/api/b1')
+    && response.request().postDataJSON().action === 'dictionary_uninstall');
+   page.once('dialog', dialog => { uninstallPrompt = dialog.message(); void dialog.accept(); });
+   await page.locator('[data-dictionary-action=uninstall]').click();
+   const uninstallResult = await (await uninstallResponse).json();
+   assert.equal(uninstallResult.ok, true);
+   assert.equal(uninstallResult.user_data_touched, false);
+   assert.equal(uninstallResult.chats_touched, false);
+   assert.deepEqual(dictionaryMutations[4], {action:'dictionary_uninstall',confirmed:true});
    await page.locator('.dictionary-card .dictionary-badge').getByText('НЕ УСТАНОВЛЕН', {exact:true}).waitFor();
+   assert.match(uninstallPrompt, /История чатов и рабочие папки не удаляются/);
+   const dictionaryHistoryAfter = await api('snapshot');
+   assert.deepEqual(messageTurns(dictionaryHistoryAfter.state.messages), messageTurns(dictionaryHistoryBefore.state.messages),
+    'install, enable, lookup, disable, restore and uninstall leave chat history intact');
+   assert.equal(dictionaryFixture.reason, 'not_installed');
+   await page.unroute('**/api/b1', dictionaryRoute);
+   if (process.env.B21_DICTIONARY_ONLY === '1') {
+    assertNoBrowserErrors('dictionary lifecycle');
+    console.log('Dictionary browser lifecycle: consented install, disabled-by-default, enable/disable, offline lookup/copy, verified restore, confirmed uninstall and preservation: OK');
+    return;
+   }
    await nav('chat');
    const panelSnapshot = await api('snapshot');
    const panelSessionId = panelSnapshot.state.session_id;
@@ -269,6 +391,12 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.ok(quickResources.includes('Ресурсы пока не переданы.'),
     'the compact panel explains an absent hardware sample once rather than listing fake zeros');
    assert.doesNotMatch(quickResources, /0\.0\s*(?:ГБ|%)/);
+   const resourceDetails = panel.locator('.chat-resource-details');
+   assert.equal(await resourceDetails.evaluate(node => node.open), false,
+    'detailed hardware metrics stay collapsed until requested');
+   await resourceDetails.locator('summary').click();
+   assert.equal(await resourceDetails.evaluate(node => node.open), true);
+   assert.ok((await resourceDetails.innerText()).includes('отсутствующие значения не считаются нулевыми'));
    await panel.locator('.panel-tabs [data-tab=context]').click();
    await page.locator('.topbar [data-action=toggle-right]').click();
    await page.waitForFunction(() => document.querySelector('.desktop-shell')?.classList.contains('right-collapsed')
@@ -442,6 +570,9 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    activityFixtureMode = 'permission';
    await page.reload({waitUntil:'load'});
    await page.locator('#b1-permission').waitFor({state:'visible'});
+   assert.equal(await page.locator('.desktop-shell').evaluate(node => node.classList.contains('right-collapsed')), true,
+    'the pending confirmation remains visible in the chat with the technical panel closed');
+   assert.equal(await page.locator('#work-panel').isVisible(), false);
    const permissionText = await page.locator('#b1-permission').evaluate(node => node.textContent);
    for (const secret of ['SYNTHETIC-PERMISSION-SECRET','SYNTHETIC-API-KEY','SYNTHETIC-WHY-SECRET','SYNTHETIC-RISK-SECRET'])
     assert.ok(!permissionText.includes(secret), `confirmation dialog must redact ${secret}`);
@@ -460,6 +591,10 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    // Independent widths and open state across sections, using actual keyboard resizers.
    await page.locator('.left-resize').focus(); await page.keyboard.press('ArrowRight');
    await page.locator('.topbar [data-action=toggle-right]').click();
+   await page.waitForFunction(() => {
+    const row = document.querySelector('#work-panel .panel-row');
+    return row && getComputedStyle(row).userSelect === 'text';
+   }, {timeout:5000});
    assert.equal(await page.locator('#work-panel .panel-row').first().evaluate(node => getComputedStyle(node).userSelect), 'text',
     'technical panel values remain selectable');
    const workspacePath = page.locator('#live-chat-workspace-path');
@@ -816,7 +951,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await page.locator('#live-cost-prompt').getByText('4', {exact:true}).waitFor();
    await page.locator('#live-cost-completion').getByText('3', {exact:true}).waitFor();
    await page.locator('#live-cost-total').getByText('7', {exact:true}).waitFor();
-   await page.getByText('Денежная стоимость: не рассчитана.', {exact:false}).waitFor();
+   await page.getByText('Денежная стоимость: не рассчитана в сводке текущего чата.', {exact:false}).waitFor();
+   await page.getByText('Отдельный журнал Arena находится в настройках облачного провайдера', {exact:false}).waitFor();
    await api('set_generation_options', {options:{stream:true}});
    const aState = (await api('snapshot')).state;
    assert.ok(aState.uploaded_files.some(f=>f.name === 'browser-image.png'));

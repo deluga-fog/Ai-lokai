@@ -116,6 +116,23 @@ function contrastRatio(foreground, background) {
               assert(Math.abs(anchorAfterResize.offset - anchorBeforeResize.offset) <= 12,
                 `visible reading landmark must stay stable through reflow at ${deviceScaleFactor} DPR / ${uiScale}%: ${JSON.stringify({before:anchorBeforeResize,after:anchorAfterResize})}`);
             }
+            const endGap = await page.evaluate(() => {
+              const conversation = document.querySelector('#b1-conversation-scroll');
+              const previousTop = conversation.scrollTop;
+              conversation.scrollTop = conversation.scrollHeight;
+              const candidates = [...conversation.querySelectorAll('#b1-history > .message, #b1-active-details > *, #b1-thought, #b1-permission')]
+                .filter(node => !node.hidden && !node.closest('[hidden]') && getComputedStyle(node).display !== 'none'
+                  && node.getBoundingClientRect().height > 0)
+                .sort((left, right) => left.getBoundingClientRect().bottom - right.getBoundingClientRect().bottom);
+              const last = candidates.at(-1);
+              const composer = document.querySelector('#b1-composer').getBoundingClientRect();
+              const gap = last ? composer.top - last.getBoundingClientRect().bottom : null;
+              conversation.scrollTop = previousTop;
+              return {gap, last:last?.id || last?.className || '', zoom:getComputedStyle(document.body).zoom,
+                paddingBottom:getComputedStyle(conversation).paddingBottom};
+            });
+            assert(endGap.gap >= 32 && endGap.gap <= 48,
+              `the final chat content must retain a 32–48px gap at ${viewport.width}x${viewport.height} / ${deviceScaleFactor} DPR / ${uiScale}%: ${JSON.stringify(endGap)}`);
             const metrics = await page.evaluate(() => {
               const rect = selector => {
                 const node = document.querySelector(selector);

@@ -119,6 +119,11 @@ export function applySettings() {
   const composerMax = s.composerWidth === "wide" ? "1240px" : s.composerWidth === "full" ? "100%" : "1024px";
   root.style.setProperty("--layout-viewport-width", `${viewportWidth}px`);
   root.style.setProperty("--ui-scale", zoom);
+  root.style.setProperty("--chat-scroll-end-gap", `${36 / zoom}px`);
+  root.style.setProperty("--chat-compact-frame-min-height", `${60 / zoom}px`);
+  root.style.setProperty("--chat-compact-frame-max-height", `${112 / zoom}px`);
+  root.style.setProperty("--chat-compact-files-min-height", `${44 / zoom}px`);
+  root.style.setProperty("--chat-compact-files-max-height", `${90 / zoom}px`);
   root.style.setProperty("--message-size", `${s.textSize}px`);
   root.style.setProperty("--sidebar-width", `${effectiveSidebar}px`);
   root.style.setProperty("--right-width", `${effectiveRight}px`);

@@ -1,5 +1,7 @@
 """B2.1 unit checks; no Windows, GPU, browser or model is required."""
+import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -135,6 +137,80 @@ class B21Tests(unittest.TestCase):
         self.assertEqual(details['metrics']['elapsed_seconds'], 5)
         self.assertEqual(details['usage']['completion_tokens'], 20)
         self.assertEqual(details['finish_reason'], 'stop')
+
+    def test_legacy_delegation_and_reviewer_are_rendered_as_cancelled_archive(self):
+        call = '<tool>' + json.dumps({'name':'run_agent','args':{'task':'old task'}}, ensure_ascii=False) + '</tool>'
+        session = {
+            'id':'legacy', 'interaction_mode':'Chat',
+            'agent_migration':{'delegation_reviewer':'owner-cancelled'},
+            'messages':[
+                {'role':'system','content':'old prompt'},
+                {'role':'user','content':'old request'},
+                {'role':'assistant','content':call},
+                {'role':'tool','content':'Результат инструмента run_agent: archived result'},
+                {'role':'assistant','content':'old answer'},
+            ],
+            'ui_details':[{'answer_hash':web_app._hash_text('old answer'),
+                           'review':'Historical Reviewer note',
+                           'tools':[{'name':'run_agent','args':{'task':'old task'},
+                                     'status':'owner-cancelled','result':'archived result'}]}],
+        }
+        original = json.loads(json.dumps(session['ui_details'], ensure_ascii=False))
+        visible = web_app._history_for_ui(session)
+        answer = next(item for item in visible if item.get('content') == 'old answer')
+        trace = next(tool for tool in answer['details']['tools'] if tool.get('name') == 'run_agent')
+        self.assertEqual(trace['status'], 'owner-cancelled')
+        self.assertTrue(trace['archived'])
+        self.assertIn('ИСТОРИЧЕСКИЙ РЕЗУЛЬТАТ (не возобновляется)', trace['result'])
+        self.assertEqual(answer['details']['review'], 'Historical Reviewer note')
+        self.assertTrue(answer['details']['review_archived'])
+        self.assertEqual(session['ui_details'], original, 'projection must not rewrite archived user history')
+        frontend = (Path(agent.__file__).resolve().parent / 'web' / 'static' / 'app.js').read_text(encoding='utf-8')
+        self.assertIn('Архивный вызов субагента · не возобновляется', frontend)
+        self.assertIn('Архивный результат Reviewer · миграция отменена', frontend)
+        self.assertNotIn("case 'review_result'", frontend)
+        self.assertNotIn("case 'review_status'", frontend)
+
+    def test_native_legacy_delegation_call_and_result_render_as_archived_history(self):
+        session = {
+            'id':'native-legacy',
+            'messages':[
+                {'role':'system','content':'legacy system'},
+                {'role':'user','content':'historical request'},
+                {'role':'assistant','content':None,'tool_calls':[{
+                    'id':'legacy-native-call','type':'function','function':{
+                        'name':'run_agent','arguments':'{"task":"native legacy task"}'}}]},
+                {'role':'tool','tool_call_id':'legacy-native-call','name':'run_agent',
+                 'content':'native legacy child result'},
+                {'role':'assistant','content':'parent answer'},
+            ],
+        }
+        original_messages = json.loads(json.dumps(session['messages'], ensure_ascii=False))
+        visible = web_app._history_for_ui(session)
+        answer = next(item for item in visible if item.get('content') == 'parent answer')
+        self.assertEqual(len(answer['details']['tools']), 1)
+        trace = answer['details']['tools'][0]
+        self.assertEqual(trace['id'], 'legacy-native-call')
+        self.assertEqual(trace['status'], 'owner-cancelled')
+        self.assertTrue(trace['archived'])
+        self.assertEqual(trace['args'], {'task':'native legacy task'})
+        self.assertIn('ИСТОРИЧЕСКИЙ РЕЗУЛЬТАТ (не возобновляется)', trace['result'])
+        self.assertIn('native legacy child result', trace['result'])
+        self.assertEqual(session['messages'], original_messages)
+
+    def test_retired_reviewer_events_are_ignored_by_the_web_history_path(self):
+        manager = object.__new__(web_app.WebManager)
+        manager.lock = threading.RLock()
+        manager.busy = True
+        manager.active_request = ('chat-1','request-1')
+        manager.turn_details = {'reviews':[]}
+        manager.hub = mock.Mock()
+        manager.on_agent_event({'type':'review_result','verdict':'ok',
+                                '_request_identity':('chat-1','request-1')})
+        manager.on_agent_event({'type':'review_status','status':'started',
+                                '_request_identity':('chat-1','request-1')})
+        self.assertEqual(manager.turn_details['reviews'], [])
+        manager.hub.publish.assert_not_called()
 
     def test_limit_persists_and_busy_rejects_changes(self):
         with tempfile.TemporaryDirectory() as tmp:

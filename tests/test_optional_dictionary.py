@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
+import base64
 import hashlib
 import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from windows_app.backend import optional_dictionary as dictionary
 
@@ -60,6 +61,38 @@ class OptionalDictionaryTests(unittest.TestCase):
         self.assertFalse((self.data / "modules").exists())
         with self.assertRaises(RuntimeError):
             self.manager.lookup("thread")
+
+    def test_pinned_github_contents_validate_commit_path_and_sha256(self):
+        fixtures = {'README.md':FIXTURE_README.encode('utf-8'), 'LICENSE':FIXTURE_LICENSE}
+        expected_hashes = {'README.md':FIXTURE_SHA_README, 'LICENSE':FIXTURE_SHA_LICENSE}
+        with patch.object(dictionary, 'UPSTREAM_README_SHA256', FIXTURE_SHA_README), \
+             patch.object(dictionary, 'UPSTREAM_LICENSE_SHA256', FIXTURE_SHA_LICENSE):
+            for filename, contents in fixtures.items():
+                url = f'{dictionary.API_ROOT}/{filename}?ref={dictionary.UPSTREAM_COMMIT}'
+                payload = json.dumps({'path':filename,'encoding':'base64',
+                                      'content':base64.b64encode(contents).decode('ascii')}).encode('utf-8')
+                response = MagicMock()
+                response.__enter__.return_value = response
+                response.status = 200
+                response.geturl.return_value = url
+                response.read.return_value = payload
+                with patch.object(dictionary.urllib.request, 'urlopen', return_value=response) as open_url:
+                    self.assertEqual(dictionary._github_contents(filename), contents)
+                request = open_url.call_args.args[0]
+                self.assertEqual(request.full_url, url)
+                self.assertEqual(open_url.call_args.kwargs['timeout'], 20)
+                self.assertEqual(hashlib.sha256(contents).hexdigest(), expected_hashes[filename])
+
+            tampered = MagicMock()
+            tampered.__enter__.return_value = tampered
+            tampered.status = 200
+            tampered.geturl.return_value = f'{dictionary.API_ROOT}/README.md?ref={dictionary.UPSTREAM_COMMIT}'
+            tampered.read.return_value = json.dumps({'path':'README.md','encoding':'base64',
+                'content':base64.b64encode(fixtures['README.md'] + b' changed').decode('ascii')}).encode('utf-8')
+            with patch.object(dictionary, 'UPSTREAM_README_SHA256', '0' * 64), \
+                 patch.object(dictionary.urllib.request, 'urlopen', return_value=tampered):
+                with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                    dictionary._github_contents('README.md')
 
     def test_explicit_install_is_disabled_until_enabled_then_lookup_is_offline(self):
         with fake_upstream():

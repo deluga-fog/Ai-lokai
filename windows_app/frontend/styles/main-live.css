@@ -6,8 +6,8 @@
 .b1-live-pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font: inherit; }
 .b1-live-warning { color: #e4c895; }
 .is-live #b1-chat { min-height: 0; }
-.is-live .b1-conversation-frame { position:relative; display:flex; flex:1 1 0; min-width:0; min-height:120px; overflow:hidden; }
-.is-live .b1-conversation-scroll { flex:1 1 auto; min-width:0; min-height:0; overflow-x:hidden; overflow-y:auto; padding:8px 8px 36px 0; scroll-padding-block-end:36px; scrollbar-color:#465049 transparent; }
+.is-live .b1-conversation-frame { position:relative; display:flex; flex:1 1 0; min-width:0; min-height:60px; overflow:hidden; }
+.is-live .b1-conversation-scroll { flex:1 1 auto; min-width:0; min-height:0; overflow-x:hidden; overflow-y:auto; padding:8px 8px var(--chat-scroll-end-gap,36px) 0; scroll-padding-block-end:var(--chat-scroll-end-gap,36px); scrollbar-color:#465049 transparent; }
 .is-live #b1-history { flex:0 0 auto; min-height:0; overflow:visible; padding-bottom:8px; }
 .is-live .b1-return-bottom { position:absolute; z-index:5; right:18px; bottom:48px; border:1px solid #71927c; border-radius:999px; background:#24372b; color:#d7e8dc; padding:8px 13px; box-shadow:0 3px 16px #0008; }
 .is-live .b1-return-bottom[hidden] { display:none; }
@@ -26,7 +26,7 @@ html.ui-compact-height .is-live #b1-chat > .b1-live-history { padding:4px 0; }
 html.ui-compact-height .is-live #b1-chat .b1-conversation-frame { min-height:64px; }
 html.ui-compact-height .is-live #b1-chat .composer-wrap { padding-top:2px; }
 html.ui-compact-height .is-live #b1-composer.interactive-composer { padding:8px; }
-html.ui-compact-height .is-live #b1-prompt { max-height:clamp(64px,calc(var(--ui-effective-height) - 400px),180px); }
+html.ui-compact-height .is-live #b1-prompt { max-height:clamp(64px,calc(var(--ui-effective-height) - 500px),160px); }
 html.ui-compact-height .is-live #b1-composer .b1-file-controls { padding:2px 0; }
 html.ui-compact-height .is-live #b1-chat .composer-note { margin-top:4px; }
 .b1-live-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -88,7 +88,8 @@ html.ui-compact-height .is-live #b1-chat .composer-note { margin-top:4px; }
 .is-live .live-projects form button { justify-self:start; }
 .is-live .b1-file-controls { padding:8px 0; min-width:0; color:#c2d4c7; }
 .is-live .b1-file-controls input[type=file][hidden] { display:none !important; }
-.is-live .b1-file-controls #b1-files, .is-live .b1-file-controls #b1-saved-files { max-height:130px; overflow:auto; overflow-wrap:anywhere; }
+.is-live .b1-file-controls #b1-files { max-height:clamp(80px,calc(var(--ui-effective-height,768px) - 680px),130px); overflow:auto; overflow-wrap:anywhere; }
+.is-live .b1-file-controls #b1-saved-files { max-height:130px; overflow:auto; overflow-wrap:anywhere; }
 .is-live .b1-file-controls #b1-files > .b1-file-card { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:8px; margin:5px 0; border:1px solid #3a5142; border-radius:7px; background:#17221b; }
 .is-live .b1-file-name { min-width:0; overflow-wrap:anywhere; color:#d1dfd4; }
 .is-live .b1-attach-button { display:inline-flex; align-items:center; gap:7px; min-height:38px; }
@@ -525,8 +526,17 @@ html.ui-very-compact-height .is-live #b1-chat > .demo-banner { padding:4px 9px; 
 html.ui-very-compact-height .is-live #b1-chat > .b1-live-status { margin:1px 0; }
 html.ui-very-compact-height .is-live #b1-chat .composer-wrap { padding-top:1px; }
 html.ui-very-compact-height .is-live #b1-chat .composer-note { margin-top:2px; }
-html.ui-very-compact-height .is-live #b1-chat .b1-conversation-frame { min-height:clamp(0px,calc(var(--ui-effective-height) - 456px),64px); }
-html.ui-very-compact-height .is-live #b1-composer.interactive-composer { padding-top:8px; padding-bottom:6px; }
-html.ui-very-compact-height .is-live .b1-file-controls { padding:0; }
-html.ui-very-compact-height .is-live .b1-file-controls details { margin-top:0; }
+html.ui-very-compact-height .is-live #b1-chat .b1-conversation-frame { min-height:clamp(var(--chat-compact-frame-min-height,60px),calc(var(--ui-effective-height) - 456px),var(--chat-compact-frame-max-height,112px)); }
+html.ui-very-compact-height .is-live #b1-chat .composer-wrap { padding-top:1px; }
+html.ui-very-compact-height .is-live #b1-chat .composer-note { display:none; }
+html.ui-very-compact-height .is-live #b1-composer.interactive-composer { padding-top:6px; padding-bottom:4px; }
+html.ui-very-compact-height .is-live #b1-composer .b1-editor-submit { min-height:36px; }
+html.ui-very-compact-height .is-live #b1-composer .b1-editor-submit .send-button { width:36px; height:36px; }
+html.ui-very-compact-height .is-live #b1-composer #b1-prompt { min-height:36px; max-height:clamp(40px,calc(var(--ui-effective-height) - 360px),80px); }
+html.ui-very-compact-height .is-live #b1-composer .b1-editor-tools { min-height:20px; margin-top:0; }
+html.ui-very-compact-height .is-live #b1-composer .b1-editor-tools button { min-height:20px; padding:2px 6px; }
+html.ui-very-compact-height .is-live #b1-composer .b1-file-controls { padding:0; }
+html.ui-very-compact-height .is-live #b1-composer .b1-file-controls #b1-files { max-height:clamp(var(--chat-compact-files-min-height,44px),calc(var(--ui-effective-height) - 430px),var(--chat-compact-files-max-height,90px)); }
+html.ui-very-compact-height .is-live #b1-composer .b1-file-controls details { margin-top:0; }
+html.ui-very-compact-height .is-live #b1-composer .b1-composer-footer { min-height:36px; padding-top:0; }
 html.ui-very-compact-height .is-live .b1-composer-footer { min-height:40px; padding-top:4px; }

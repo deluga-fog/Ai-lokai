@@ -276,6 +276,59 @@ def _merge_tools(derived: list[dict], recorded: list[dict]) -> list[dict]:
     return out
 
 
+def _archive_retired_tools(tools: list[dict]) -> None:
+    """Label historical delegation/reviewer traces without changing stored history."""
+    for tool in tools:
+        if not isinstance(tool, dict):
+            continue
+        name = str(tool.get("name") or "").casefold()
+        if name not in {"run_agent", "reviewer"}:
+            continue
+        tool["status"] = "owner-cancelled"
+        tool["archived"] = True
+        result = str(tool.get("result") or "")
+        prefix = ("ИСТОРИЧЕСКИЙ РЕЗУЛЬТАТ (не возобновляется) · Reviewer отключён владельцем миграции."
+                  if name == "reviewer" else
+                  "ИСТОРИЧЕСКИЙ РЕЗУЛЬТАТ (не возобновляется) · делегирование отменено владельцем.")
+        if not result.startswith(prefix):
+            tool["result"] = prefix + ("\n" + result if result else " Результат не сохранён.")
+
+
+def _retired_native_tool_calls(message: dict) -> list[dict]:
+    """Project raw legacy native calls as read-only archive entries."""
+    calls = message.get("tool_calls")
+    if not isinstance(calls, list):
+        return []
+    archived = []
+    for call in calls:
+        if not isinstance(call, dict):
+            continue
+        function = call.get("function") if isinstance(call.get("function"), dict) else {}
+        name = str(function.get("name") or call.get("name") or "")
+        if name.casefold() not in {"run_agent", "reviewer"}:
+            continue
+        raw_args = function.get("arguments", call.get("arguments", {}))
+        try:
+            args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+        except (TypeError, ValueError):
+            args = {}
+        if not isinstance(args, dict):
+            args = {}
+        if isinstance(args.get("args"), dict):
+            args = args["args"]
+        archived.append({
+            "id": str(call.get("id") or secrets.token_hex(6)),
+            "name": name,
+            "args": args,
+            "status": "owner-cancelled",
+            "archived": True,
+            "result": "",
+            "streamText": "",
+        })
+    _archive_retired_tools(archived)
+    return archived
+
+
 def _activity_thought(details: dict, now: float) -> dict:
     active_id = details.get("_active_thought_id")
     if active_id:
@@ -350,18 +403,26 @@ def _history_for_ui(session: dict) -> list[dict]:
     visible: list[dict] = []
     pending_tools: list[dict] = []
 
-    def attach_result(text: str):
+    def attach_result(text: str, *, tool_name: str = "", tool_call_id: str = ""):
         name, body = _tool_result_body(text)
+        name = name or str(tool_name or "")
         target = None
-        for tool in reversed(pending_tools):
-            if not tool.get("result") and (not name or tool.get("name") == name):
-                target = tool
-                break
+        if tool_call_id:
+            target = next((tool for tool in reversed(pending_tools)
+                           if str(tool.get("id") or "") == tool_call_id), None)
+        if target is None:
+            for tool in reversed(pending_tools):
+                if not tool.get("result") and (not name or str(tool.get("name") or "").casefold() == name.casefold()):
+                    target = tool
+                    break
         if target is None and pending_tools:
             target = pending_tools[-1]
         if target is not None:
             target["result"] = body
-            target["status"] = "done"
+            if str(target.get("name") or "").casefold() in {"run_agent", "reviewer"}:
+                _archive_retired_tools([target])
+            else:
+                target["status"] = "done"
 
     for raw in list(messages)[1:]:
         if not isinstance(raw, dict):
@@ -371,7 +432,8 @@ def _history_for_ui(session: dict) -> list[dict]:
         text = _content_text(content).strip()
 
         if role == "tool":
-            attach_result(text)
+            attach_result(text, tool_name=str(raw.get("name") or ""),
+                          tool_call_id=str(raw.get("tool_call_id") or ""))
             continue
 
         if role == "user":
@@ -396,14 +458,24 @@ def _history_for_ui(session: dict) -> list[dict]:
         if role != "assistant":
             continue
 
+        retired_native_calls = _retired_native_tool_calls(raw)
+        if retired_native_calls:
+            pending_tools.extend(retired_native_calls)
+            if text:
+                visible.append({"role": "assistant", "content": text, "details": {}})
+            continue
+
         call = _parse_tool_call(text)
         if call:
             args = call.get("args") or {}
+            name = str(call.get("name") or "инструмент")
+            archived = name.casefold() in {"run_agent", "reviewer"}
             pending_tools.append({
                 "id": secrets.token_hex(6),
-                "name": str(call.get("name") or "инструмент"),
+                "name": name,
                 "args": args if isinstance(args, dict) else {},
-                "status": "running",
+                "status": "owner-cancelled" if archived else "running",
+                "archived": archived,
                 "result": "",
                 "streamText": "",
             })
@@ -424,6 +496,8 @@ def _history_for_ui(session: dict) -> list[dict]:
             recorded_tools = record.get("tools") if isinstance(record.get("tools"), list) else []
             if recorded_tools:
                 details["tools"] = _merge_tools(details.get("tools", []), recorded_tools)
+            if details.get("tools"):
+                _archive_retired_tools(details["tools"])
             usage = record.get("usage")
             if isinstance(usage, dict):
                 details["usage"] = {key: value for key, value in usage.items()
@@ -440,9 +514,11 @@ def _history_for_ui(session: dict) -> list[dict]:
             review = str(record.get("review") or "")
             if review:
                 details["review"] = review
+                details["review_archived"] = True
         visible.append({"role": "assistant", "content": text, "details": details})
 
     if pending_tools:
+        _archive_retired_tools(pending_tools)
         visible.append({
             "role": "assistant",
             "content": "Вызов инструмента (ответ ещё не получен).",
@@ -787,6 +863,8 @@ class WebManager:
             identity = event.get("_request_identity")
             if not self.busy or not self.active_request or identity != self.active_request:
                 return  # late or unscoped helper event must never enter another turn
+            if kind in {"review_status", "review_result"}:
+                return  # retired Reviewer events are not active activity or history data
             event = {key: value for key, value in event.items() if key != "_request_identity"}
             details = self.turn_details
             if details is not None:
@@ -902,28 +980,6 @@ class WebManager:
                     } else "unknown"
                 elif kind == "model_error":
                     details["model_error"] = str(event.get("error", "Ошибка модели"))[:1000]
-                elif kind == "review_result":
-                    issues = event.get("issues") if isinstance(event.get("issues"), list) else []
-                    summary = "; ".join(str(x) for x in issues[:3] if x)
-                    verdict = str(event.get("verdict") or "")
-                    state = str(event.get("state") or "")
-                    if verdict == "ok":
-                        label = "явных проблем не найдено; это не гарантия истинности"
-                    elif verdict == "revise":
-                        label = "есть вероятные проблемы" + (": " + summary if summary else "")
-                    elif verdict == "uncertain":
-                        label = "проверяющая не смогла уверенно оценить ответ"
-                    elif state == "error":
-                        label = "проверка не выполнена" + (": " + str(event.get("error", "")) if event.get("error") else "")
-                    elif state == "cancel":
-                        label = "проверка остановлена пользователем; ответ не проверен"
-                    elif state == "restart":
-                        label = "проверка прервана при переключении моделей"
-                    elif state == "disabled":
-                        label = "проверка выключена"
-                    else:
-                        label = state or "статус неизвестен"
-                    details.setdefault("reviews", []).append(label[:1000])
             active = getattr(self, "active_request", None)
             if active:
                 event = {**event, "session_id": active[0], "request_id": active[1]}
@@ -1773,7 +1829,7 @@ class WebManager:
             self.turn_prefix_digest = _history_prefix_digest(messages, old_len)
             self.turn_details = {
                 "interaction_mode": request_mode,
-                "reasoning": "", "tools": [], "reviews": [], "activity": [],
+                "reasoning": "", "tools": [], "activity": [],
                 "_phase_started": time.monotonic(), "_turn_started": time.monotonic(),
                 "_active_thought_id": None, "_activity_counter": 0, "_activity_segment": 0,
             }
@@ -1963,8 +2019,6 @@ class WebManager:
         answer = self._final_assistant(messages)
         tools = details.get("tools") if isinstance(details.get("tools"), list) else []
         reasoning = str(details.get("reasoning") or "")[:24000]
-        reviews = details.get("reviews") if isinstance(details.get("reviews"), list) else []
-        review = "\n".join(str(item) for item in reviews[-4:] if item)[:4000]
         activity = []
         for item in (details.get("activity") if isinstance(details.get("activity"), list) else [])[-300:]:
             if not isinstance(item, dict):
@@ -1979,7 +2033,7 @@ class WebManager:
                 })
             elif item.get("kind") == "tool":
                 activity.append({"kind": "tool", "tool_id": str(item.get("tool_id") or "")})
-        if not answer and not tools and not reasoning and not review and not activity:
+        if not answer and not tools and not reasoning and not activity:
             return
         user_index = self._turn_user_index_for(messages)
         self.turn_user_index = user_index
@@ -1993,7 +2047,6 @@ class WebManager:
             "reasoning": reasoning,
             "tools": tools[:40],
             "activity": activity,
-            "review": review,
             "usage": details.get("usage", {}),
             "metrics": details.get("metrics", {}),
             "finish_reason": details.get("finish_reason", "unknown"),
