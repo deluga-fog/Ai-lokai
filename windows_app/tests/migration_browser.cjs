@@ -41,6 +41,12 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    const res = await fetch('/api/b1',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({action,...fields})});
    const data = await res.json(); if (!res.ok || !data.ok) throw new Error(JSON.stringify(data)); return data;
   }, {action,fields});
+  const observedApiActions = [];
+  page.on('request', request => {
+   if (request.url().endsWith('/api/b1') && request.method() === 'POST') {
+    try { observedApiActions.push(request.postDataJSON().action); } catch (_) { /* non-JSON request */ }
+   }
+  });
   const nav = async name => {
    const disclosure = ['local','cloud'].includes(name) ? '#desktop-models-nav'
     : ['memory','voice','cost','blender'].includes(name) ? '#desktop-nav-more' : '';
@@ -338,8 +344,41 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await page.locator('.local-models-ignored').getByText('demo-Q4.gguf', {exact:false}).waitFor();
    assert.equal(await page.locator('#live-local-plan-submit').isDisabled(), true,
                 'the synthetic fixture must not be selected or offered for memory planning');
-   await page.locator('#live-local-model-directory').fill(process.env.B21_MODEL_DIRECTORY);
-   await page.locator('#live-local-directory-form button[type=submit]').click();
+   const directoryInput = page.locator('#live-local-model-directory');
+   assert.equal(await page.locator('#live-local-directory-browse').isVisible(), true);
+   assert.doesNotMatch(await directoryInput.getAttribute('placeholder'), /[A-Za-z]:[\\/]/,
+    'manual path entry must not suggest a hard-coded drive');
+   assert.equal(await page.locator('#live-local-directory-form button').filter({hasText:'Использовать'}).count(), 0,
+    'the old fixed-path shortcut must not return');
+   const setDirectoryCalls = () => observedApiActions.filter(action => action === 'set_local_models_directory').length;
+   const selectedDefaultDirectory = localCatalog.models_directory;
+   const beforeCancelPicker = setDirectoryCalls();
+   await page.evaluate(() => { window.pywebview = {api:{choose_model_directory:async()=>''}}; });
+   await page.locator('#live-local-directory-browse').click();
+   await page.locator('#live-local-directory-note').getByText('Выбор отменён', {exact:false}).waitFor();
+   assert.equal(setDirectoryCalls(), beforeCancelPicker, 'cancelling the picker must not persist a path');
+   assert.equal((await api('local_models')).models_directory, selectedDefaultDirectory,
+    'cancelling the picker leaves the selected directory unchanged');
+
+   await directoryInput.fill(process.env.B21_MANUAL_MODEL_DIRECTORY);
+   await directoryInput.press('Enter');
+   await page.waitForFunction(() => Array.from(document.querySelector('#live-local-model-select')?.options || []).some(option => option.value === 'manual-Q4.gguf'));
+   await page.locator('#live-local-catalog-status').getByText(process.env.B21_MANUAL_MODEL_DIRECTORY, {exact:false}).waitFor();
+   const manualCatalog = await api('local_models');
+   assert.equal(manualCatalog.models_directory, process.env.B21_MANUAL_MODEL_DIRECTORY,
+    'pressing Enter applies a manual Unicode/space path');
+   assert.deepEqual(manualCatalog.models.map(item => item.name), ['manual-Q4.gguf']);
+
+   const beforeBrowseApply = setDirectoryCalls();
+   await page.evaluate(path => { window.pywebview = {api:{choose_model_directory:async()=>path}}; }, process.env.B21_MODEL_DIRECTORY);
+   await page.locator('#live-local-directory-browse').click();
+   await page.waitForFunction(path => document.querySelector('#live-local-model-directory')?.value === path,
+    process.env.B21_MODEL_DIRECTORY);
+   assert.equal(setDirectoryCalls(), beforeBrowseApply,
+    'choosing a folder only fills the field; applying it is a separate user action');
+   assert.equal((await api('local_models')).models_directory, process.env.B21_MANUAL_MODEL_DIRECTORY,
+    'the previous path remains active until Save and scan is pressed');
+   await page.locator('#live-local-directory-save').click();
    await page.waitForFunction(() => Array.from(document.querySelector('#live-local-model-select')?.options || []).some(option => option.value === 'existing-Q4.gguf'));
    await page.locator('#live-local-catalog-status').getByText(process.env.B21_MODEL_DIRECTORY, {exact:false}).waitFor();
    const selectedCatalog = await api('local_models');
@@ -369,6 +408,24 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await page.locator('#live-local-catalog-refresh').click();
    await page.locator('#live-local-model-select').selectOption('fixture-ui-only.gguf');
    await page.locator('#live-local-context').fill('4096');
+   await page.locator('#live-local-catalog-refresh').scrollIntoViewIfNeeded();
+   const catalogScroll = await page.evaluate(() => {
+    const content = document.querySelector('#content');
+    const maximum = content.scrollHeight - content.clientHeight;
+    content.scrollTop = Math.min(120, maximum);
+    return {top:content.scrollTop, maximum};
+   });
+   assert(catalogScroll.maximum > 0, 'local catalog page must be scrollable for refresh retention coverage');
+   await page.locator('#live-local-catalog-refresh').click();
+   await page.waitForFunction(top => {
+    const content = document.querySelector('#content');
+    return document.querySelector('#live-local-model-select')?.value === 'fixture-ui-only.gguf'
+      && Math.abs(content.scrollTop - top) < 2;
+   }, catalogScroll.top, {timeout:10000});
+   assert.equal(await page.locator('#live-local-model-select').inputValue(), 'fixture-ui-only.gguf',
+    'refresh retains the current model selection');
+   assert.equal(await page.locator('#live-local-context').inputValue(), '4096',
+    'refresh retains the current context value for the selected model');
    await page.locator('#live-local-plan-submit').click();
    await page.locator('#live-local-plan-result').getByText('synthetic UI fixture; hardware not measured', {exact:true}).waitFor();
    await page.locator('#live-local-plan-result').getByText('не измерена', {exact:false}).first().waitFor();

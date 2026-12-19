@@ -517,6 +517,7 @@ async function mountLiveLocalModels() {
   const contentScroller = document.getElementById('content');
   const scrollTop = contentScroller?.scrollTop || 0;
   const selectedBeforeRefresh = select?.value || '';
+  const contextBeforeRefresh = context?.value || '';
   if (!root || !status || !select || !context || !planButton || !details || !result) return;
   try {
     const catalog = await listLiveLocalModels();
@@ -533,7 +534,8 @@ async function mountLiveLocalModels() {
       const preferred = models.find(item => item.name === selectedBeforeRefresh)
         || models.find(item => item.name === catalog.last_selected_name) || models[0];
       select.value = preferred.name;
-      context.value = String(preferred.default_context_tokens || 8192);
+      context.value = preferred.name === selectedBeforeRefresh && contextBeforeRefresh
+        ? contextBeforeRefresh : String(preferred.default_context_tokens || 8192);
     }
     const launchForm = document.getElementById('live-local-plan-form');
     if (launchForm && !launchForm.dataset.savedOptionsLoaded) {

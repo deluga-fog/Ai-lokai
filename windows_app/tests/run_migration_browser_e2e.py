@@ -133,8 +133,14 @@ def main():
             # Intentionally invalid byte fixtures: neither is an actual model/projector.
             (models / 'demo-Q4.gguf').write_bytes(b'fixture-not-a-model')
             (models / 'mmproj-demo-F16.gguf').write_bytes(b'fixture-not-a-projector')
+            # Exercise absolute paths containing Unicode and spaces through the UI/API.
+            manual_models = Path(tmp) / 'manual models Ω'
+            manual_models.mkdir()
+            manual_model = manual_models / 'manual-Q4.gguf'
+            manual_model_bytes = b'GGUF' + (3).to_bytes(4, 'little') + b'manual header-only synthetic fixture'
+            manual_model.write_bytes(manual_model_bytes)
             # A separate selected directory proves the Desktop reads existing files in-place.
-            existing_models = Path(tmp) / 'existing-models'
+            existing_models = Path(tmp) / 'existing models Ω'
             existing_models.mkdir()
             external_model = existing_models / 'existing-Q4.gguf'
             external_model_bytes = b'GGUF' + (3).to_bytes(4, 'little') + b'header-only synthetic fixture'
@@ -174,7 +180,8 @@ def main():
             (root / 'primary_server.conf').write_text('model=demo-Q4.gguf\n', encoding='utf-8')
             (root / 'agent_reviewer.conf').write_text('enabled=1\nmodel=synthetic-reviewer\nport=5002\n', encoding='utf-8')
             env = dict(os.environ, BROWSER='true', B21_PROFILE=str(Path(tmp) / 'browser'),
-                      B21_MODEL_DIRECTORY=str(existing_models))
+                      B21_MODEL_DIRECTORY=str(existing_models),
+                      B21_MANUAL_MODEL_DIRECTORY=str(manual_models))
             for phase in ('first', 'second'):
                 proc = subprocess.Popen([sys.executable, '-I', '-u', str(root / 'b2_launch.py')], cwd=root,
                                         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -235,8 +242,11 @@ def main():
             assert not names.intersection({'run_command', 'write_file', 'web_search', 'web_fetch'}), names
             assert len(list((root / 'B2_DATA/workspaces').rglob('browser-image.png'))) == 1
             assert external_model.read_bytes() == external_model_bytes, 'selecting an existing model modified its source file'
+            assert manual_model.read_bytes() == manual_model_bytes, 'manual directory selection modified its source file'
             assert {path.name for path in existing_models.iterdir()} == {
                 'existing-Q4.gguf', 'mmproj-existing-F16.gguf'}, 'selection wrote files into the existing models folder'
+            assert {path.name for path in manual_models.iterdir()} == {
+                'manual-Q4.gguf'}, 'manual path application wrote into the selected models folder'
             assert not (models / external_model.name).exists(), 'selecting an existing model copied it into Desktop data'
             print('Migration browser tests: archived run_agent/Reviewer history migrated and rendered without re-execution; Agent schema excludes run_agent; no synthetic child/Reviewer request; external GGUF folder read-only; Blender status/versions; voice, dictionary opt-in state, invalid-catalog rejection, mocked planner UI, vision, policy, usage, persistence and workspace retention OK')
     finally:
