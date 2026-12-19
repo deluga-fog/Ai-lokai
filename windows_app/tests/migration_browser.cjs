@@ -36,6 +36,37 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
   assertNoBrowserErrors('initial Desktop load');
   await page.locator('#b1-provider').getByText('synthetic-b2-model', {exact:false}).waitFor();
   await page.waitForFunction(() => !document.querySelector('#b1-send').disabled);
+  if (process.env.B21_PHASE === 'first') {
+   const shellSelection = await page.evaluate(() => {
+    const style = selector => { const node = document.querySelector(selector); return node && getComputedStyle(node).userSelect; };
+    const navButton = document.querySelector('.desktop-nav button');
+    return {body:style('body'),brand:style('.brand'),navigation:style('.desktop-nav'),button:style('.desktop-nav button'),
+     message:style('#b1-history .message-text'),prompt:style('#b1-prompt'),buttonTabIndex:navButton?.tabIndex};
+   });
+   assert.notEqual(shellSelection.body, 'none', 'selection must not be disabled globally');
+   assert.equal(shellSelection.brand, 'none', 'logo/brand text is not selectable');
+   assert.equal(shellSelection.navigation, 'none', 'navigation labels are not selectable');
+   assert.equal(shellSelection.button, 'none', 'button labels are not selectable');
+   assert.equal(shellSelection.message, 'text', 'chat message text remains selectable');
+   assert.equal(shellSelection.prompt, 'text', 'composer fields remain selectable');
+   assert.ok(shellSelection.buttonTabIndex >= 0, 'unselectable navigation buttons remain keyboard-focusable');
+   const message = page.locator('#b1-history .message-text').first();
+   await message.waitFor();
+   await message.selectText();
+   const selectedMessage = await page.evaluate(() => window.getSelection()?.toString() || '');
+   assert.ok(selectedMessage.trim(), 'real user selection of message text must remain available');
+   await page.evaluate(() => {
+    window.__selectabilityCopyObserved = false;
+    document.addEventListener('copy', () => { window.__selectabilityCopyObserved = true; }, {once:true});
+   });
+   await page.keyboard.press('Control+C');
+   await page.waitForFunction(() => window.__selectabilityCopyObserved);
+   await page.evaluate(() => window.getSelection()?.removeAllRanges());
+   await page.locator('.brand').selectText();
+   assert.equal(await page.evaluate(() => window.getSelection()?.toString() || ''), '',
+    'attempting to select the logo must not select its label');
+   await page.evaluate(() => window.getSelection()?.removeAllRanges());
+  }
   const api = (action, fields={}) => page.evaluate(async ({action,fields}) => {
    const csrf = document.querySelector('meta[name=b1-csrf]').content;
    const res = await fetch('/api/b1',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({action,...fields})});
@@ -277,6 +308,12 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    const permissionText = await page.locator('#b1-permission').evaluate(node => node.textContent);
    for (const secret of ['SYNTHETIC-PERMISSION-SECRET','SYNTHETIC-API-KEY','SYNTHETIC-WHY-SECRET','SYNTHETIC-RISK-SECRET'])
     assert.ok(!permissionText.includes(secret), `confirmation dialog must redact ${secret}`);
+   assert.equal(await page.locator('#b1-command').evaluate(node => getComputedStyle(node).userSelect), 'text',
+    'permission/error details remain selectable');
+   await page.locator('#b1-command').selectText();
+   assert.ok((await page.evaluate(() => window.getSelection()?.toString() || '')).trim(),
+    'permission details must be available to the user for copying');
+   await page.evaluate(() => window.getSelection()?.removeAllRanges());
    await page.unroute('**/api/b1');
    await page.reload({waitUntil:'load'});
    await page.waitForFunction(() => !document.querySelector('#b1-send').disabled);
@@ -286,6 +323,17 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    // Independent widths and open state across sections, using actual keyboard resizers.
    await page.locator('.left-resize').focus(); await page.keyboard.press('ArrowRight');
    await page.locator('.topbar [data-action=toggle-right]').click();
+   assert.equal(await page.locator('#work-panel .panel-row').first().evaluate(node => getComputedStyle(node).userSelect), 'text',
+    'technical panel values remain selectable');
+   const workspacePath = page.locator('#live-chat-workspace-path');
+   if (await workspacePath.count()) {
+    assert.equal(await workspacePath.evaluate(node => getComputedStyle(node).userSelect), 'text',
+     'the full chat workspace path remains selectable');
+    await workspacePath.selectText();
+    assert.ok((await page.evaluate(() => window.getSelection()?.toString() || '')).trim(),
+     'the full workspace path can be selected for copying');
+    await page.evaluate(() => window.getSelection()?.removeAllRanges());
+   }
    await page.locator('.right-resize').focus(); await page.keyboard.press('ArrowLeft');
    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim()), '248px');
    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--right-width').trim()), '320px');
@@ -345,6 +393,19 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal(await page.locator('#live-local-plan-submit').isDisabled(), true,
                 'the synthetic fixture must not be selected or offered for memory planning');
    const directoryInput = page.locator('#live-local-model-directory');
+   const controlSelection = await page.evaluate(() => ({
+    label:getComputedStyle(document.querySelector('#live-local-directory-form label')).userSelect,
+    input:getComputedStyle(document.querySelector('#live-local-model-directory')).userSelect,
+    button:getComputedStyle(document.querySelector('#live-local-directory-browse')).userSelect,
+    inputTabIndex:document.querySelector('#live-local-model-directory').tabIndex,
+   }));
+   assert.equal(controlSelection.label, 'none', 'control labels must not be selectable');
+   assert.equal(controlSelection.input, 'text', 'path fields must remain selectable and copyable');
+   assert.equal(controlSelection.button, 'none', 'button labels must not be selectable');
+   assert.ok(controlSelection.inputTabIndex >= 0, 'path field must remain keyboard-focusable');
+   await directoryInput.selectText();
+   assert.ok(await directoryInput.evaluate(node => node.selectionStart < node.selectionEnd),
+    'the existing model path value must remain selectable');
    assert.equal(await page.locator('#live-local-directory-browse').isVisible(), true);
    assert.doesNotMatch(await directoryInput.getAttribute('placeholder'), /[A-Za-z]:[\\/]/,
     'manual path entry must not suggest a hard-coded drive');
@@ -356,6 +417,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await page.evaluate(() => { window.pywebview = {api:{choose_model_directory:async()=>''}}; });
    await page.locator('#live-local-directory-browse').click();
    await page.locator('#live-local-directory-note').getByText('Выбор отменён', {exact:false}).waitFor();
+   assert.notEqual(await page.locator('#live-local-directory-note').evaluate(node => getComputedStyle(node).userSelect), 'none',
+    'status and error explanations must remain selectable');
    assert.equal(setDirectoryCalls(), beforeCancelPicker, 'cancelling the picker must not persist a path');
    assert.equal((await api('local_models')).models_directory, selectedDefaultDirectory,
     'cancelling the picker leaves the selected directory unchanged');
@@ -559,6 +622,12 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal(logRequests, 0, 'logs must not be loaded automatically');
    await page.locator('#live-log-load').click();
    await page.locator('#live-log-text').getByText('<img src=x onerror=alert(1)> synthetic log', {exact:true}).waitFor();
+   assert.equal(await page.locator('#live-log-text').evaluate(node => getComputedStyle(node).userSelect), 'text',
+    'diagnostic logs remain selectable');
+   await page.locator('#live-log-text').selectText();
+   assert.ok((await page.evaluate(() => window.getSelection()?.toString() || '')).includes('synthetic log'),
+    'log content can be selected for copying');
+   await page.evaluate(() => window.getSelection()?.removeAllRanges());
    assert.equal(logRequests, 1);
    assert.equal(await page.locator('#live-log-text img').count(), 0);
    await page.unroute(/\/api\/logs\?/);
