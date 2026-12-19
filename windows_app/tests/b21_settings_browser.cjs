@@ -18,7 +18,7 @@ const { chromium } = require('playwright-core');
   if (process.env.B21_PHASE === 'first') {
    await page.locator('[data-setting=scale]').fill('115');
    await page.locator('[data-setting=textSize]').fill('19');
-   await page.locator('[data-setting=enterSends]').uncheck();
+   await page.locator('[data-setting=composerWidth]').selectOption('wide');
    await page.locator('[data-settings-tab=telemetry]').click();
    await page.locator('[data-setting=footerVisible]').uncheck();
    await page.locator('[data-setting=resourceInterval]').selectOption('5');
@@ -32,8 +32,11 @@ const { chromium } = require('playwright-core');
    await page.locator('[data-settings-tab=connection]').click();
    await page.locator('#live-connection [name=model]').fill('synthetic-other-model');
    let oldForm = await page.locator('#live-connection').elementHandle();
+   let localModelConsent = '';
+   page.once('dialog', async dialog => { localModelConsent=dialog.message(); await dialog.accept(); });
    await page.locator('#live-connection [type=submit]').click();
    await page.waitForFunction(el => !el.isConnected, oldForm);
+   assert(localModelConsent.includes('не загружает, не останавливает и не перезапускает KoboldCpp'));
    await page.locator('[data-settings-tab=generation]').click();
    assert.equal(await page.locator('#live-generation [name=temperature]').inputValue(), '0.3');
    assert.equal(await page.locator('#live-generation [name=top_k]').inputValue(), '');
@@ -61,7 +64,7 @@ const { chromium } = require('playwright-core');
   } else {
    assert.equal(await page.locator('[data-setting=scale]').inputValue(),'115');
    assert.equal(await page.locator('[data-setting=textSize]').inputValue(),'19');
-   assert.equal(await page.locator('[data-setting=enterSends]').isChecked(),false);
+   assert.equal(await page.locator('[data-setting=composerWidth]').inputValue(),'wide');
    assert.equal(await page.locator('[data-setting=footerVisible]').isChecked(),false);
    assert.equal(await page.locator('[data-setting=resourceInterval]').inputValue(),'5');
    assert.equal(await page.locator('[data-metric=gpu]').isChecked(),false);
@@ -75,13 +78,16 @@ const { chromium } = require('playwright-core');
    assert.equal(await page.locator('#live-components [name=web]').isChecked(),false);
   }
   await page.locator('[data-page=chat]').click();
-  await page.locator('[data-chat-mode=Agent]').click();
-  await page.locator('[data-chat-mode=Agent][aria-pressed=true]').waitFor();
+  await page.locator('#b1-interaction-mode').selectOption('Agent');
+  await page.waitForFunction(() => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
+    && document.querySelector('#b1-interaction-mode')?.disabled === false);
   if (process.env.B21_PHASE !== 'first') await page.getByText('settings synthetic response', {exact:false}).last().waitFor();
-  await page.locator('#b1-prompt').fill('settings '+process.env.B21_PHASE);
+  const normalDraft = 'settings '+process.env.B21_PHASE;
+  await page.locator('#b1-prompt').fill(normalDraft);
+  await page.locator('#b1-prompt').press('Shift+Enter');
+  assert.equal(await page.locator('#b1-prompt').inputValue(), normalDraft+'\n',
+    'Shift+Enter inserts a newline in the normal ChatBar editor');
   await page.locator('#b1-prompt').press('Enter');
-  assert.match(await page.locator('#b1-prompt').inputValue(), /settings/);
-  await page.locator('#b1-prompt').press('Control+Enter');
   await page.getByText('settings synthetic response', {exact:false}).last().waitFor();
   await page.waitForFunction(() => !document.querySelector('#b1-send').disabled);
   if (process.env.B21_PHASE !== 'first') {

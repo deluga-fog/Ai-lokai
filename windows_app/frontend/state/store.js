@@ -10,6 +10,8 @@ export const defaults = {
   rightOpen: false,
   sidebarWidth: 238,
   rightWidth: 310,
+  composerWidth: "normal",
+  editorWrap: true,
   scale: 100,
   textSize: 16,
   reducedMotion: false,
@@ -34,7 +36,13 @@ function load() {
           .filter((k) => k in raw)
           .map((k) => [k, raw[k]]),
       ),
-      drafts: raw.drafts && typeof raw.drafts === "object" ? raw.drafts : {},
+      drafts: raw.drafts && typeof raw.drafts === "object" && !Array.isArray(raw.drafts)
+        ? Object.fromEntries(Object.entries(raw.drafts)
+            .filter(([id, text]) => typeof id === "string" && typeof text === "string" && text.length > 0)
+            .slice(-80).map(([id, text]) => [id, text.slice(0, 30000)]))
+        : {},
+      composerWidth: ["normal", "wide", "full"].includes(raw.composerWidth) ? raw.composerWidth : defaults.composerWidth,
+      editorWrap: typeof raw.editorWrap === "boolean" ? raw.editorWrap : defaults.editorWrap,
       resourceMetrics: {...defaults.resourceMetrics, ...(raw.resourceMetrics && typeof raw.resourceMetrics === "object" ? raw.resourceMetrics : {})},
       resourceInterval: [1,2,5,10].includes(Number(raw.resourceInterval)) ? Number(raw.resourceInterval) : 1,
       settingsTab: ["interface","connection","generation","telemetry","workspace"].includes(raw.settingsTab) ? raw.settingsTab : "interface",
@@ -100,11 +108,22 @@ export function applySettings() {
   s.textSize = clamp(s.textSize, 14, 24, 16);
   s.sidebarWidth = clamp(s.sidebarWidth, 190, 330, 238);
   s.rightWidth = clamp(s.rightWidth, 260, 480, 310);
+  s.composerWidth = ["normal", "wide", "full"].includes(s.composerWidth) ? s.composerWidth : "normal";
+  s.editorWrap = s.editorWrap !== false;
   const root = document.documentElement;
-  root.style.setProperty("--ui-scale", s.scale / 100);
+  const zoom = s.scale / 100;
+  const viewportWidth = Math.max(0, (window.innerWidth || root.clientWidth || 0) / zoom);
+  const liveLayout = Boolean(document.querySelector('meta[name="b1-csrf"]'));
+  const effectiveSidebar = liveLayout ? (s.sidebarOpen ? s.sidebarWidth : 0) : s.sidebarWidth;
+  const effectiveRight = liveLayout ? (s.rightOpen ? s.rightWidth : 0) : s.rightWidth;
+  const composerMax = s.composerWidth === "wide" ? "1240px" : s.composerWidth === "full" ? "100%" : "1024px";
+  root.style.setProperty("--layout-viewport-width", `${viewportWidth}px`);
+  root.style.setProperty("--ui-scale", zoom);
   root.style.setProperty("--message-size", `${s.textSize}px`);
-  root.style.setProperty("--sidebar-width", `${s.sidebarWidth}px`);
-  root.style.setProperty("--right-width", `${s.rightWidth}px`);
+  root.style.setProperty("--sidebar-width", `${effectiveSidebar}px`);
+  root.style.setProperty("--right-width", `${effectiveRight}px`);
+  root.style.setProperty("--composer-max-width", composerMax);
+  root.dataset.composerWidth = s.composerWidth;
   root.classList.toggle("reduced-motion", Boolean(s.reducedMotion));
   root.classList.toggle("wrap-code", Boolean(s.wrapCode));
 }

@@ -32,8 +32,9 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
     await page.locator('[data-settings-tab=generation]').click();
     await page.waitForFunction(() => document.querySelector('#b2-limit-value')?.value === '96');
     await page.locator('[data-page=chat]').click();
-    await page.locator('[data-chat-mode=Agent]').click();
-    await page.locator('[data-chat-mode=Agent][aria-pressed=true]').waitFor();
+    await page.locator('#b1-interaction-mode').selectOption('Agent');
+    await page.waitForFunction(() => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
+      && document.querySelector('#b1-interaction-mode')?.disabled === false);
     await page.locator('#b1-prompt').fill('test tool');
     await page.locator('#b1-composer').evaluate(form => form.requestSubmit());
     await page.getByText('synthetic response', {exact:false}).last().waitFor({timeout:10000});

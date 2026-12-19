@@ -174,7 +174,7 @@ def main():
                 if os.environ.get('B1_MEASURE_BASELINE') == '1':
                     subprocess.run(['node',str(ROOT/'windows_app/tests/b1_perf_browser.cjs'),'--baseline'],cwd=ROOT,env=env,check=True,timeout=90)
                 subprocess.run(['node',str(ROOT/'windows_app/tests/b1_perf_browser.cjs')],cwd=ROOT,env=env,check=True,timeout=90)
-                for prompt in ('main_simple', 'permission', 'permission_allow', 'cancel', 'main_lost', 'main_xss', 'main_overflow'):
+                for prompt in ('composer_enter', 'composer_ctrl_enter', 'main_simple', 'permission', 'permission_allow', 'cancel', 'main_lost', 'main_xss', 'main_overflow'):
                     assert provider.inputs.count(prompt) == 1, (prompt, provider.inputs)
                 assert sum('Результат инструмента run_command:' in value and '17' in value for value in provider.inputs) == 1, provider.inputs
             finally:

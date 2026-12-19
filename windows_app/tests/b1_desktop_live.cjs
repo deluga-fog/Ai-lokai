@@ -1,5 +1,7 @@
 /* End-to-end test of the approved Desktop shell, never uses a real model. */
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const {attachBrowserDiagnostics} = require('./browser_diagnostics.cjs');
 const {chromium} = require('playwright-core');
 const http = require('node:http');
@@ -17,6 +19,16 @@ async function activeRequest(page) {
     const r = await fetch('/api/b1', {method:'POST', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify({action:'watch'})});
     return r.json();
   });
+}
+async function createNewChat(page) {
+  const previousSession = await page.locator('#b1-prompt').getAttribute('data-session-id');
+  await page.locator('#b1-new').click();
+  await page.waitForFunction(previous => {
+    const button = document.querySelector('#b1-new');
+    const prompt = document.querySelector('#b1-prompt');
+    return button && !button.disabled && prompt?.dataset.sessionId && prompt.dataset.sessionId !== previous;
+  }, previousSession, {timeout:10000});
+  await page.getByText('Новый чат. Напишите сообщение.', {exact:true}).waitFor({timeout:10000});
 }
 const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
 (async () => {
@@ -81,16 +93,264 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   });
   page.on('request', r => { if (r.url().endsWith('/api/b1')) apiActions.push(r.postDataJSON().action); });
   page.on('request', r => { if (new URL(r.url()).hostname !== '127.0.0.1') errors.push('external request'); });
+  const noModelRoute = route => route.fulfill({json:{ready:false,provider:'koboldcpp',models:[],
+    message:'Модель недоступна: подключите локальный KoboldCpp.'}});
   await page.route('**/api/b1', arenaRoute);
+  await page.route('**/api/ready', noModelRoute);
   await page.goto(process.env.B1_TEST_URL + '/desktop/', {waitUntil:'load'});
   await page.waitForTimeout(100);
   assert.deepEqual(errors, [], `initial external-request check: ${errors.join('; ')}`);
   browserDiagnostics.assertClean('initial Desktop load');
   await page.locator('.desktop-shell').waitFor();
   await page.waitForFunction(() => !document.querySelector('#b1-new').disabled, null, {timeout:10000});
+  await page.locator('#b1-prompt').waitFor();
+  await page.waitForFunction(() => document.querySelector('#b1-model-select')?.options[0]?.textContent === 'Модель недоступна');
+  assert.equal(await page.locator('#b1-new').isVisible(), true, 'the live sidebar exposes a working new-chat action');
+  assert.equal(await page.locator('#b1-interaction-mode').count(), 1);
+  assert.equal(await page.locator('#b1-model-select option').count(), 1, 'no synthetic model options are shown');
+  for (const pageName of ['tools', 'skills', 'tasks'])
+    assert.equal(await page.locator(`.desktop-nav [data-page="${pageName}"]`).count(), 0, `${pageName} has no duplicate placeholder route`);
+  for (const pageName of ['chat','projects','local','modules','diagnostics','settings','memory','voice','cost'])
+    assert.equal(await page.locator(`.desktop-nav [data-page="${pageName}"]`).count(), 1,
+      `${pageName} remains reachable from the compact live navigation`);
+  await page.locator('#desktop-models-nav > summary').waitFor();
+  await page.locator('#desktop-nav-more > summary').click();
+  for (const pageName of ['memory','voice','cost'])
+    assert.equal(await page.locator(`.desktop-nav [data-page="${pageName}"]`).isVisible(), true,
+      `${pageName} is available inside the additional-functions disclosure`);
+  await page.locator('#desktop-nav-more > summary').click();
+  await page.locator('#desktop-models-nav > summary').click();
+  assert.equal(await page.locator('.desktop-nav [data-page="local"]').isVisible(), true);
+  assert.equal(await page.locator('.desktop-nav [data-page="cloud"]').count(), 1,
+    'the cloud route has a single availability-controlled entry');
+  await page.locator('#desktop-models-nav > summary').click();
+  assert.equal(await page.locator('#b1-sessions').count(), 1);
+  assert.equal(await page.locator('.nav-archive-link').isVisible(), true);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true,
+    'the live shell has no horizontal overflow at the desktop viewport');
+  await createNewChat(page);
+  fs.mkdirSync(path.join(process.cwd(), 'FIX4_SCREENSHOTS'), {recursive:true});
+  await page.screenshot({path:path.join(process.cwd(), 'FIX4_SCREENSHOTS', '023-live-after.png'), animations:'disabled'});
+
+  const draftSession = await page.locator('#b1-prompt').getAttribute('data-session-id');
+  const layoutDraft = 'Draft retained across settings navigation';
+  await page.locator('#b1-prompt').fill(layoutDraft);
+  await page.locator('.desktop-nav [data-page="settings"]').click();
+  await page.locator('.live-settings > h1').waitFor({timeout:10000});
+  await page.locator('[data-settings-tab="connection"]').click();
+  await page.locator('#live-connection').waitFor({state:'visible',timeout:10000});
+  const setConnectionCallsBeforeNoop = apiActions.filter(action => action === 'set_connection').length;
+  let unexpectedNoopConfirmation = false;
+  const noopDialog = async dialog => { unexpectedNoopConfirmation = true; await dialog.dismiss(); };
+  page.on('dialog', noopDialog);
+  await page.locator('#live-connection button[type="submit"]').click();
+  await page.waitForTimeout(100);
+  page.off('dialog', noopDialog);
+  assert.equal(unexpectedNoopConfirmation, false, 'saving unchanged local provider details needs no confirmation');
+  assert.equal(apiActions.filter(action => action === 'set_connection').length, setConnectionCallsBeforeNoop,
+    'saveLocalConnection is never called without an explicit confirmation for a changed value');
+  const setConnectionCallsBeforeCancel = apiActions.filter(action => action === 'set_connection').length;
+  await page.locator('#live-connection [name="model"]').fill('synthetic-consent-check');
+  let localSaveDialogMessage = '';
+  const cancelLocalSave = async dialog => { localSaveDialogMessage = dialog.message(); await dialog.dismiss(); };
+  page.on('dialog', cancelLocalSave);
+  await page.locator('#live-connection button[type="submit"]').click();
+  await page.waitForFunction(() => document.querySelector('#live-connection button[type="submit"]')?.disabled === false,
+    null,{timeout:10000});
+  page.off('dialog', cancelLocalSave);
+  assert(localSaveDialogMessage.includes('не загружает, не останавливает и не перезапускает KoboldCpp'),
+    'changing the local model ID requires an explicit confirmation with no server reload claim');
+  assert.equal(apiActions.filter(action => action === 'set_connection').length, setConnectionCallsBeforeCancel,
+    'dismissing local model confirmation makes no connection API call');
+  await page.locator('[data-settings-tab="interface"]').click();
+  await page.locator('[data-setting="composerWidth"]').selectOption('wide');
+  await page.setViewportSize({width:1920,height:768});
+  await page.locator('.desktop-nav [data-page="chat"]').click();
+  await page.waitForFunction(text => document.querySelector('#b1-prompt')?.value === text, layoutDraft, {timeout:10000});
+  assert.equal(await page.locator('#b1-prompt').getAttribute('data-session-id'), draftSession,
+    'navigating to settings and back keeps the same chat');
+  let composerWidth = await page.locator('.composer-wrap').evaluate(node => node.getBoundingClientRect().width);
+  assert(Math.abs(composerWidth-1240)<1, `wide composer respects its 1240px cap, got ${composerWidth}`);
+  await page.locator('.desktop-nav [data-page="settings"]').click();
+  await page.locator('[data-settings-tab="interface"]').click();
+  await page.locator('[data-setting="composerWidth"]').selectOption('full');
+  await page.locator('.desktop-nav [data-page="chat"]').click();
+  await page.waitForFunction(text => document.querySelector('#b1-prompt')?.value === text, layoutDraft, {timeout:10000});
+  composerWidth = await page.locator('.composer-wrap').evaluate(node => {
+    const chat = document.querySelector('#b1-chat').getBoundingClientRect();
+    const style = getComputedStyle(document.querySelector('#b1-chat'));
+    return {width:node.getBoundingClientRect().width,
+      available:chat.width-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight)};
+  });
+  assert(Math.abs(composerWidth.width-composerWidth.available)<1,
+    `full composer uses all available width, got ${JSON.stringify(composerWidth)}`);
+  await page.locator('.desktop-nav [data-page="settings"]').click();
+  await page.locator('[data-settings-tab="interface"]').click();
+  await page.locator('[data-setting="composerWidth"]').selectOption('normal');
+  await page.locator('.desktop-nav [data-page="chat"]').click();
+  await page.waitForFunction(text => document.querySelector('#b1-prompt')?.value === text, layoutDraft, {timeout:10000});
+  composerWidth = await page.locator('.composer-wrap').evaluate(node => node.getBoundingClientRect().width);
+  assert(Math.abs(composerWidth-1024)<1, `normal composer respects its 1024px cap, got ${composerWidth}`);
+
+  const prompt = page.locator('#b1-prompt');
+  const sendCountBeforeIme = apiActions.filter(action => action === 'send').length;
+  await prompt.fill('IME composition');
+  const imeDispatch = await prompt.evaluate(el => {
+    el.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true,data:''}));
+    const key = new KeyboardEvent('keydown', {key:'Enter',code:'Enter',keyCode:229,which:229,
+      isComposing:true,bubbles:true,cancelable:true});
+    const notPrevented = el.dispatchEvent(key);
+    el.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true,data:''}));
+    return {notPrevented,value:el.value};
+  });
+  assert.equal(imeDispatch.notPrevented, true, 'IME Enter is left to the input method');
+  assert.equal(imeDispatch.value, 'IME composition');
+  assert.equal(apiActions.filter(action => action === 'send').length, sendCountBeforeIme,
+    'Enter during IME composition is not submitted');
+  await prompt.fill('Shift+Enter line');
+  await prompt.press('Shift+Enter');
+  assert.equal(await prompt.inputValue(), 'Shift+Enter line\n', 'Shift+Enter inserts a newline in the normal editor');
+
+  const longCode = Array.from({length:300}, (_,index) => `const item${index} = "${'synthetic-code-'.repeat(3)}";`).join('\n');
+  await prompt.fill(longCode);
+  const autoSize = await prompt.evaluate(el => ({height:el.getBoundingClientRect().height, value:el.value, viewportHeight:window.innerHeight}));
+  assert(autoSize.height > 200 && autoSize.height <= autoSize.viewportHeight*0.6+1,
+    `the editor grows to at most 60% of the viewport: ${autoSize.height}px`);
+  assert.equal(autoSize.value, longCode, 'hundreds of code lines remain intact in the textarea');
+  await prompt.evaluate(el => { el.focus(); el.setSelectionRange(40,64); });
+  await page.evaluate(() => document.querySelector('#b1-editor-wrap').click());
+  assert.equal(await prompt.evaluate(el => el.classList.contains('editor-no-wrap')), true);
+  assert.equal(await prompt.inputValue(), longCode, 'changing wrap mode does not alter editor text');
+  const editorSelection = await prompt.evaluate(el => [el.selectionStart,el.selectionEnd]);
+  assert.deepEqual(editorSelection, [40,64], 'wrap mode preserves the cursor selection');
+  await page.evaluate(() => document.querySelector('#b1-editor-wrap').click());
+  await prompt.evaluate(el => el.setSelectionRange(el.value.length,el.value.length));
+  await page.keyboard.press('Control+Shift+F');
+  await page.waitForFunction(() => document.querySelector('#b1-composer')?.classList.contains('is-expanded'));
+  await prompt.press('Enter');
+  const expandedEnter = await prompt.evaluate(el => ({lines:el.value.split('\n').length,
+    tail:el.value.slice(-30),start:el.selectionStart,end:el.selectionEnd,focused:document.activeElement === el,
+    expanded:document.querySelector('#b1-composer')?.classList.contains('is-expanded')}));
+  assert.equal(expandedEnter.lines, 301, `Enter inserts a line in the expanded editor: ${JSON.stringify(expandedEnter)}`);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#b1-composer')?.classList.contains('is-expanded'));
+  assert.equal((await prompt.inputValue()).startsWith(longCode), true, 'collapsing the editor preserves all entered text');
+  await prompt.fill('composer_enter');
+  await prompt.press('Enter');
+  await page.locator('#b1-send').waitFor({state:'hidden',timeout:10000});
+  await page.locator('#b1-stop').waitFor({state:'visible',timeout:10000});
+  await page.waitForFunction(() => document.querySelector('#b1-status')?.textContent.includes('Завершение: completed'), null,{timeout:10000});
+  await prompt.fill('composer_ctrl_enter');
+  await page.keyboard.press('Control+Shift+F');
+  await page.waitForFunction(() => document.querySelector('#b1-composer')?.classList.contains('is-expanded'));
+  await prompt.press('Enter');
+  assert.equal(await prompt.inputValue(), 'composer_ctrl_enter\n');
+  await page.keyboard.press('Control+Enter');
+  await page.locator('#b1-send').waitFor({state:'hidden',timeout:10000});
+  await page.locator('#b1-stop').waitFor({state:'visible',timeout:10000});
+  await page.waitForFunction(() => document.querySelector('#b1-status')?.textContent.includes('Завершение: completed'), null,{timeout:10000});
+  assert.equal(await prompt.inputValue(), '', 'Ctrl+Enter submits from the expanded editor without retaining a sent draft');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#b1-composer')?.classList.contains('is-expanded'));
+  await prompt.fill('');
+
+  await page.locator('.topbar [data-action="toggle-right"]').click();
+  await page.waitForFunction(() => !document.querySelector('.desktop-shell').classList.contains('right-collapsed'));
+  const axisBefore = await page.evaluate(() => {
+    const main=document.querySelector('.desktop-main').getBoundingClientRect();
+    const composer=document.querySelector('.composer-wrap').getBoundingClientRect();
+    return {mainCenter:(main.left+main.right)/2, composerCenter:(composer.left+composer.right)/2,
+      composerWidth:composer.width, overflow:document.documentElement.scrollWidth>window.innerWidth};
+  });
+  assert(Math.abs(axisBefore.mainCenter-axisBefore.composerCenter)<1, 'chat input centers in the free main area');
+  assert.equal(axisBefore.overflow, false);
+  await page.setViewportSize({width:1920,height:768});
+  await page.waitForFunction(() => window.innerWidth === 1920);
+  const roomyBefore = await page.evaluate(() => {
+    const main=document.querySelector('.desktop-main').getBoundingClientRect();
+    const composer=document.querySelector('.composer-wrap').getBoundingClientRect();
+    return {mainCenter:(main.left+main.right)/2, composerCenter:(composer.left+composer.right)/2,
+      composerWidth:composer.width};
+  });
+  assert(Math.abs(roomyBefore.composerWidth-1024)<1, 'the normal composer uses its configured maximum when space is available');
+  const resizePrompt = page.locator('#b1-prompt');
+  const resizeDraft = 'Keep focus and selection while the right panel resizes';
+  await resizePrompt.fill(resizeDraft);
+  await resizePrompt.evaluate(el => { el.focus(); el.setSelectionRange(5,15); });
+  const resizeHandle = await page.locator('.right-resize').boundingBox();
+  await page.mouse.move(resizeHandle.x+2, resizeHandle.y+20);
+  await page.mouse.down();
+  await page.mouse.move(resizeHandle.x+12, resizeHandle.y+20, {steps:3});
+  await page.mouse.up();
+  await page.waitForFunction(() => document.querySelector('.right-resize')?.getAttribute('aria-valuenow') === '300');
+  const resizedInputState = await resizePrompt.evaluate(el => ({focused:document.activeElement === el,
+    start:el.selectionStart,end:el.selectionEnd,value:el.value}));
+  assert.deepEqual(resizedInputState, {focused:true,start:5,end:15,value:resizeDraft},
+    'drag-resizing a panel preserves composer focus, selected text and draft');
+  const roomyAfter = await page.evaluate(() => {
+    const main=document.querySelector('.desktop-main').getBoundingClientRect();
+    const composer=document.querySelector('.composer-wrap').getBoundingClientRect();
+    return {mainCenter:(main.left+main.right)/2, composerCenter:(composer.left+composer.right)/2,
+      composerWidth:composer.width};
+  });
+  assert(Math.abs(roomyAfter.composerWidth-roomyBefore.composerWidth)<1, 'panel resizing does not stretch a composer below its cap');
+  assert(Math.abs((roomyAfter.mainCenter-roomyBefore.mainCenter)-5)<1, 'narrowing the right panel shifts the free-area center by half the width change');
+  assert(Math.abs(roomyAfter.mainCenter-roomyAfter.composerCenter)<1);
+  await page.locator('.right-resize').dblclick();
+  await page.waitForFunction(() => document.querySelector('.right-resize')?.getAttribute('aria-valuenow') === '310');
+  await page.setViewportSize({width:1366,height:768});
+  const leftToggle = page.locator('.topbar [data-action="toggle-left"]');
+  await leftToggle.click();
+  await page.waitForFunction(() => document.querySelector('.desktop-shell')?.classList.contains('left-collapsed'));
+  assert.equal(await page.locator('#work-panel').isVisible(), true, 'closing navigation does not close the right panel');
+  await leftToggle.click();
+  await page.waitForFunction(() => !document.querySelector('.desktop-shell')?.classList.contains('left-collapsed'));
+  await createNewChat(page);
+  const mobileDraft = 'Draft remains with an attachment on narrow resize';
+  const mobilePrompt = page.locator('#b1-prompt');
+  await mobilePrompt.fill(mobileDraft);
+  await page.locator('#b1-file').setInputFiles({name:'layout-state.txt',mimeType:'text/plain',buffer:Buffer.from('synthetic attachment')});
+  await page.locator('#b1-files [data-remove-attachment]').waitFor({state:'visible',timeout:10000});
+  await mobilePrompt.evaluate(el => { el.focus(); el.setSelectionRange(7,18); });
+  await page.setViewportSize({width:1000,height:600});
+  await page.waitForFunction(() => document.querySelector('.desktop-shell')?.classList.contains('responsive-overlay'));
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true,
+    'opening both saved panels at a constrained width switches to overlays before overflow');
+  await page.setViewportSize({width:760,height:600});
+  await page.waitForFunction(() => document.querySelector('.desktop-shell')?.classList.contains('responsive-overlay'));
+  const narrowState = await page.evaluate(() => ({focused:document.activeElement === document.querySelector('#b1-prompt'),
+    start:document.querySelector('#b1-prompt').selectionStart,end:document.querySelector('#b1-prompt').selectionEnd,
+    value:document.querySelector('#b1-prompt').value,
+    attachment:document.querySelector('#b1-files .b1-file-name')?.textContent,
+    overflow:document.documentElement.scrollWidth>window.innerWidth}));
+  assert.deepEqual(narrowState, {focused:true,start:7,end:18,value:mobileDraft,
+    attachment:'layout-state.txt · 20 Б · путь к файлу',overflow:false},
+    'narrow responsive overlay preserves input focus, selection, draft and staged attachment without overflow');
+  assert.equal(await page.locator('.panel-scrim').isVisible(), true);
+  assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.desktop-sidebar')).position), 'absolute');
+  assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.work-panel')).position), 'absolute');
+  await leftToggle.click();
+  assert.equal(await page.locator('#work-panel').isVisible(), true, 'the right overlay remains independent when navigation closes');
+  await leftToggle.click();
+  await page.locator('.panel-scrim').click();
+  await page.waitForFunction(() => document.querySelector('.panel-scrim')?.hidden === true);
+  await page.locator('#b1-files [data-remove-attachment]').click();
+  await page.waitForFunction(() => document.querySelectorAll('#b1-files [data-remove-attachment]').length === 0);
+  await mobilePrompt.fill('');
+  await mobilePrompt.evaluate(el => el.blur());
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true,
+    'the narrow live shell has no horizontal overflow');
+  await page.screenshot({path:path.join(process.cwd(), 'FIX4_SCREENSHOTS', '023-live-mobile.png'), animations:'disabled'});
+  console.log('Fix4 #023 navigation, panel independence, free-area centering, drafts, attachments, resize and composer controls: OK');
+  await page.unroute('**/api/ready', noModelRoute);
+  await page.setViewportSize({width:1366,height:768});
+  await page.waitForFunction(() => !document.querySelector('.desktop-shell')?.classList.contains('responsive-overlay'));
+  await leftToggle.click();
+  await page.waitForFunction(() => !document.querySelector('.desktop-shell')?.classList.contains('left-collapsed'));
 
   // Exercise the previously unwired fixed-module and Arena controls using only
   // the local adapter plus a synthetic Arena response; no provider request is sent.
+  const sendsBeforeArenaControls = apiActions.filter(action => action === 'send').length;
   await page.locator('.desktop-nav [data-page="modules"]').click();
   const webModule = page.locator('[data-runtime-module="web"]');
   await webModule.locator('[data-live-module-toggle="web"]').waitFor({timeout:10000});
@@ -99,6 +359,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   assert(apiActions.includes('modules_set_enabled'), 'module control must call the local Desktop API');
   await webModule.locator('button[data-live-module-toggle="web"]').click();
   await webModule.getByText('ВКЛЮЧЁН', {exact:true}).waitFor({timeout:10000});
+  await page.locator('#desktop-models-nav > summary').click();
   await page.locator('.desktop-nav [data-page="cloud"]').click();
   await page.locator('#arena-secret').waitFor({timeout:10000});
   await page.waitForFunction(() => document.querySelector('#arena-secret')?.disabled === false, null, {timeout:10000});
@@ -144,6 +405,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   page.off('dialog', acceptModuleDialog);
   assert(moduleDialogMessages.some(message => message.includes('тарифицироваться')),
     'reactivating a previously selected Arena route must be explicitly confirmed');
+  await page.locator('#desktop-models-nav > summary').click();
   await page.locator('.desktop-nav [data-page="cloud"]').click();
   await page.locator('#arena-test-connection').waitFor({timeout:10000});
   assert.equal(await page.locator('#arena-test-connection').isEnabled(), true);
@@ -170,14 +432,14 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   page.off('dialog', acceptDialog);
   assert(dialogMessages.some(message => message.includes('Сбросить выбор и лимиты Arena')));
   assert(dialogMessages.some(message => message.includes('Удалить ключ Arena')));
-  assert.equal(apiActions.includes('send'), false, 'Arena UI management must not send a model generation request');
+  assert.equal(apiActions.filter(action => action === 'send').length, sendsBeforeArenaControls,
+    'Arena UI management must not send a model generation request');
   assert.deepEqual(errors, [], 'synthetic Arena/module UI actions must stay on loopback');
   await page.unroute('**/api/b1', arenaRoute);
   console.log('Desktop module controls, explicit Arena consent, key redaction and read-only API check: OK');
   await page.locator('.desktop-nav [data-page="chat"]').click();
   await page.waitForFunction(() => Boolean(document.querySelector('#b1-new')), null, {timeout:10000});
-  await page.locator('#b1-new').click();
-  await page.getByText('Новый чат. Напишите сообщение.', {exact:true}).waitFor({timeout:10000});
+  await createNewChat(page);
   await page.locator('#b1-prompt').fill('main_simple');
   await page.locator('#b1-send').click();
   await page.getByText('first streamed fragment', {exact:false}).waitFor({timeout:10000});
@@ -197,10 +459,10 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   assert(eventDropped);
   await page.getByText('Завершение: completed', {exact:false}).waitFor({timeout:10000});
   assert.equal((await page.locator('#b1-history').innerText()).split('main_simple').length-1, 1);
-  await page.locator('#b1-new').click();
-  await page.getByText('Новый чат. Напишите сообщение.', {exact:true}).waitFor({timeout:10000});
-  await page.locator('[data-chat-mode="Agent"]').click();
-  await page.waitForFunction(() => document.querySelector('[data-chat-mode="Agent"]')?.getAttribute('aria-pressed') === 'true');
+  await createNewChat(page);
+  await page.locator('#b1-interaction-mode').selectOption('Agent');
+  await page.waitForFunction(() => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
+    && document.querySelector('#b1-interaction-mode')?.disabled === false);
   await page.locator('#b1-prompt').fill('permission');
   await page.locator('#b1-send').click();
   await page.locator('#b1-permission:not([hidden])').waitFor({timeout:10000});
@@ -224,10 +486,10 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.locator('#b1-deny').click();
   await page.locator('#b1-permission').waitFor({state:'hidden',timeout:10000});
   await page.getByText('Завершение: completed',{exact:false}).waitFor({timeout:10000});
-  await page.locator('#b1-new').click();
-  await page.getByText('Новый чат. Напишите сообщение.', {exact:true}).waitFor({timeout:10000});
-  await page.locator('[data-chat-mode="Agent"]').click();
-  await page.waitForFunction(() => document.querySelector('[data-chat-mode="Agent"]')?.getAttribute('aria-pressed') === 'true');
+  await createNewChat(page);
+  await page.locator('#b1-interaction-mode').selectOption('Agent');
+  await page.waitForFunction(() => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
+    && document.querySelector('#b1-interaction-mode')?.disabled === false);
   await page.locator('#b1-prompt').fill('permission_allow');
   await page.locator('#b1-send').click();
   await page.locator('#b1-permission:not([hidden])').waitFor({timeout:10000});
@@ -237,8 +499,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.locator('#b1-sessions button').filter({hasText:'main_simple'}).click();
   await page.locator('#b1-history').getByText('main_simple',{exact:true}).waitFor({timeout:10000});
   assert(!(await page.locator('#b1-history').innerText()).includes('permission'));
-  await page.locator('#b1-new').click();
-  await page.getByText('Новый чат. Напишите сообщение.', {exact:true}).waitFor({timeout:10000});
+  await createNewChat(page);
   await page.locator('#b1-prompt').fill('cancel');
   await page.locator('#b1-send').click();
   await page.getByText('waiting for stop',{exact:false}).waitFor({timeout:10000});
@@ -249,8 +510,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.locator('#b1-stop').click();
   await page.waitForFunction(() => document.querySelector('#b1-status')?.textContent.includes('Завершение: cancelled'), null, {timeout:10000});
   await releaseProvider(process.env.B1_FAKE_CANCEL_URL);
-  await page.locator('#b1-new').click();
-  await page.getByText('Новый чат. Напишите сообщение.', {exact:true}).waitFor({timeout:10000});
+  await createNewChat(page);
   let dropped = false;
   await page.route('**/api/b1', async route => {
     if (route.request().postDataJSON().action === 'send' && !dropped) {
@@ -266,8 +526,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   assert.equal((await page.locator('#b1-history').innerText()).split('main_lost').length-1, 1);
   await page.locator('#b1-ack').click();
   await page.unroute('**/api/b1');
-  await page.locator('#b1-new').click();
-  await page.getByText('Новый чат. Напишите сообщение.', {exact:true}).waitFor({timeout:10000});
+  await createNewChat(page);
   await page.locator('#b1-prompt').fill('main_xss');
   const xssStart = apiActions.length;
   await page.locator('#b1-send').click();
@@ -275,8 +534,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.getByText('Завершение: completed',{exact:false}).waitFor({timeout:10000});
   assert.equal(await page.locator('#b1-history img').count(), 0);
   assert.equal(apiActions.slice(xssStart).filter(action => action === 'snapshot').length, 0, 'normal turn must not request a full snapshot');
-  await page.locator('#b1-new').click();
-  await page.getByText('Новый чат. Напишите сообщение.', {exact:true}).waitFor({timeout:10000});
+  await createNewChat(page);
   await page.locator('#b1-prompt').fill('main_overflow');
   await page.locator('#b1-send').click();
   await page.getByText('overflow finished',{exact:false}).waitFor({timeout:10000});

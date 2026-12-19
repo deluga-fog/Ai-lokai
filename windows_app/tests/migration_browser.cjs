@@ -41,7 +41,19 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    const res = await fetch('/api/b1',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({action,...fields})});
    const data = await res.json(); if (!res.ok || !data.ok) throw new Error(JSON.stringify(data)); return data;
   }, {action,fields});
-  const nav = async name => { await page.locator(`.desktop-nav [data-page=${name}]`).click(); };
+  const nav = async name => {
+   const disclosure = ['local','cloud'].includes(name) ? '#desktop-models-nav'
+    : ['memory','voice','cost','blender'].includes(name) ? '#desktop-nav-more' : '';
+   if (disclosure) {
+    const group = page.locator(disclosure);
+    if (!await group.evaluate(node => node.open)) await group.locator('summary').click();
+   }
+   const link = name === 'history' ? page.locator('.nav-archive-link')
+    : page.locator(`.desktop-nav [data-page=${name}]`);
+   await link.click();
+   if (disclosure && await page.locator(disclosure).evaluate(node => node.open))
+    await page.locator(`${disclosure} > summary`).click();
+  };
   const history = async () => { await nav('history'); await page.locator('#live-history-list .history-entry').first().waitFor(); };
   const open = async id => {
    await page.locator(`[data-history-action=open][data-session-id="${id}"]`).click();
@@ -274,10 +286,13 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal(await page.locator('.desktop-shell').evaluate(n=>n.classList.contains('right-collapsed')), false);
    await nav('settings');
    assert.equal(await page.locator('.desktop-shell').evaluate(n=>n.classList.contains('right-collapsed')), true);
-   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--right-width').trim()), '310px');
+   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--right-width').trim()), '0px',
+    'a collapsed panel contributes no width to the active layout');
    await page.locator('.left-resize').focus(); await page.keyboard.press('ArrowLeft');
    await nav('chat');
    assert.equal(await page.locator('.desktop-shell').evaluate(n=>n.classList.contains('right-collapsed')), false);
+   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--right-width').trim()), '320px',
+    'the collapsed panel retains its independent saved width for the next section');
    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim()), '248px');
    await page.locator('.topbar [data-action=toggle-right]').click();
    await nav('settings');
@@ -501,10 +516,16 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal(initial.vision_enabled, true, 'synthetic model/projector fixture did not activate vision');
    const a = initial.session_id;
    await history(); await rename(a, 'Альфа vision');
-   await page.locator('#live-history-new').click(); await page.locator('#b1-prompt').waitFor();
+   const beforeNewFromHistory = (await api('snapshot')).state.session_id;
+   await page.locator('#b1-new').click();
+   await page.waitForFunction(previous => {
+    const button=document.querySelector('#b1-new'), prompt=document.querySelector('#b1-prompt');
+    return button && !button.disabled && prompt?.dataset.sessionId && prompt.dataset.sessionId !== previous;
+   }, beforeNewFromHistory, {timeout:10000});
    const b = (await api('snapshot')).state.session_id; assert.notEqual(a,b);
-   await page.locator('[data-chat-mode="Agent"]').click();
-   await page.waitForFunction(() => document.querySelector('[data-chat-mode="Agent"]')?.getAttribute('aria-pressed') === 'true');
+   await page.locator('#b1-interaction-mode').selectOption('Agent');
+   await page.waitForFunction(() => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
+    && document.querySelector('#b1-interaction-mode')?.disabled === false);
    const newChatMode = await api('snapshot');
    assert.equal(newChatMode.state.interaction_mode, 'Agent');
    assert.ok(!(await api('capabilities')).tools.includes('run_agent'), 'retired delegation must never be offered in Agent mode');
@@ -522,8 +543,9 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal((await api('snapshot')).state.session_id,a);
    await api('set_generation_options', {options:{stream:false}});
    await nav('chat');
-   await page.locator('[data-chat-mode="Agent"]').click();
-   await page.waitForFunction(() => document.querySelector('[data-chat-mode="Agent"]')?.getAttribute('aria-pressed') === 'true');
+   await page.locator('#b1-interaction-mode').selectOption('Agent');
+   await page.waitForFunction(() => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
+    && document.querySelector('#b1-interaction-mode')?.disabled === false);
    await send('vision browser request', 'settings synthetic response');
    assert.equal(await page.locator('#b1-history .b1-message-details').last().getByText(/Reviewer/).count(), 0,
                 'a fresh answer must not start the retired Reviewer');
@@ -616,7 +638,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim()), '228px');
    await history();
    assert.equal(await page.locator(`[data-history-action=open][data-session-id="${state.a}"]`).count(), 0);
-   await page.getByText('Бета проект', {exact:true}).waitFor();
+   await page.locator('.history-entry h2').getByText('Бета проект', {exact:true}).waitFor();
    await open(state.b);
    assert.ok(!(await api('snapshot')).state.uploaded_files.some(f=>f.name === 'browser-image.png'));
    await nav('settings'); await page.locator('[data-settings-tab=workspace]').click();

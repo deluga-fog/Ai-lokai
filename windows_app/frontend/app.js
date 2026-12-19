@@ -1,4 +1,4 @@
-import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, stopLiveTurn, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, getLiveArenaStatus, saveLiveArenaKey, deleteLiveArenaKey, configureLiveArena, restoreLiveArenaDefaults, getLiveDesktopModules, setLiveDesktopModule, restoreLiveDesktopModules, saveSessionComponents, setDefaultLiveInteractionMode, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveLocalModels, planLiveLocalModel, setLiveModelDirectory, getLiveModelServerStatus, startLiveLocalModel, stopLiveLocalModel, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, listLiveWorkspaceFiles, readLiveWorkspaceFile, getLiveVoiceStatus, transcribeLiveVoice, synthesizeLiveSpeech, getLiveContext, compactLiveContext, getLiveSearchDiagnostics, getLiveBlenderStatus, setLiveBlenderExecutable, setLiveBlenderRenderSettings, getLiveDictionaryStatus, installLiveDictionary, setLiveDictionaryEnabled, uninstallLiveDictionary, lookupLiveDictionary } from "./services/desktop-live.js";
+import { desktopLive, liveChatPage, mountLiveChat, persistLiveChatDraft, newLiveChat, liveTelemetry, stopLiveTurn, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, getLiveArenaStatus, saveLiveArenaKey, deleteLiveArenaKey, configureLiveArena, restoreLiveArenaDefaults, getLiveDesktopModules, setLiveDesktopModule, restoreLiveDesktopModules, saveSessionComponents, setDefaultLiveInteractionMode, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveLocalModels, planLiveLocalModel, setLiveModelDirectory, getLiveModelServerStatus, startLiveLocalModel, stopLiveLocalModel, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, listLiveWorkspaceFiles, readLiveWorkspaceFile, getLiveVoiceStatus, transcribeLiveVoice, synthesizeLiveSpeech, getLiveContext, compactLiveContext, getLiveSearchDiagnostics, getLiveBlenderStatus, setLiveBlenderExecutable, setLiveBlenderRenderSettings, getLiveDictionaryStatus, installLiveDictionary, setLiveDictionaryEnabled, uninstallLiveDictionary, lookupLiveDictionary } from "./services/desktop-live.js";
 import {
   state,
   defaults,
@@ -36,6 +36,15 @@ if (!desktopLive) {
 }
 applySettings();
 const app = document.getElementById("app");
+let viewportResizeRaf = 0;
+window.addEventListener('resize', () => {
+  if (viewportResizeRaf) cancelAnimationFrame(viewportResizeRaf);
+  viewportResizeRaf = requestAnimationFrame(() => {
+    viewportResizeRaf = 0;
+    applySettings();
+    syncResponsivePanelOverlay();
+  });
+}, {passive:true});
 let workspaceFileCache = new Map();
 let workspaceFileListRequest = 0;
 let workspaceFilePreviewRequest = 0;
@@ -50,6 +59,9 @@ let dictionaryMenu = null, dictionaryDialog = null, dictionaryReturnFocus = null
 
 function renderShell() {
   app.innerHTML = shell();
+  const leftToggle = app.querySelector('.topbar [data-action="toggle-left"]');
+  leftToggle?.setAttribute('aria-label', state.settings.sidebarOpen ? 'Свернуть навигацию' : 'Открыть навигацию');
+  leftToggle?.setAttribute('aria-expanded', String(state.settings.sidebarOpen));
   const panelToggle = app.querySelector('.topbar [data-action="toggle-right"]');
   panelToggle?.setAttribute('aria-label', state.settings.rightOpen ? 'Закрыть данные чата' : 'Открыть данные чата');
   panelToggle?.setAttribute('aria-expanded', String(state.settings.rightOpen));
@@ -61,20 +73,22 @@ function renderShell() {
     app.querySelector('.preview-badge').textContent = `${version} · ЛОКАЛЬНЫЙ ЧАТ`;
     document.title = `Ai-lokai Desktop · ${version}`;
     app.querySelector('.side-status strong').textContent = 'Локальное ядро';
-    app.querySelector('.side-status small').textContent = 'Другие разделы — в разработке';
+    app.querySelector('.side-status small').textContent = 'Провайдер проверяется в чате';
     app.querySelector('.footer-right').textContent = 'Локальное подключение';
     app.querySelector('.footer > span').textContent = 'Состояние модели проверяется при отправке';
   }
   renderContent();
   renderPanel();
   setupResizers();
+  syncResponsivePanelOverlay();
   if (desktopLive) refreshLiveBlenderGate();
 }
 function liveSettings() {
   const {snapshot, provider} = liveTelemetry();
   const c = snapshot?.state?.connection || {}, g = snapshot?.state?.generation_options || {};
-  const localUrl = c.local_base_url || c.base_url || '';
-  const localModel = c.local_model || c.model || '';
+  const useSelectedLocalValues = !c.provider || c.provider === 'koboldcpp';
+  const localUrl = c.local_base_url || (useSelectedLocalValues ? c.base_url : '') || '';
+  const localModel = c.local_model || (useSelectedLocalValues ? c.model : '') || '';
   const number = (key, title, min, max, step, fallback, help) => numberSetting({key, title, min, max, step, fallback, help, value:g[key]});
   const tab = state.settings.settingsTab;
   const globallyDisabled = new Set(snapshot?.state?.globally_disabled_components || []);
@@ -82,7 +96,7 @@ function liveSettings() {
   const tabs = [['interface','Интерфейс'],['connection','Подключение'],['generation','Генерация'],['telemetry','Телеметрия'],['workspace','Папки и права']];
   const models = [...new Set([localModel, ...(provider?.provider === 'koboldcpp' ? (provider?.models || []) : [])].filter(Boolean))];
   return `<section class="section-screen live-settings"><h1>Настройки</h1><div class="settings-tabs" role="tablist" aria-label="Разделы настроек">${tabs.map(([id,label]) => `<button type="button" role="tab" data-settings-tab="${id}" aria-selected="${tab === id}">${label}</button>`).join('')}</div><div class="settings-grid">
-  <section class="settings-card" ${pane("interface")}><h2>Интерфейс</h2><p>Язык: русский. Другие языки и темы — в разработке.</p><form id="live-default-chat-mode"><label>Режим по умолчанию для новых чатов <select name="mode"><option value="Chat" ${(snapshot?.state?.default_interaction_mode || 'Chat') === 'Chat' ? 'selected' : ''}>Chat</option><option value="Agent" ${(snapshot?.state?.default_interaction_mode || 'Chat') === 'Agent' ? 'selected' : ''}>Agent</option></select></label><button type="submit">Сохранить режим по умолчанию</button><small>Существующие чаты не меняются.</small></form><label>Масштаб <output id="scale-value">${state.settings.scale}%</output><input type="range" data-setting="scale" min="80" max="150" step="5" value="${state.settings.scale}"></label><label>Размер текста <output id="textSize-value">${state.settings.textSize} px</output><input type="range" data-setting="textSize" min="14" max="24" value="${state.settings.textSize}"></label><label><input type="checkbox" data-setting="enterSends" ${state.settings.enterSends ? 'checked' : ''}> Enter отправляет, Shift+Enter — новая строка</label><p>Если выключено: Ctrl+Enter отправляет.</p></section>
+  <section class="settings-card" ${pane("interface")}><h2>Интерфейс</h2><p>Язык: русский. Другие языки и темы — в разработке.</p><form id="live-default-chat-mode"><label>Режим по умолчанию для новых чатов <select name="mode"><option value="Chat" ${(snapshot?.state?.default_interaction_mode || 'Chat') === 'Chat' ? 'selected' : ''}>Chat</option><option value="Agent" ${(snapshot?.state?.default_interaction_mode || 'Chat') === 'Agent' ? 'selected' : ''}>Agent</option></select></label><button type="submit">Сохранить режим по умолчанию</button><small>Существующие чаты не меняются.</small></form><label>Ширина сообщений и поля ввода <select data-setting="composerWidth"><option value="normal" ${state.settings.composerWidth === 'normal' ? 'selected' : ''}>Обычная · до 1024 px</option><option value="wide" ${state.settings.composerWidth === 'wide' ? 'selected' : ''}>Широкая · до 1240 px</option><option value="full" ${state.settings.composerWidth === 'full' ? 'selected' : ''}>Вся доступная ширина</option></select></label><label>Масштаб <output id="scale-value">${state.settings.scale}%</output><input type="range" data-setting="scale" min="80" max="150" step="5" value="${state.settings.scale}"></label><label>Размер текста <output id="textSize-value">${state.settings.textSize} px</output><input type="range" data-setting="textSize" min="14" max="24" value="${state.settings.textSize}"></label><p>Обычный режим: Enter отправляет, Shift+Enter — новая строка. В развёрнутом редакторе Enter переносит, Ctrl+Enter отправляет. Ctrl+Shift+F разворачивает редактор.</p></section>
   <section class="settings-card" ${pane("connection")}><h2>Локальный KoboldCpp</h2><p>Этот адрес хранится отдельно от облачного профиля Arena. B1 принимает только loopback HTTP с портом и путём /v1.</p><form id="live-connection"><label>Локальный адрес API <input name="base_url" required value="${escapeHtml(localUrl)}"></label><label>Идентификатор локальной модели <input name="model" required maxlength="300" value="${escapeHtml(localModel)}"></label><button type="submit">Сохранить локальное подключение</button> <button type="button" id="live-refresh">Проверить выбранный провайдер</button></form><p id="live-provider-status">${provider?.ready ? `Выбранный провайдер отвечает. ${escapeHtml(provider.model_id || '')}` : escapeHtml(provider?.message || 'Состояние будет проверено при отправке или вручную.')}</p><p>Облачное подключение Arena настраивается отдельно в разделе «Облачные модели».</p></section>
   <section class="settings-card" ${pane("generation")}><h2>Генерация</h2><p>Пустое поле — параметр сервера. Поддержка значений зависит от KoboldCpp.</p><form id="live-generation">${number('max_tokens','Максимум токенов',1,131072,1,1024,'Верхний предел токенов ответа; пустое поле оставляет решение серверу.')} ${number('temperature','Temperature',0,2,0.01,0.3,'Регулирует случайность выбора токенов.')} ${number('top_p','Top-p',0.001,1,0.001,0.9,'Ограничивает выбор по суммарной вероятности.')} ${number('top_k','Top-k',0,1000,1,40,'Ограничивает число кандидатов; ноль зависит от сервера.')} ${number('repetition_penalty','Repeat penalty',0.5,2,0.01,1.1,'Меняет штраф за повторение токенов; поддержка зависит от сервера.')}<label><input name="stream" type="checkbox" ${g.stream !== false ? 'checked' : ''}> Потоковая генерация</label><button type="submit">Сохранить</button></form><form id="b2-limit"><label for="b2-limit-value">Жёсткий лимит ответа ядра (токены)</label><input id="b2-limit-value" type="number" min="1" max="131072" placeholder="Не задано" value="${snapshot?.state?.generation_limit ?? ''}"><button type="submit">Сохранить лимит ответа</button><p class="muted">Пустое поле снимает лимит ядра; серверный предел остаётся неизвестным. Это ограничение не меняет контекст KoboldCpp.</p></form></section>
   <section class="settings-card" ${pane("telemetry")}><h2>Телеметрия</h2><label><input type="checkbox" data-setting="footerVisible" ${state.settings.footerVisible ? 'checked' : ''}> Показывать нижнюю строку</label><label>Обновление экрана <select data-setting="resourceInterval">${[1,2,5,10].map(v=>`<option value="${v}" ${Number(state.settings.resourceInterval) === v ? 'selected' : ''}>${v} с</option>`).join('')}</select></label><p>Сбор выполняется раз в секунду, настройка меняет частоту отображения.</p>${Object.entries({cpu:'CPU',ram:'RAM',gpu:'GPU',vram:'VRAM',shared:'Shared GPU',temp:'Температура',compute:'Compute',power:'Мощность GPU',app:'Процесс Ai-lokai',speed:'Скорость генерации'}).map(([k,label])=>`<label><input type="checkbox" data-metric="${k}" ${state.settings.resourceMetrics[k] ? 'checked' : ''}> ${label}</label>`).join('')}</section>
@@ -797,7 +811,7 @@ async function mountLiveProjects() {
   } catch (_) { if (target?.isConnected) target.textContent = 'Не удалось загрузить политики.'; }
 }
 function liveHistoryPage() {
-  return `<section class="section-screen live-history"><h1>История чатов</h1><p>Поиск по названию и краткому описанию. Удаляется запись чата, файлы рабочей папки остаются.</p><div class="section-toolbar"><input id="live-history-search" placeholder="Поиск в истории" aria-label="Поиск в истории"><button type="button" id="live-history-new">Новый чат</button></div><div id="live-history-list" role="status">Загрузка истории…</div></section>`;
+  return `<section class="section-screen live-history"><h1>История чатов</h1><p>Полный архив. Поиск по названию и краткому описанию; удаление записи не удаляет файлы рабочей папки.</p><div class="section-toolbar"><input id="live-history-search" placeholder="Поиск в истории" aria-label="Поиск в истории"></div><div id="live-history-list" role="status">Загрузка истории…</div></section>`;
 }
 async function mountLiveHistory() {
   const target = document.getElementById('live-history-list');
@@ -1296,6 +1310,14 @@ function renderContent() {
   if (desktopLive && page === 'modules') mountLiveModules();
   app.querySelectorAll('[data-page]').forEach(el => el.classList.toggle(
     'active', el.dataset.page === page && el.classList.contains('nav-item')));
+  const modelsNav = app.querySelector('#desktop-models-nav');
+  const modelPage = ['local', 'cloud'].includes(page);
+  modelsNav?.querySelector('summary')?.classList.toggle('active', modelPage);
+  if (modelsNav) modelsNav.open = modelPage;
+  const moreNav = app.querySelector('#desktop-nav-more');
+  const morePage = ['memory', 'voice', 'cost', 'blender'].includes(page);
+  moreNav?.querySelector('summary')?.classList.toggle('active', morePage);
+  if (moreNav) moreNav.open = morePage;
   syncLiveModuleNavigation();
 }
 function formatWorkspaceFileSize(value) {
@@ -1432,6 +1454,31 @@ window.addEventListener('b2-telemetry', () => {
   if (state.page === 'voice') syncLiveVoiceUi();
   syncLiveModuleNavigation();
 });
+function syncResponsivePanelOverlay() {
+  const shell = document.querySelector('.desktop-shell');
+  if (!shell) return;
+  const scrim = shell.querySelector('.panel-scrim');
+  if (!desktopLive) {
+    if (scrim) scrim.hidden = true;
+    shell.classList.remove('mobile-open');
+    return;
+  }
+  const zoom = (Number(state.settings.scale) || 100) / 100;
+  const viewportWidth = window.innerWidth / zoom;
+  const panelBudget = (state.settings.sidebarOpen ? Number(state.settings.sidebarWidth) || 238 : 0)
+    + (state.settings.rightOpen ? Number(state.settings.rightWidth) || 310 : 0);
+  const narrow = viewportWidth <= Math.max(920, panelBudget + 460);
+  const overlayOpen = narrow && (state.settings.sidebarOpen || state.settings.rightOpen);
+  shell.classList.toggle('responsive-overlay', narrow);
+  if (scrim) scrim.hidden = !overlayOpen;
+  shell.classList.toggle('mobile-open', overlayOpen);
+  const leftToggle = shell.querySelector('.topbar [data-action="toggle-left"]');
+  leftToggle?.setAttribute('aria-label', state.settings.sidebarOpen ? 'Свернуть навигацию' : 'Открыть навигацию');
+  leftToggle?.setAttribute('aria-expanded', String(state.settings.sidebarOpen));
+  const rightToggle = shell.querySelector('.topbar [data-action="toggle-right"]');
+  rightToggle?.setAttribute('aria-label', state.settings.rightOpen ? 'Закрыть данные чата' : 'Открыть данные чата');
+  rightToggle?.setAttribute('aria-expanded', String(state.settings.rightOpen));
+}
 function rememberPanels() {
   if (!desktopLive) return;
   state.settings.pagePanels[state.page] = {sidebarOpen:state.settings.sidebarOpen, rightOpen:state.settings.rightOpen,
@@ -1450,6 +1497,7 @@ function restorePanels(page) {
   const shell = document.querySelector('.desktop-shell');
   shell?.classList.toggle('left-collapsed', !state.settings.sidebarOpen);
   shell?.classList.toggle('right-collapsed', !state.settings.rightOpen);
+  syncResponsivePanelOverlay();
 }
 function navigate(page) {
   if (desktopLive && ['tools', 'skills'].includes(page)) page = 'modules';
@@ -1462,6 +1510,7 @@ function navigate(page) {
     notice('Облачный раздел скрыт: включите встроенный модуль Arena в разделе «Модули».');
     return;
   }
+  if (desktopLive && page === state.page) return;
   if (desktopLive && page !== 'modules') dictionaryConsent = false;
   if (desktopLive && state.page === 'voice' && page !== 'voice') {
     if (liveVoiceRecording || liveVoiceStopping || liveVoiceBusy) {
@@ -1470,28 +1519,31 @@ function navigate(page) {
     }
     releaseLiveVoiceAudio();
   }
-  if (desktopLive && page !== state.page) { rememberPanels(); restorePanels(page); }
+  if (desktopLive && page !== state.page) {
+    persistLiveChatDraft();
+    rememberPanels(); restorePanels(page);
+  }
   state.page = page;
   renderContent();
   if (desktopLive) renderPanel();
   document.querySelector(".desktop-shell")?.classList.remove("mobile-open");
+  syncResponsivePanelOverlay();
 }
 function togglePanel(name) {
   const key = name === "left" ? "sidebarOpen" : "rightOpen";
   state.settings[key] = !state.settings[key];
+  applySettings();
   rememberPanels();
-  saveSettings();
   document
     .querySelector(".desktop-shell")
     .classList.toggle(
       name === "left" ? "left-collapsed" : "right-collapsed",
       !state.settings[key],
     );
-  if (name === 'right') {
-    const trigger = document.querySelector('.topbar [data-action="toggle-right"]');
-    trigger?.setAttribute('aria-label', state.settings.rightOpen ? 'Закрыть данные чата' : 'Открыть данные чата');
-    trigger?.setAttribute('aria-expanded', String(state.settings.rightOpen));
-  }
+  const trigger = document.querySelector(`.topbar [data-action="toggle-${name}"]`);
+  if (name === 'right') trigger?.setAttribute('aria-label', state.settings.rightOpen ? 'Закрыть данные чата' : 'Открыть данные чата');
+  else trigger?.setAttribute('aria-label', state.settings.sidebarOpen ? 'Свернуть навигацию' : 'Открыть навигацию');
+  syncResponsivePanelOverlay();
 }
 function setupResizers() {
   for (const [selector, side, key, min, max] of [
@@ -1499,20 +1551,26 @@ function setupResizers() {
     [".right-resize", "right", "rightWidth", 260, 480],
   ]) {
     const handle = document.querySelector(selector);
-    const updateValue = () => handle.setAttribute('aria-valuenow', String(state.settings[key]));
+    const panel = document.querySelector(side === 'left' ? '.desktop-sidebar' : '.work-panel');
+    const effectiveWidth = () => {
+      const rect = panel?.getBoundingClientRect();
+      const scale = (Number(state.settings.scale) || 100) / 100;
+      return rect?.width ? Math.round(rect.width / scale) : state.settings[key];
+    };
+    const updateValue = () => handle.setAttribute('aria-valuenow', String(effectiveWidth()));
     handle.addEventListener('dblclick', event => {
       event.preventDefault();
       state.settings[key] = side === 'left' ? 238 : 310;
       applySettings();
+      syncResponsivePanelOverlay();
       updateValue();
       rememberPanels();
-      saveSettings();
     });
     handle.addEventListener("pointerdown", (event) => {
       event.preventDefault();
       handle.setPointerCapture(event.pointerId);
       const start = event.clientX;
-      const width = state.settings[key];
+      const width = effectiveWidth();
       const move = (e) => {
         state.settings[key] = clamp(
           width + (side === "left" ? e.clientX - start : start - e.clientX),
@@ -1521,12 +1579,12 @@ function setupResizers() {
           width,
         );
         applySettings();
+        syncResponsivePanelOverlay();
         updateValue();
       };
       const stop = () => {
         handle.removeEventListener("pointermove", move);
         rememberPanels();
-        saveSettings();
       };
       handle.addEventListener("pointermove", move);
       handle.addEventListener("pointerup", stop, { once: true });
@@ -1536,16 +1594,17 @@ function setupResizers() {
       if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
       event.preventDefault();
       const delta = event.key === "ArrowRight" ? 10 : -10;
+      const width = effectiveWidth();
       state.settings[key] = clamp(
-        state.settings[key] + delta * (side === "left" ? 1 : -1),
+        width + delta * (side === "left" ? 1 : -1),
         min,
         max,
-        state.settings[key],
+        width,
       );
       applySettings();
+      syncResponsivePanelOverlay();
       updateValue();
       rememberPanels();
-      saveSettings();
     });
   }
 }
@@ -1639,6 +1698,7 @@ function updateSetting(field) {
         : field.value;
   if (key === "resourceInterval") { state.settings[key] = Number(field.value); resetResourceTimer(); }
   applySettings();
+  if (key === "scale") syncResponsivePanelOverlay();
   if (key === "footerVisible") { const footer = app.querySelector('.footer'); if (footer) footer.hidden = !field.checked; }
   if (!saveSettings()) notice("Браузер не разрешил сохранить настройки");
   if (key === "mode") renderPanel();
@@ -1760,7 +1820,16 @@ document.addEventListener("click", async (event) => {
     renderShell();
   } else if (action === "toggle-left") togglePanel("left");
   else if (action === "toggle-right") togglePanel("right");
-  else if (action === "wizard") {
+  else if (action === "close-panels") {
+    state.settings.sidebarOpen = false;
+    state.settings.rightOpen = false;
+    applySettings();
+    rememberPanels();
+    const shell = document.querySelector('.desktop-shell');
+    shell?.classList.add('left-collapsed', 'right-collapsed');
+    syncResponsivePanelOverlay();
+    document.querySelector('.topbar [data-action="toggle-left"]')?.focus({preventScroll:true});
+  } else if (action === "wizard") {
     state.wizardStep = 0;
     showWizard();
   } else if (action === "close-modal") closeModal();
@@ -2313,12 +2382,6 @@ document.addEventListener('keydown', event => {
   }
 });
 
-document.addEventListener('keydown', event => {
-  if (!desktopLive || event.target.id !== 'b1-prompt' || event.key !== 'Enter' || event.isComposing) return;
-  if ((state.settings.enterSends && !event.shiftKey && !event.ctrlKey) || (!state.settings.enterSends && event.ctrlKey)) {
-    event.preventDefault(); document.getElementById('b1-composer')?.requestSubmit();
-  }
-});
 document.addEventListener('click', async event => {
   if (event.target.id !== 'live-refresh') return;
   const button = event.target; button.disabled = true;
@@ -2337,7 +2400,21 @@ document.addEventListener('submit', async event => {
   if (!desktopLive || !['live-generation','live-connection','live-components','live-workspace'].includes(event.target.id)) return;
   event.preventDefault(); const form = event.target, submit = form.querySelector('[type=submit]'); submit.disabled = true;
   try {
-    if (form.id === 'live-connection') await saveLocalConnection(form.elements.base_url.value, form.elements.model.value);
+    if (form.id === 'live-connection') {
+      const connection = liveTelemetry().snapshot?.state?.connection || {};
+      const activeProvider = String(connection.provider || 'koboldcpp');
+      const baseUrl = String(form.elements.base_url.value || '').trim().replace(/\/+$/, '');
+      const model = String(form.elements.model.value || '').trim();
+      const oldBase = String(connection.local_base_url || (activeProvider === 'koboldcpp' ? connection.base_url : '') || '').trim().replace(/\/+$/, '');
+      const oldModel = String(connection.local_model || (activeProvider === 'koboldcpp' ? connection.model : '') || '').trim();
+      if (baseUrl === oldBase && model === oldModel) {
+        notice('Локальное подключение не изменено.');
+        return;
+      }
+      const message = `Сохранить локальный адрес и model ID для будущих запросов? Это не загружает, не останавливает и не перезапускает KoboldCpp. ${activeProvider === 'arena' ? 'Сохранение подтвердит переключение будущих запросов с Arena на локальный адрес.' : 'Текущая генерация не запускается повторно.'}`;
+      if (!window.confirm(message)) return;
+      await saveLocalConnection(form.elements.base_url.value, form.elements.model.value);
+    }
     else if (form.id === 'live-workspace') await saveWorkspaceRoot(form.elements.root.value);
     else if (form.id === 'live-components') {
       const globalDisabled = new Set(liveTelemetry().snapshot?.state?.globally_disabled_components || []);

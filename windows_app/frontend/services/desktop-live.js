@@ -1,5 +1,5 @@
 import { renderMessageText } from '../components/ui.js';
-import { state } from '../state/store.js';
+import { state, saveSettings } from '../state/store.js';
 import { activityIconId, activityToolLabel, activityStatus, activityStatusLabel, activityElapsed, activityGroups, redactActivityText } from './activity.mjs';
 /* Approved Desktop shell -> local B1 adapter. Recovery is read-only; send is never retried. */
 const csrf = document.querySelector('meta[name="b1-csrf"]')?.content;
@@ -21,7 +21,36 @@ let providerInfo = null, resourceInfo = null, contextSize = null;
 const generationHistory = [];
 const chatScrollStorageKey = 'b1-chat-scroll-v1';
 const chatScrollLimit = 80;
+const composerDraftLimit = 80;
 let chatScrollPositions = null;
+let draftSaveTimer = null;
+let promptWidthObserver = null;
+function savePromptDraft(sessionId, value, flush = false) {
+  if (!sessionId) return;
+  const drafts = state.settings.drafts && typeof state.settings.drafts === 'object' && !Array.isArray(state.settings.drafts)
+    ? state.settings.drafts : (state.settings.drafts = {});
+  const text = String(value || '').slice(0, 30000);
+  delete drafts[sessionId];
+  if (text) drafts[sessionId] = text;
+  while (Object.keys(drafts).length > composerDraftLimit) delete drafts[Object.keys(drafts)[0]];
+  if (draftSaveTimer) clearTimeout(draftSaveTimer);
+  if (flush) saveSettings();
+  else draftSaveTimer = setTimeout(() => { draftSaveTimer = null; saveSettings(); }, 250);
+}
+export function persistLiveChatDraft() {
+  const prompt = byId('b1-prompt');
+  const sessionId = prompt?.dataset.sessionId || snapshot?.state?.session_id;
+  if (prompt && sessionId) savePromptDraft(sessionId, prompt.value, true);
+}
+function restorePromptDraft(prompt, sessionId, previousSessionId = '') {
+  if (!prompt || !sessionId || prompt.dataset.sessionId === sessionId) return;
+  const previous = previousSessionId || prompt.dataset.sessionId || '';
+  if (previous && previous !== sessionId) savePromptDraft(previous, prompt.value, true);
+  const drafts = state.settings.drafts || {};
+  prompt.value = typeof drafts[sessionId] === 'string' ? drafts[sessionId].slice(0, 30000) : '';
+  prompt.dataset.sessionId = sessionId;
+  resizePromptField(prompt);
+}
 function getChatScrollPositions() {
   if (chatScrollPositions) return chatScrollPositions;
   chatScrollPositions = new Map();
@@ -53,6 +82,7 @@ function syncReturnToBottom(conversation) {
 }
 function pinConversationToBottom(conversation) {
   conversation.scrollTop = conversation.scrollHeight;
+  conversation._b1LastScrollTop = conversation.scrollTop;
   const sessionId = conversation.dataset.sessionId;
   if (sessionId) saveChatScroll(sessionId, conversation.scrollTop, true);
   syncReturnToBottom(conversation);
@@ -60,10 +90,16 @@ function pinConversationToBottom(conversation) {
 function bindConversationScroll(conversation) {
   if (!conversation || conversation._b1ScrollBound) return;
   conversation._b1ScrollBound = true;
+  conversation._b1LastScrollTop = conversation.scrollTop;
   conversation.addEventListener('scroll', () => {
     const sessionId = conversation.dataset.sessionId;
     if (!sessionId) return;
-    saveChatScroll(sessionId, conversation.scrollTop, conversationAtBottom(conversation));
+    const top = conversation.scrollTop;
+    const moved = Math.abs(top - (Number(conversation._b1LastScrollTop) || 0)) > 1;
+    conversation._b1LastScrollTop = top;
+    const atBottom = conversationAtBottom(conversation);
+    const saved = getChatScrollPositions().get(sessionId);
+    saveChatScroll(sessionId, top, !atBottom && saved?.atBottom && !moved ? true : atBottom);
     syncReturnToBottom(conversation);
   }, {passive:true});
   if (typeof ResizeObserver !== 'function') return;
@@ -94,8 +130,10 @@ function beginConversationUpdate(conversation, sessionId) {
   if (previousSession && !sameSession)
     saveChatScroll(previousSession, conversation.scrollTop, conversationAtBottom(conversation));
   const top = conversation.scrollTop;
+  const savedPosition = getChatScrollPositions().get(sessionId);
+  const movedSinceScroll = Math.abs(top - (Number(conversation._b1LastScrollTop) || 0)) > 1;
   const follow = sameSession ? conversationAtBottom(conversation)
-    : getChatScrollPositions().get(sessionId)?.atBottom === true;
+    || (savedPosition?.atBottom === true && !movedSinceScroll) : savedPosition?.atBottom === true;
   conversation.dataset.sessionId = sessionId;
   return {sameSession, top, follow};
 }
@@ -108,6 +146,7 @@ function finishConversationUpdate(conversation, sessionId, update) {
     if (saved.atBottom) pinConversationToBottom(conversation);
     else conversation.scrollTop = saved.top;
   } else pinConversationToBottom(conversation);
+  conversation._b1LastScrollTop = conversation.scrollTop;
   const atBottom = conversationAtBottom(conversation);
   saveChatScroll(sessionId, conversation.scrollTop, atBottom);
   syncReturnToBottom(conversation);
@@ -488,14 +527,12 @@ function renderActiveTaskDock(elapsed) {
 }
 export function liveChatPage() {
   return `<div class="chat-screen" id="b1-chat">
-    <div class="chat-header"><div><span class="page-kicker">РАБОЧЕЕ ПРОСТРАНСТВО</span><h1>Чат</h1><p id="b1-mode-description">Выберите Chat или Agent для этого чата.</p></div>
-    <div class="chat-actions"><div class="b1-mode-switch" role="group" aria-label="Режим чата"><button type="button" data-chat-mode="Chat" aria-pressed="false">Chat</button><button type="button" data-chat-mode="Agent" aria-pressed="false">Agent</button></div><button type="button" class="button-quiet" id="b1-new">Новый чат</button></div></div>
+    <div class="chat-header"><div><span class="page-kicker">РАБОЧЕЕ ПРОСТРАНСТВО</span><h1>Чат</h1><p id="b1-mode-description">Выберите Chat или Agent для этого чата.</p></div></div>
     <p class="b1-migration-note" id="b1-migration-note" hidden>Старые вызовы субагента и Reviewer сохранены только как история; автоматическое продолжение отменено владельцем.</p>
     <div class="demo-banner"><strong>Подключено к ядру</strong><span>Команды и инструменты могут изменять файлы. Workspace не является песочницей ОС.</span></div>
     <div class="b1-live-status" id="b1-provider" role="status">Проверка KoboldCpp…</div>
     <div class="b1-live-status" id="b1-status" role="status">Подключение…</div>
     <button type="button" class="button-quiet b1-live-warning" id="b1-ack" hidden>Я проверил историю и файлы; очистить очередь</button>
-    <nav class="b1-live-history" id="b1-sessions" aria-label="История чатов"></nav>
     <div class="b1-conversation-frame">
       <div class="b1-conversation-scroll" id="b1-conversation-scroll" role="region" aria-label="Сообщения, действия и подтверждения этого чата" tabindex="0">
         <div class="message-list" id="b1-history" aria-live="polite"></div>
@@ -509,16 +546,33 @@ export function liveChatPage() {
       </div>
       <button type="button" class="b1-return-bottom" id="b1-return-bottom" hidden aria-label="Перейти к последнему сообщению и действиям">К последнему сообщению ↓</button>
     </div>
-    <div class="composer-wrap"><form id="b1-composer" class="interactive-composer">
-      <textarea id="b1-prompt" rows="2" maxlength="30000" placeholder="Напишите сообщение…" aria-label="Текст сообщения"></textarea>
+    <div class="composer-wrap"><form id="b1-composer" class="interactive-composer" aria-label="Сообщение в чат">
+      <div class="b1-editor-row">
+        <textarea id="b1-prompt" rows="2" maxlength="30000" placeholder="Напишите сообщение…" aria-label="Текст сообщения"></textarea>
+        <div class="b1-editor-submit">
+          <button type="submit" id="b1-send" class="send-button" aria-label="Отправить сообщение" title="Отправить"><svg aria-hidden="true"><use href="#i-arrow"></use></svg></button>
+          <button type="button" id="b1-stop" class="button-quiet" disabled hidden aria-label="Остановить текущий запрос">Остановить</button>
+        </div>
+      </div>
+      <div class="b1-editor-tools" role="group" aria-label="Параметры редактора">
+        <button type="button" id="b1-editor-wrap" aria-pressed="true" title="Переключить перенос строк в редакторе">Перенос строк: включён</button>
+        <button type="button" id="b1-editor-expand" aria-pressed="false" title="Развернуть редактор (Ctrl+Shift+F)">Развернуть редактор</button>
+      </div>
       <div class="b1-file-controls">
         <input type="file" id="b1-file" multiple hidden aria-label="Выбрать файлы для вложения">
         <div id="b1-files" aria-live="polite"></div>
         <details><summary>Файлы, сохранённые в этом чате</summary><div id="b1-saved-files"></div></details>
       </div>
-      <div class="b1-live-actions"><button type="button" id="b1-attach" class="button-quiet b1-attach-button" aria-label="Прикрепить файлы" title="Прикрепить файлы"><svg aria-hidden="true"><use href="#i-attachment"></use></svg><span>Прикрепить</span></button><button type="button" id="b1-stop" class="button-quiet" disabled>Остановить</button>
-      <button type="submit" id="b1-send" class="send-button" aria-label="Отправить сообщение">➜</button></div>
-    </form><div class="composer-note">Ответы и разрешения обрабатываются локальным ядром</div></div>
+      <div class="b1-composer-footer">
+        <div class="b1-composer-left">
+          <button type="button" id="b1-attach" class="b1-attach-button" aria-label="Прикрепить файлы" title="Прикрепить файлы"><svg aria-hidden="true"><use href="#i-composer-tools"></use></svg></button>
+          <select id="b1-interaction-mode" aria-label="Режим чата"><option value="Chat">Chat</option><option value="Agent">Agent</option></select>
+        </div>
+        <div class="b1-composer-right">
+          <select id="b1-model-select" aria-label="Модель" disabled><option value="">Проверяем модели…</option></select>
+        </div>
+      </div>
+    </form><div class="composer-note">Enter отправляет · Shift+Enter переносит · Ctrl+Shift+F — развернуть редактор</div></div>
   </div>`;
 }
 function setPlainText(node, text) {
@@ -529,15 +583,64 @@ function setPlainText(node, text) {
       (node.contains(selection.anchorNode) || node.contains(selection.focusNode))) return;
   node.textContent = text;
 }
+let editorExpanded = false;
+let promptComposing = false;
 function resizePromptField(prompt) {
   if (!prompt?.isConnected) return;
+  const composer = byId('b1-composer');
+  if (composer?.classList.contains('is-expanded')) {
+    prompt.style.height = '';
+    prompt.style.overflowY = 'auto';
+    return;
+  }
   prompt.style.height = 'auto';
   const style = getComputedStyle(prompt);
   const borders = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
-  const maxHeight = Number.parseFloat(style.maxHeight) || 180;
+  const maxHeight = Math.max(80, Math.min((window.innerHeight || 600) * 0.6, 720));
   const contentHeight = prompt.scrollHeight + borders;
   prompt.style.height = `${Math.min(contentHeight, maxHeight)}px`;
   prompt.style.overflowY = contentHeight > maxHeight ? 'auto' : 'hidden';
+}
+function observePromptWidth() {
+  promptWidthObserver?.disconnect();
+  promptWidthObserver = null;
+  const wrapper = document.querySelector('#b1-chat .composer-wrap');
+  if (!wrapper || typeof ResizeObserver !== 'function') return;
+  let lastWidth = wrapper.getBoundingClientRect().width;
+  promptWidthObserver = new ResizeObserver(entries => {
+    const width = entries[0]?.contentRect.width;
+    if (!Number.isFinite(width) || Math.abs(width - lastWidth) < 0.5) return;
+    lastWidth = width;
+    requestAnimationFrame(() => resizePromptField(byId('b1-prompt')));
+  });
+  promptWidthObserver.observe(wrapper);
+}
+function syncEditorControls() {
+  const prompt = byId('b1-prompt');
+  const wrap = state.settings.editorWrap !== false;
+  const wrapButton = byId('b1-editor-wrap');
+  const expandButton = byId('b1-editor-expand');
+  const composer = byId('b1-composer');
+  prompt?.classList.toggle('editor-no-wrap', !wrap);
+  if (wrapButton) {
+    wrapButton.setAttribute('aria-pressed', String(wrap));
+    wrapButton.textContent = `Перенос строк: ${wrap ? 'включён' : 'выключен'}`;
+  }
+  if (expandButton) {
+    expandButton.setAttribute('aria-pressed', String(editorExpanded));
+    expandButton.textContent = editorExpanded ? 'Свернуть редактор' : 'Развернуть редактор';
+    expandButton.title = editorExpanded ? 'Свернуть редактор (Esc)' : 'Развернуть редактор (Ctrl+Shift+F)';
+  }
+  composer?.classList.toggle('is-expanded', editorExpanded);
+  resizePromptField(prompt);
+}
+function setEditorExpanded(expanded, focus = true) {
+  const composer = byId('b1-composer');
+  const prompt = byId('b1-prompt');
+  if (!composer?.isConnected || !prompt?.isConnected) return;
+  editorExpanded = Boolean(expanded);
+  syncEditorControls();
+  if (focus) prompt.focus({preventScroll:true});
 }
 
 function createActivityIcon(name) {
@@ -669,6 +772,106 @@ async function checkProvider() {
   }
 }
 
+function renderChatModelSelector() {
+  const select = byId('b1-model-select');
+  if (!select) return;
+  const models = Array.isArray(providerInfo?.models)
+    ? Array.from(new Set(providerInfo.models
+        .filter(item => typeof item === 'string' && item.trim() && !/[\u0000-\u001f\u007f]/.test(item))
+        .map(item => item.trim().slice(0, 300)))).slice(0, 100)
+    : [];
+  const connection = snapshot?.state?.connection || {};
+  const provider = providerInfo?.provider || connection.provider || 'koboldcpp';
+  const current = String(provider === 'arena' ? connection.model : (connection.local_model || connection.model) || '').slice(0, 300);
+  const signature = JSON.stringify([Boolean(providerInfo?.ready), provider, current, models]);
+  if (select.dataset.modelsKey !== signature) {
+    const hadFocus = document.activeElement === select;
+    select.dataset.modelsKey = signature;
+    select.replaceChildren();
+    const addOption = (value, label, {disabled = false, selected = false} = {}) => {
+      const option = document.createElement('option');
+      option.value = value; option.textContent = label; option.disabled = disabled; option.selected = selected;
+      select.append(option);
+    };
+    if (!models.length) {
+      addOption('', providerInfo?.ready ? 'Сервер не сообщил модели' : 'Модель недоступна', {disabled:true, selected:true});
+    } else {
+      const currentAdvertised = models.includes(current);
+      if (!currentAdvertised)
+        addOption(current, current ? `${current} · текущая настройка` : 'Выберите модель…', {disabled:!current, selected:true});
+      for (const model of models) addOption(model, model, {selected:currentAdvertised && model === current});
+    }
+    if (hadFocus) select.focus({preventScroll:true});
+  }
+  select.dataset.currentModel = current;
+  select.disabled = !providerInfo?.ready || !models.length || !online || actionBusy
+    || Boolean(snapshot?.active) || auxiliaryBusy() || uncertain();
+  select.title = provider === 'arena'
+    ? 'Реальные модели из Arena API. Изменение будущих запросов требует отдельного подтверждения.'
+    : 'Реальные модели выбранного локального API. Выбор изменит только ID будущего запроса после подтверждения; сервер не перезапускается.';
+}
+async function changeChatModel(select) {
+  const model = String(select?.value || '').slice(0, 300);
+  const previous = String(select?.dataset.currentModel || '').slice(0, 300);
+  if (!select || !model || model === previous) return;
+  const models = Array.isArray(providerInfo?.models) ? providerInfo.models : [];
+  if (!models.includes(model)) { select.value = previous; return; }
+  if (!online || actionBusy || snapshot?.active || auxiliaryBusy() || uncertain() || !snapshot?.state?.connection) {
+    select.value = previous; return;
+  }
+  const connection = snapshot.state.connection;
+  const provider = providerInfo?.provider || connection.provider || 'koboldcpp';
+  let arenaStatus = null;
+  if (provider === 'arena') {
+    try {
+      arenaStatus = (await api('arena_status')).arena;
+      if (arenaStatus?.selected !== true || arenaStatus?.module_enabled !== true)
+        throw new Error('Облачный маршрут больше не выбран или отключён.');
+    } catch (error) {
+      lastError = error?.message || 'Не удалось проверить настройки Arena.';
+      select.value = previous; render(); return;
+    }
+  }
+  const message = provider === 'arena'
+    ? `Выбрать модель «${model}» для будущих запросов Arena? Следующий запрос может передать текст и контекст внешнему сервису и быть платным. Это действие не отправляет текущий черновик.`
+    : `Сохранить model ID «${model}» для будущих локальных запросов? Это не загружает и не заменяет модель, не останавливает и не перезапускает KoboldCpp; неверный ID может быть отклонён сервером. Текущий черновик не отправляется.`;
+  if (!window.confirm(message)) { select.value = previous; return; }
+  actionBusy = true; mutation++; lastError = ''; render();
+  let completed = false;
+  const previousSessionId = snapshot.state.session_id;
+  try {
+    if (provider === 'arena') {
+      await api('arena_configure', {
+        enabled:true, model,
+        max_requests_per_day:arenaStatus.max_requests_per_day,
+        max_output_tokens_per_request:arenaStatus.max_output_tokens_per_request,
+        max_output_tokens_per_day:arenaStatus.max_output_tokens_per_day,
+        usd_reservation_per_request:arenaStatus.usd_reservation_per_request,
+        usd_limit_per_turn:arenaStatus.usd_limit_per_turn,
+        usd_limit_per_day:arenaStatus.usd_limit_per_day,
+        consent_to_external_data:true,
+      });
+    } else {
+      const base_url = String(connection.local_base_url || connection.base_url || '').trim();
+      if (!base_url) throw new Error('Не задан адрес локального KoboldCpp.');
+      await api('set_connection', {base_url, model});
+      if (snapshot?.state?.session_id === previousSessionId)
+        snapshot.state.connection = {...connection, local_model:model};
+    }
+    if (provider === 'arena') await refreshSnapshot();
+    await checkProvider();
+    completed = true;
+    lastError = provider === 'arena'
+      ? `Модель Arena сохранена для будущих запросов: ${model}. Черновик не отправлен.`
+      : `Model ID сохранён для будущих локальных запросов: ${model}. KoboldCpp не перезапущен.`;
+  } catch (error) {
+    lastError = error?.message || 'Не удалось изменить модель.';
+  } finally {
+    if (!completed && select.isConnected) select.value = previous;
+    mutation++; actionBusy = false; render();
+  }
+}
+
 async function checkResources() {
   const live = snapshot?.active?.live_metrics;
   const rate = live && Number.isFinite(live.current_tps) && performance.now() - live._receivedAt < 3000 ? live.current_tps : null;
@@ -740,17 +943,27 @@ function reconcileHistory(history, messages, active, sessionId) {
 }
 
 function reconcileSessions(container, sessions, selected, locked) {
-  if (container._sessions === sessions && container._selected === selected && container._locked === locked) return;
-  container._sessions = sessions; container._selected = selected; container._locked = locked;
+  if (!container) return;
+  const recent = Array.isArray(sessions) ? sessions.slice(0, 8) : [];
+  if (selected && !recent.some(item => item.id === selected)) {
+    const current = sessions.find(item => item.id === selected);
+    if (current) recent.push(current);
+  }
+  const key = JSON.stringify(recent.map(item => [item.id, item.preview, item.title]));
+  if (container._sessionsKey === key && container._selected === selected && container._locked === locked) return;
+  container._sessionsKey = key; container._selected = selected; container._locked = locked;
   const existing = new Map(Array.from(container.children, node => [node.dataset.b1Session, node]));
-  for (let i = 0; i < sessions.length; i++) {
-    const item = sessions[i];
+  for (let i = 0; i < recent.length; i++) {
+    const item = recent[i];
     let button = existing.get(item.id);
     if (!button) {
-      button = document.createElement('button'); button.className = 'button-quiet'; button.dataset.b1Session = item.id;
+      button = document.createElement('button'); button.type = 'button';
+      button.className = 'button-quiet'; button.dataset.b1Session = item.id;
     }
-    const title = item.preview || 'Новый чат';
+    const title = item.title || item.preview || 'Новый чат';
     if (button.textContent !== title) button.textContent = title;
+    button.title = title;
+    button.setAttribute('aria-label', `Открыть чат: ${title}`);
     const current = String(item.id === selected);
     if (button.getAttribute('aria-current') !== current) button.setAttribute('aria-current', current);
     if (button.disabled !== locked) button.disabled = locked;
@@ -758,6 +971,12 @@ function reconcileSessions(container, sessions, selected, locked) {
     existing.delete(item.id);
   }
   for (const button of existing.values()) button.remove();
+  if (!container.children.length) {
+    const empty = document.createElement('span');
+    empty.className = 'sidebar-recent-empty';
+    empty.textContent = 'Пока нет чатов';
+    container.append(empty);
+  } else container.querySelector('.sidebar-recent-empty')?.remove();
 }
 function renderPermissionPanel(permission) {
   const panel = byId('b1-permission');
@@ -778,17 +997,23 @@ function renderPermissionPanel(permission) {
 function render() {
   notifyTelemetry();
   renderActiveTaskDock(liveTelemetry().elapsed);
+  const sessionSwitchLocked = !online || actionBusy || auxiliaryBusy() || uncertain() || stagedFiles.length > 0;
+  const newChatButton = document.querySelector('.desktop-sidebar .new-chat');
+  if (newChatButton) newChatButton.disabled = sessionSwitchLocked;
+  reconcileSessions(byId('b1-sessions'), snapshot?.state?.sessions || [], snapshot?.state?.session_id || '', sessionSwitchLocked);
   if (!byId('b1-chat')) return;
   const conversation = byId('b1-conversation-scroll');
   bindConversationScroll(conversation);
-  resizePromptField(byId('b1-prompt'));
+  const sessionId = snapshot?.state?.session_id || '';
+  restorePromptDraft(byId('b1-prompt'), sessionId, conversation.dataset.sessionId || '');
+  syncEditorControls();
   setPlainText(byId('b1-status'), statusText());
   const selectedMode = snapshot?.state?.interaction_mode === 'Agent' ? 'Agent' : 'Chat';
-  document.querySelectorAll('[data-chat-mode]').forEach(button => {
-    const active = button.dataset.chatMode === selectedMode;
-    if (button.getAttribute('aria-pressed') !== String(active)) button.setAttribute('aria-pressed', String(active));
-    button.disabled = !online || actionBusy || auxiliaryBusy() || uncertain();
-  });
+  const modeSelect = byId('b1-interaction-mode');
+  if (modeSelect) {
+    if (modeSelect.value !== selectedMode) modeSelect.value = selectedMode;
+    modeSelect.disabled = !online || actionBusy || auxiliaryBusy() || uncertain();
+  }
   setPlainText(byId('b1-mode-description'), selectedMode === 'Chat'
     ? 'Chat: только переписка и поддерживаемые вложения; внешние инструменты не запускаются.'
     : 'Agent: разрешены только включённые для этого чата инструменты и навыки.');
@@ -796,11 +1021,11 @@ function render() {
   const activeForSelected = snapshot?.active && snapshot.active.session_id === snapshot.state?.session_id
     ? snapshot.active : null;
   const locked = !online || actionBusy || Boolean(snapshot?.active) || auxiliaryBusy() || uncertain();
-  const sessionSwitchLocked = !online || actionBusy || auxiliaryBusy() || uncertain() || stagedFiles.length > 0;
   byId('b1-send').disabled = locked;
-  byId('b1-new').disabled = sessionSwitchLocked;
+  byId('b1-send').hidden = Boolean(activeForSelected);
   byId('b1-file').disabled = locked;
   byId('b1-attach').disabled = locked;
+  renderChatModelSelector();
   const files = byId('b1-files');
   const fileKey = JSON.stringify(stagedFiles.map(f => [f.full_path, f.vision, f.file.size]));
   if (files._fileKey !== fileKey) {
@@ -816,7 +1041,9 @@ function render() {
     });
   }
   files.querySelectorAll('button').forEach(button => { button.disabled = actionBusy; });
-  byId('b1-stop').disabled = !online || !activeForSelected;
+  const stop = byId('b1-stop');
+  stop.disabled = !online || !activeForSelected;
+  stop.hidden = !activeForSelected;
   byId('b1-ack').hidden = !uncertain();
   byId('b1-ack').disabled = !online || actionBusy || Boolean(snapshot?.active) || auxiliaryBusy();
   if (!snapshot) return;
@@ -829,11 +1056,9 @@ function render() {
     }
     if (!savedFiles.children.length) savedFiles.textContent = 'Нет сохранённых файлов.';
   }
-  const sessionId = snapshot.state.session_id;
   const scrollUpdate = beginConversationUpdate(conversation, sessionId);
   const history = byId('b1-history');
   reconcileHistory(history, snapshot.state.messages || [], activeForSelected, sessionId);
-  reconcileSessions(byId('b1-sessions'), snapshot.state.sessions || [], snapshot.state.session_id, sessionSwitchLocked);
   let warning = byId('b1-truncated');
   if (activeForSelected?.answer_truncated && !warning) {
     warning = document.createElement('p'); warning.id = 'b1-truncated'; warning.className = 'b1-live-warning';
@@ -986,6 +1211,7 @@ async function poll() {
 export function mountLiveChat() {
   if (!desktopLive) return;
   render();
+  observePromptWidth();
   checkProvider();
   if (!readinessTimer) readinessTimer = setInterval(checkProvider, 10000);
   if (!resourcesStarted) { resourcesStarted = true; checkResources(); scheduleResources(resourceEpoch); }
@@ -1099,7 +1325,7 @@ if (desktopLive) {
       // Persist before issuing the request. If the response is lost, never send again.
       sessionStorage.setItem(uncertaintyKey, 'send');
       const result = await api('send', {session_id:sessionId, text, attachments, images});
-      sessionStorage.removeItem(uncertaintyKey); stagedFiles = []; prompt.value = ''; resizePromptField(prompt);
+      sessionStorage.removeItem(uncertaintyKey); stagedFiles = []; savePromptDraft(sessionId, '', true); prompt.value = ''; resizePromptField(prompt);
       snapshot.state.messages = [...(snapshot.state.messages || []), {role:'user', content:text}];
       snapshot.state.busy = true;
       snapshot.active = {session_id:result.session_id, request_id:result.request_id,
@@ -1109,21 +1335,71 @@ if (desktopLive) {
       const session = (snapshot.state.sessions || []).find(item => item.id === result.session_id);
       if (session) session.preview = text.replace(/\s+/g, ' ').trim().slice(0, 30);
       // The list changed in place; reconcile only its changed text on next render.
-      const sessions = byId('b1-sessions'); if (sessions) sessions._sessions = null;
+      const sessions = byId('b1-sessions'); if (sessions) sessions._sessionsKey = null;
       completed = true;
     } catch (_) { /* Unknown outcome: only a read-only snapshot can recover it. */ }
     finally { mutation++; online = completed; actionBusy = false; render(); }
   });
   document.addEventListener('change', event => {
-    if (event.target.id !== 'b1-file') return;
-    const chosen = Array.from(event.target.files || []); event.target.value = '';
+    const target = event.target;
+    if (target.id === 'b1-interaction-mode') {
+      const mode = target.value;
+      if (['Chat', 'Agent'].includes(mode)) void setLiveInteractionMode(mode).catch(() => {});
+      return;
+    }
+    if (target.id === 'b1-model-select') { void changeChatModel(target); return; }
+    if (target.id !== 'b1-file') return;
+    const chosen = Array.from(target.files || []); target.value = '';
     void uploadChatFiles(chosen);
   });
   document.addEventListener('input', event => {
-    if (event.target.id === 'b1-prompt') resizePromptField(event.target);
+    if (event.target.id !== 'b1-prompt') return;
+    const conversation = byId('b1-conversation-scroll');
+    const sessionId = event.target.dataset.sessionId || snapshot?.state?.session_id || '';
+    const follow = conversation?.isConnected && conversationAtBottom(conversation);
+    if (follow && sessionId) saveChatScroll(sessionId, conversation.scrollTop, true);
+    resizePromptField(event.target);
+    savePromptDraft(sessionId, event.target.value);
+    if (follow && conversation && sessionId) requestAnimationFrame(() => {
+      if (conversation.isConnected && conversation.dataset.sessionId === sessionId
+          && getChatScrollPositions().get(sessionId)?.atBottom) pinConversationToBottom(conversation);
+    });
+  });
+  document.addEventListener('compositionstart', event => {
+    if (event.target.id === 'b1-prompt') promptComposing = true;
+  });
+  document.addEventListener('compositionend', event => {
+    if (event.target.id === 'b1-prompt') promptComposing = false;
+  });
+  document.addEventListener('focusout', event => {
+    if (event.target.id === 'b1-prompt') persistLiveChatDraft();
+  });
+  window.addEventListener('pagehide', persistLiveChatDraft);
+  window.addEventListener('resize', () => resizePromptField(byId('b1-prompt')), {passive:true});
+  document.addEventListener('keydown', event => {
+    const form = byId('b1-composer');
+    if (event.key === 'Escape' && editorExpanded && form?.isConnected) {
+      event.preventDefault(); setEditorExpanded(false); return;
+    }
+    if (event.ctrlKey && event.shiftKey && (event.code === 'KeyF' || event.key.toLowerCase() === 'f')
+        && form?.isConnected) {
+      event.preventDefault(); setEditorExpanded(!editorExpanded); return;
+    }
+    if (event.target.id !== 'b1-prompt' || event.key !== 'Enter'
+        || promptComposing || event.isComposing || event.keyCode === 229) return;
+    const expanded = form?.classList.contains('is-expanded');
+    if (expanded ? event.ctrlKey && !event.shiftKey : !event.shiftKey) {
+      event.preventDefault(); form?.requestSubmit();
+    }
   });
   document.addEventListener('click', event => {
-    if (event.target.closest('#b1-attach') && !actionBusy) byId('b1-file')?.click();
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    if (target.closest('#b1-attach') && !actionBusy) byId('b1-file')?.click();
+    else if (target.closest('#b1-editor-wrap')) {
+      state.settings.editorWrap = state.settings.editorWrap === false;
+      saveSettings(); syncEditorControls();
+    } else if (target.closest('#b1-editor-expand')) setEditorExpanded(!editorExpanded);
   });
   document.addEventListener('dragover', event => {
     if (!event.target.closest('#b1-composer') || !Array.from(event.dataTransfer?.types || []).includes('Files')) return;
@@ -1148,14 +1424,13 @@ if (desktopLive) {
     event.preventDefault(); void uploadChatFiles(files);
   });
   document.addEventListener('click', async (event) => {
-    if (event.target.dataset.removeAttachment !== undefined && !actionBusy) { stagedFiles.splice(Number(event.target.dataset.removeAttachment), 1); render(); return; }
-    const modeButton = event.target.closest('[data-chat-mode]');
-    const id = event.target.id;
-    if (modeButton && !modeButton.disabled) {
-      try { await setLiveInteractionMode(modeButton.dataset.chatMode); }
-      catch (_) { /* status text is refreshed in render() */ }
-    } else if (id === 'b1-new') await newLiveChat();
-    else if (event.target.dataset.b1Session) await operation('select', {session_id:event.target.dataset.b1Session});
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    const attachment = target.closest('[data-remove-attachment]');
+    if (attachment && !actionBusy) { stagedFiles.splice(Number(attachment.dataset.removeAttachment), 1); render(); return; }
+    const session = target.closest('[data-b1-session]');
+    const id = target.id;
+    if (session && !session.disabled) await operation('select', {session_id:session.dataset.b1Session});
     else if (id === 'b1-return-bottom') {
       const conversation = byId('b1-conversation-scroll');
       if (conversation) pinConversationToBottom(conversation);
