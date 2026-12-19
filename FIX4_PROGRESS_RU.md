@@ -60,7 +60,7 @@
 
 | Блок | Статус | Следующее действие / подтверждение |
 |---|---|---|
-| Сохранность исходного WIP | Зафиксирован checkpoint `8683d2b`; конфликты remote merge разрешены, merge-коммит готов к завершению | Дерево сохранено; не сбрасывать и не переписывать историю. |
+| Сохранность исходного WIP | Checkpoint `8683d2b` и merge-коммит `565a64e` созданы; remote history интегрирована | Дерево сохранено, reset/rebase/force push не применялись. |
 | Первоначальный Fix4 / Fix4-Delta | Полнота заблокирована отсутствием acceptance-текстов | Продолжать поиск; не присваивать пункты #012–026 коду по догадке и не заявлять полный приём. |
 | #011 / GGUF model catalog | Реализация/покрытие частичные относительно неизвестного acceptance | Проверить read-only helper на Windows и получить точный критерий. |
 | Arena API / секреты / ledger / provider | Код и синтетические unit/API тесты присутствуют в WIP; платные вызовы не выполнялись; аудит полного потока ещё нужен | Проверить consent, loopback/CSRF, Credential Manager, бюджет/reserve/settle/error paths; повторить тесты без внешних запросов. |
@@ -69,7 +69,7 @@
 | Python/Windows-app/JS регрессия | Linux synthetic наборы прошли; одна предварительная ошибка source-build hidden imports исправлена | Повторять затронутые тесты после дальнейших изменений; результат не означает Windows-сборку. |
 | Интерфейс E2E | `run_live_e2e.py` проходит на synthetic loopback provider/Chromium; внешние/платные API не вызываются | Считать только synthetic-проверкой, провести Windows/WebView2 при наличии целевой среды. |
 | Исходный архив «сборка №4» | Отдельный архив и checksum ещё не созданы; связь с B2.1 source builder не установлена | Уточнить артефакт/версию, затем проверить ZIP integrity, пути, состав, секреты/данные/модели/бинарники, clean extraction и checksum. |
-| Коммиты и push | Checkpoint `8683d2b` создан; разрешён merge с 64 удалёнными коммитами. Merge-коммит и push ещё впереди. | Завершить merge, затем пушить только в текущую ветку `arena/653b3cd0-ai-lokai` без force и проверить удалённый SHA. |
+| Коммиты и push | `565a64e18bfaf834254856c0bbe6ba8f8ccc3ed1` запушен только в `arena/653b3cd0-ai-lokai`; `git ls-remote` подтвердил совпадение SHA. | Дальнейшие логические checkpoint-коммиты и push делать только в этой ветке без force; после каждого проверять remote SHA. |
 | Проверка Windows/WebView2 | Не выполнялась в этой Linux-среде | Нужны Windows 11, WebView2 и выбранные реальные пути; не заменять синтетикой. |
 
 ## Журнал действий и проверок
@@ -77,7 +77,7 @@
 ### Продолжение 2026-12-16
 
 - Проверены исходная ветка и WIP. На старте локальный `HEAD=06148d9c49e78313e740274b2821fd9d0ed1935d`; remote `origin/arena/653b3cd0-ai-lokai=ed4c0a3f6e0f39c435698400a920cc01f3316f0d`, впереди на 64 коммита. Из 192 remote-файлов 167 совпадали с рабочим деревом, 25 отличались; отсутствующих remote-файлов после восстановления не было. Локальные-only: `FIX4_PROGRESS_RU.md`, `desktop_modules.py`, `windows_app/backend/arena_provider.py`, `windows_app/backend/credential_store.py`.
-- Незакоммиченный WIP сохранён checkpoint-коммитом `8683d2b`. После анализа `git diff origin..HEAD` начата интеграция удалённой ветки через обычный `--no-ff` merge (без reset/rebase/force). 25 конфликтов в изменённых WIP файлах разрешены в пользу checkpoint-версий, поскольку они содержали Arena/module additions и текущие проверки; остальные файлы совпадали с remote. Итоговое дерево совпадает с проверенным checkpoint tree; merge-коммит будет завершён после тестов.
+- Незакоммиченный WIP сохранён checkpoint-коммитом `8683d2b`. После анализа `git diff origin..HEAD` 64 удалённых коммита интегрированы в ту же ветку обычным `--no-ff` merge. 25 конфликтов в изменённых WIP файлах разрешены в пользу checkpoint-версий после анализа их diff и synthetic-проверок; остальные файлы совпадали с remote. Merge-коммит `565a64e18bfaf834254856c0bbe6ba8f8ccc3ed1` завершён и запушен только в текущую ветку. `git ls-remote` подтвердил точное совпадение SHA local/remote; force push не использовался.
 - `windows_app/tests/run_live_e2e.py` прошёл полностью на loopback fake provider и Chromium: B1 live, Desktop live, browser perf 100/500 сессий и 300 сообщений, чтение ленты/scroll-follow и `events_expired` recovery. `run_b21_settings_e2e.py`, `run_b2_local_e2e.py`, `run_migration_browser_e2e.py` также прошли с synthetic providers (для B2.1 settings и migration — фазы first/second). Это не Windows/WebView2/реальная модель/API проверка.
 - Полный `python -m unittest discover -s tests -p 'test_*.py'` сначала выявил отсутствие PyInstaller hidden imports для Arena provider; в `windows_app/build/build_windows.ps1` добавлены `arena_provider`, `credential_store`, `desktop_modules`, `arena_ledger`. После разрешения merge-конфликтов повторный прогон: **371 тест, OK, 1 skipped** (включая `tests.test_b21_source_archive`: 2 tests, OK); `windows_app/tests`: **3 tests, OK**.
 - `node tests/ui_permission_race.js`, `node windows_app/tests/activity_contract.mjs` и `node --check` для всех `windows_app/tests/*.cjs` прошли.
@@ -86,8 +86,8 @@
 
 ### Следующие действия
 
-1. Завершить проверенный merge-коммит; затем запушить только текущую ветку и сверить удалённый SHA.
-2. Продолжить аудит Arena provider/ledger/credential flow и Desktop modules API/UI, выполнить независимые synthetic safety tests без сетевых/платных вызовов.
-3. Довести browser coverage #027 до известных сценариев (включая смену сессии); не придумывать отсутствующие критерии и оставить их блокирующими приём.
-4. Разобраться с реальным исходным архивом/версией «сборка №4», затем собрать ZIP, проверить состав, чистую распаковку/import closure и SHA-256.
-5. Обновлять этот журнал по ходу; для полной готовности отдельно нужны acceptance-тексты и Windows/WebView2 проверка.
+1. Продолжить аудит Arena provider/ledger/credential flow и Desktop modules API/UI, выполнить независимые synthetic safety tests без сетевых/платных вызовов.
+2. Довести browser coverage #027 до известных сценариев (включая смену сессии); не придумывать отсутствующие критерии и оставить их блокирующими приём.
+3. Разобраться с реальным исходным архивом/версией «сборка №4», затем собрать ZIP, проверить состав, чистую распаковку/import closure и SHA-256.
+4. Продолжать поиск точных acceptance-текстов Fix4/Delta/#011–027 и обновлять статусы без догадок.
+5. Для полной готовности отдельно нужны целевая Windows/WebView2 проверка и подтверждение исходного архива; сохранять промежуточные коммиты и проверять remote SHA.
