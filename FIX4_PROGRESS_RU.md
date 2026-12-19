@@ -60,7 +60,7 @@
 
 | Блок | Статус | Следующее действие / подтверждение |
 |---|---|---|
-| Сохранность исходного WIP | Сохранён в рабочем дереве, ещё не зафиксирован коммитом | Перед интеграцией с remote создать checkpoint-коммит; не сбрасывать дерево. |
+| Сохранность исходного WIP | Зафиксирован checkpoint `8683d2b`; конфликты remote merge разрешены, merge-коммит готов к завершению | Дерево сохранено; не сбрасывать и не переписывать историю. |
 | Первоначальный Fix4 / Fix4-Delta | Полнота заблокирована отсутствием acceptance-текстов | Продолжать поиск; не присваивать пункты #012–026 коду по догадке и не заявлять полный приём. |
 | #011 / GGUF model catalog | Реализация/покрытие частичные относительно неизвестного acceptance | Проверить read-only helper на Windows и получить точный критерий. |
 | Arena API / секреты / ledger / provider | Код и синтетические unit/API тесты присутствуют в WIP; платные вызовы не выполнялись; аудит полного потока ещё нужен | Проверить consent, loopback/CSRF, Credential Manager, бюджет/reserve/settle/error paths; повторить тесты без внешних запросов. |
@@ -69,23 +69,24 @@
 | Python/Windows-app/JS регрессия | Linux synthetic наборы прошли; одна предварительная ошибка source-build hidden imports исправлена | Повторять затронутые тесты после дальнейших изменений; результат не означает Windows-сборку. |
 | Интерфейс E2E | `run_live_e2e.py` проходит на synthetic loopback provider/Chromium; внешние/платные API не вызываются | Считать только synthetic-проверкой, провести Windows/WebView2 при наличии целевой среды. |
 | Исходный архив «сборка №4» | Отдельный архив и checksum ещё не созданы; связь с B2.1 source builder не установлена | Уточнить артефакт/версию, затем проверить ZIP integrity, пути, состав, секреты/данные/модели/бинарники, clean extraction и checksum. |
-| Коммиты и push | Не выполнены в этом продолжении; локальная `HEAD=06148d9`, remote `ed4c0a3` опережает на 64 коммита | После сохранения WIP безопасно интегрировать remote, проверить итог и пушить только в текущую ветку без force. |
+| Коммиты и push | Checkpoint `8683d2b` создан; разрешён merge с 64 удалёнными коммитами. Merge-коммит и push ещё впереди. | Завершить merge, затем пушить только в текущую ветку `arena/653b3cd0-ai-lokai` без force и проверить удалённый SHA. |
 | Проверка Windows/WebView2 | Не выполнялась в этой Linux-среде | Нужны Windows 11, WebView2 и выбранные реальные пути; не заменять синтетикой. |
 
 ## Журнал действий и проверок
 
 ### Продолжение 2026-12-16
 
-- Проверены текущая ветка и WIP. Локальный `HEAD=06148d9c49e78313e740274b2821fd9d0ed1935d`; remote `origin/arena/653b3cd0-ai-lokai=ed4c0a3f6e0f39c435698400a920cc01f3316f0d`, впереди на 64 коммита. Интеграция ещё не выполнялась. Из 192 remote-файлов 167 совпадают с рабочим деревом, 25 отличаются; отсутствующих remote-файлов после восстановления нет. Локальные-only: `FIX4_PROGRESS_RU.md`, `desktop_modules.py`, `windows_app/backend/arena_provider.py`, `windows_app/backend/credential_store.py`.
-- `windows_app/tests/run_live_e2e.py` прошёл полностью на loopback fake provider и Chromium: B1 live, Desktop live, browser perf 100/500 сессий и 300 сообщений, чтение ленты/scroll-follow и `events_expired` recovery. Это не Windows/WebView2/реальная модель/API проверка.
-- Полный `python -m unittest discover -s tests -p 'test_*.py'` сначала выявил отсутствие PyInstaller hidden imports для Arena provider; в `windows_app/build/build_windows.ps1` добавлены `arena_provider`, `credential_store`, `desktop_modules`, `arena_ledger`. Повторный прогон: **371 тест, OK, 1 skipped**. `tests.test_b21_source_archive`: **2 tests, OK**; `windows_app/tests`: **3 tests, OK**.
+- Проверены исходная ветка и WIP. На старте локальный `HEAD=06148d9c49e78313e740274b2821fd9d0ed1935d`; remote `origin/arena/653b3cd0-ai-lokai=ed4c0a3f6e0f39c435698400a920cc01f3316f0d`, впереди на 64 коммита. Из 192 remote-файлов 167 совпадали с рабочим деревом, 25 отличались; отсутствующих remote-файлов после восстановления не было. Локальные-only: `FIX4_PROGRESS_RU.md`, `desktop_modules.py`, `windows_app/backend/arena_provider.py`, `windows_app/backend/credential_store.py`.
+- Незакоммиченный WIP сохранён checkpoint-коммитом `8683d2b`. После анализа `git diff origin..HEAD` начата интеграция удалённой ветки через обычный `--no-ff` merge (без reset/rebase/force). 25 конфликтов в изменённых WIP файлах разрешены в пользу checkpoint-версий, поскольку они содержали Arena/module additions и текущие проверки; остальные файлы совпадали с remote. Итоговое дерево совпадает с проверенным checkpoint tree; merge-коммит будет завершён после тестов.
+- `windows_app/tests/run_live_e2e.py` прошёл полностью на loopback fake provider и Chromium: B1 live, Desktop live, browser perf 100/500 сессий и 300 сообщений, чтение ленты/scroll-follow и `events_expired` recovery. `run_b21_settings_e2e.py`, `run_b2_local_e2e.py`, `run_migration_browser_e2e.py` также прошли с synthetic providers (для B2.1 settings и migration — фазы first/second). Это не Windows/WebView2/реальная модель/API проверка.
+- Полный `python -m unittest discover -s tests -p 'test_*.py'` сначала выявил отсутствие PyInstaller hidden imports для Arena provider; в `windows_app/build/build_windows.ps1` добавлены `arena_provider`, `credential_store`, `desktop_modules`, `arena_ledger`. После разрешения merge-конфликтов повторный прогон: **371 тест, OK, 1 skipped** (включая `tests.test_b21_source_archive`: 2 tests, OK); `windows_app/tests`: **3 tests, OK**.
 - `node tests/ui_permission_race.js`, `node windows_app/tests/activity_contract.mjs` и `node --check` для всех `windows_app/tests/*.cjs` прошли.
 - В `windows_app/frontend/services/desktop-live.js` добавлено объединение одновременных read-only `snapshot` запросов; perf browser ранее обнаружил дублирующее чтение на старте. Harness проверяет один `snapshot`, отсутствие resend при expired events, селекцию/позицию чтения, follow-at-end, поведение на 760×480 и 100/500 сессиях. В Desktop live-тесте исправлены предположения Agent mode/текста статуса; разрешены только ошибки тех сетевых запросов, которые тест намеренно abort-ит.
 - Исходный ZIP именно сборки №4 не найден и не собран, SHA-256/детальная archive report не готовы. PyInstaller/PowerShell, Windows/WebView2, реальная модель/Blender и Windows helper не запускались. Платные Arena/API обращения не выполнялись.
 
 ### Следующие действия
 
-1. Проверить полный diff и сохранить текущий WIP checkpoint-коммитом до интеграции remote; безопасно объединить 64 удалённых коммита без reset/rebase/force push и разрешить только проверенные конфликты.
+1. Завершить проверенный merge-коммит; затем запушить только текущую ветку и сверить удалённый SHA.
 2. Продолжить аудит Arena provider/ledger/credential flow и Desktop modules API/UI, выполнить независимые synthetic safety tests без сетевых/платных вызовов.
 3. Довести browser coverage #027 до известных сценариев (включая смену сессии); не придумывать отсутствующие критерии и оставить их блокирующими приём.
 4. Разобраться с реальным исходным архивом/версией «сборка №4», затем собрать ZIP, проверить состав, чистую распаковку/import closure и SHA-256.
