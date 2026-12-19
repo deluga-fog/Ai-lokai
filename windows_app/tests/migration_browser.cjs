@@ -104,8 +104,14 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    // Contract fixture through the actual Desktop snapshot renderer: no model thought
    // text, accurate terminal states, success-only grouping, and credential redaction.
    let activityFixtureMode = 'running';
+   const taskStopRequests = [];
    await page.route('**/api/b1', async route => {
     const request = route.request().postDataJSON();
+    if (request.action === 'stop') {
+     taskStopRequests.push(request.request_id);
+     await route.fulfill({json:{api_version:'1.0-experimental',ok:true,request_id:request.request_id}});
+     return;
+    }
     if (request.action !== 'snapshot') { await route.continue(); return; }
     const response = await route.fetch();
     const data = await response.json();
@@ -178,6 +184,31 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     cursor:getComputedStyle(document.querySelector('#b1-history .b1-message-streaming .message-text'),'::after').animationName,
    }));
    assert.deepEqual(reducedMotion, {spinner:'none',shine:'none',cursor:'none'}, 'reduced-motion must stop all activity animations');
+   await nav('modules');
+   const taskDock = page.locator('#b1-task-dock');
+   await taskDock.waitFor({state:'visible'});
+   await taskDock.locator('.b1-task-status').getByText('Проверка выполняется', {exact:true}).waitFor();
+   await taskDock.locator('.b1-task-details > summary').click();
+   await taskDock.locator('.b1-task-answer').getByText('streamed synthetic answer', {exact:true}).waitFor();
+   assert.equal(await taskDock.locator('.b1-task-tools .b1-activity-tool').count(), 8,
+                'the temporary task tray exposes actual current-request activity and output');
+   const activeTaskId = (await api('snapshot')).active.session_id;
+   assert.equal(await taskDock.locator('[data-b1-task-open]').getAttribute('data-session-id'), activeTaskId,
+                'the temporary task tray links to the originating chat');
+   assert.equal(await taskDock.locator('[data-b1-task-stop]').isEnabled(), true,
+                'the temporary task tray exposes an addressable Stop action');
+   await taskDock.locator('[data-b1-task-open]').click();
+   await page.locator('#b1-chat').waitFor();
+   await page.waitForFunction(() => document.querySelector('#b1-task-dock')?.hidden === true);
+   await nav('modules');
+   await page.locator('#b1-task-dock:not([hidden])').waitFor();
+   const taskStopResponse = page.waitForResponse(response => response.url().endsWith('/api/b1')
+    && response.request().postDataJSON().action === 'stop');
+   await page.locator('#b1-task-dock [data-b1-task-stop]').click();
+   const stoppedTask = await taskStopResponse;
+   assert.equal(stoppedTask.request().postDataJSON().request_id, 'synthetic-activity-fixture');
+   assert.deepEqual(taskStopRequests, ['synthetic-activity-fixture'], 'Stop must be scoped to the displayed request ID');
+   await nav('chat');
    activityFixtureMode = 'permission';
    await page.reload({waitUntil:'load'});
    await page.locator('#b1-permission').waitFor({state:'visible'});
@@ -208,6 +239,18 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await nav('settings');
    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim()), '228px');
    await nav('chat');
+   await page.locator('.topbar [data-action=toggle-right]').click();
+   await page.locator('.left-resize').dblclick();
+   await page.locator('.right-resize').dblclick();
+   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim()), '238px');
+   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--right-width').trim()), '310px');
+   assert.equal(await page.locator('.left-resize').getAttribute('aria-valuenow'), '238');
+   assert.equal(await page.locator('.right-resize').getAttribute('aria-valuenow'), '310');
+   await page.locator('.left-resize').focus(); await page.keyboard.press('ArrowRight');
+   await page.locator('.right-resize').focus(); await page.keyboard.press('ArrowLeft');
+   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim()), '248px');
+   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--right-width').trim()), '320px');
+   await page.locator('.topbar [data-action=toggle-right]').click();
    const skillInventory = await api('skills');
    const runCommandSkill = skillInventory.skills.find(skill => skill.id === 'run_command');
    assert.ok(runCommandSkill, 'run_command skill must be present in the static registry');
@@ -216,7 +259,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
                 'fixture must exist at B2_DATA/skills/run_command/MY_NOTES.md');
    assert.ok(!JSON.stringify(skillInventory).includes('PRIVATE-NOTES-SENTINEL'),
              'the skills API must not read MY_NOTES.md contents');
-   await nav('skills');
+   await nav('modules');
    const skillCard = page.locator('[data-skill-card=run_command]');
    await skillCard.waitFor();
    await skillCard.getByText('MY_NOTES.md: есть; не читается интерфейсом', {exact:false}).waitFor();
@@ -224,6 +267,9 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await skillCard.locator('[data-skill-document]').click();
    await skillCard.locator('.skill-document').getByText('# Навык: команды терминала', {exact:false}).waitFor();
    assert.ok(!(await page.locator('body').innerText()).includes('PRIVATE-NOTES-SENTINEL'));
+   await page.locator('[data-open-module-permissions]').click();
+   await page.locator('[data-settings-pane=workspace]:not([hidden]) #live-permission-restrict').waitFor();
+   await nav('modules');
    const localCatalog = await api('local_models');
    assert.deepEqual(localCatalog.models, [], 'invalid synthetic fixture bytes must never be treated as real GGUF models');
    assert.equal(localCatalog.ignored_count, 2, 'both fake GGUF fixtures should be explicitly rejected');
@@ -463,9 +509,13 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await page.locator('#live-files-refresh').click();
    assert.equal(await page.locator('#live-files-list [data-workspace-file-path="browser-note.txt"]').count(), 0,
                 'a chat must not list another chat workspace');
-   await nav('tools');
-   const webTool = page.locator('#live-tools-list .settings-card').filter({has:page.getByRole('heading',{name:'web_search',exact:true})});
-   await webTool.getByText('Доступен в текущем чате и режиме').waitFor();
+   await nav('modules');
+   assert.equal(await page.locator('.desktop-nav [data-page=tools],.desktop-nav [data-page=skills],.desktop-nav [data-page=tasks]').count(), 0,
+                'Tools, Skills, and Background Tasks must not be separate navigation sections');
+   const webTool = page.locator('#live-module-capabilities .module-tool-card').filter({has:page.getByRole('heading',{name:'web_search',exact:true})});
+   await webTool.getByText('Доступен сейчас', {exact:true}).waitFor();
+   await webTool.locator('small').getByText('Модуль: Сеть и поиск', {exact:false}).waitFor();
+   await page.locator('#live-module-permissions').getByRole('heading', {name:'Разрешения и безопасность',exact:true}).waitFor();
    await nav('projects'); await page.locator('#live-project-create').waitFor();
    await page.locator('#live-project-create [name=web]').check();
    await page.locator('#live-project-create [name=coding]').check();
@@ -474,24 +524,23 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    const projectId = await page.locator('.live-project-form').getAttribute('data-project-id');
    await page.locator(`[data-project-assign="${projectId}"]`).click();
    await page.getByText(`Текущая политика: ${projectId}`, {exact:true}).waitFor();
-   await nav('tools');
-   await page.waitForFunction(() => {
-    const text = document.querySelector('#live-tools-list')?.innerText || '';
-    return text && !text.includes('Загрузка реестра') && !text.includes('web_search');
-   }, null, {timeout:10000});
-   assert.equal(await webTool.count(), 0, 'tools disabled by project policy must not be listed as available');
+   await nav('modules');
+   const disabledWebTool = page.locator('#live-module-capabilities .module-tool-card').filter({has:page.getByRole('heading',{name:'web_search',exact:true})});
+   await disabledWebTool.getByText('выключен политикой проекта', {exact:true}).waitFor();
+   assert.equal(await disabledWebTool.count(), 1, 'the unified module registry shows policy-disabled tools as unavailable');
    const capabilities = await api('capabilities');
    assert.ok(!capabilities.tools.includes('web_search') && !capabilities.tools.includes('run_command'));
    await nav('chat'); await send('project policy check');
    await page.locator('#b1-prompt').fill('background browser stop');
    await page.locator('#b1-composer button[type=submit]').click();
    await page.getByText('slow synthetic stream fragment', {exact:false}).last().waitFor();
-   await nav('tasks');
-   await page.locator('#live-task-active').waitFor({state:'visible'});
-   await page.locator('#live-task-state').getByText('Ход выполняется.', {exact:true}).waitFor();
-   assert.ok(Number(await page.locator('#live-task-elapsed').textContent().then(v=>parseInt(v,10))) >= 0);
-   await page.locator('#live-task-stop').click();
-   await page.locator('#live-task-none').getByText('Нет активного хода.', {exact:true}).waitFor();
+   await nav('chat');
+   assert.equal(await page.locator('.desktop-nav [data-page=tasks]').count(), 0, 'long operations have no permanent Background Tasks section');
+   assert.equal(await page.locator('#b1-stop').isEnabled(), true, 'the current chat retains Stop for its active operation');
+   await page.locator('#b1-stop').click();
+   await page.waitForFunction(() => document.querySelector('#b1-stop')?.disabled === true, null, {timeout:15000});
+   assert.equal(await page.locator('#b1-task-dock').evaluate(node => node.hidden), true,
+                'the task tray is suppressed in chat, where inline activity and Stop remain visible');
    await history();
    page.once('dialog', d=>d.accept());
    await page.locator(`[data-history-action=delete][data-session-id="${a}"]`).click();

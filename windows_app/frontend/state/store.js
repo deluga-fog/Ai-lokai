@@ -56,7 +56,6 @@ export const state = {
   messages: [],
   demoStreamRunning: false,
   demoAttempt: 0,
-  demoTask: { status: "Не запущена", progress: 0 },
   wizardStep: 0,
   wizardValues: {},
   demoModules: [

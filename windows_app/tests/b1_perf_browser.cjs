@@ -39,7 +39,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
     await page.goto(process.env.B1_TEST_URL+'/desktop/',{waitUntil:'domcontentloaded'});
     await page.waitForFunction(() => document.querySelectorAll('#b1-history > .message').length === 301, null,{timeout:10000});
     await page.evaluate(() => {
-      const history=document.querySelector('#b1-history'); history.scrollTop=0;
+      const history=document.querySelector('#b1-history'); document.querySelector('#b1-conversation-scroll').scrollTop=0;
       window.beforeMessage=history.children[0]; window.beforeSession=document.querySelector('#b1-sessions').children[0];
       const text=document.createTreeWalker(window.beforeMessage.querySelector('.message-text'),NodeFilter.SHOW_TEXT).nextNode();
       const selection=window.getSelection(); const range=document.createRange();
@@ -56,7 +56,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
       sameSession:window.beforeSession===document.querySelector('#b1-sessions').children[0],
       selectionPreserved:window.beforeMessage.contains(window.getSelection().anchorNode),
       thoughtOpen:document.querySelector('#b1-thought').open,
-      scrollTop:document.querySelector('#b1-history').scrollTop,
+      scrollTop:document.querySelector('#b1-conversation-scroll').scrollTop,
       heading:Boolean(document.querySelector('#b1-history h1')),
       code:Boolean(document.querySelector('#b1-history pre code')) }));
     delete result.start;
@@ -88,7 +88,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
       // Follow the live response only when the reader is already at the end;
       // preserve the exact reading position when they have scrolled upward.
       const beforeFollow = await page.evaluate(() => {
-        const history=document.querySelector('#b1-history'); history.scrollTop=history.scrollHeight;
+        const history=document.querySelector('#b1-conversation-scroll'); history.scrollTop=history.scrollHeight;
         return {scrollHeight:history.scrollHeight,clientHeight:history.clientHeight,scrollTop:history.scrollTop,
           textLength:document.querySelector('#b1-history .b1-message-streaming .message-text').textContent.length};
       });
@@ -99,27 +99,27 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
         document.querySelector('#b1-history .b1-message-streaming .message-text')?.textContent.length > length,
         beforeFollow.textLength, {timeout:8000});
       const followed = await page.evaluate(() => {
-        const history=document.querySelector('#b1-history');
+        const history=document.querySelector('#b1-conversation-scroll');
         return {scrollHeight:history.scrollHeight,clientHeight:history.clientHeight,scrollTop:history.scrollTop};
       });
       assert(followed.scrollHeight > beforeFollow.scrollHeight, 'live response should increase scrollable content');
       assert(followed.scrollHeight-followed.scrollTop-followed.clientHeight < 2, 'reader at the end must follow streamed growth');
 
-      await page.evaluate(() => { document.querySelector('#b1-history').scrollTop=0; });
-      const beforeReading = await page.evaluate(() => ({scrollTop:document.querySelector('#b1-history').scrollTop,
+      await page.evaluate(() => { document.querySelector('#b1-conversation-scroll').scrollTop=0; });
+      const beforeReading = await page.evaluate(() => ({scrollTop:document.querySelector('#b1-conversation-scroll').scrollTop,
         textLength:document.querySelector('#b1-history .b1-message-streaming .message-text').textContent.length}));
       scrollDeltasRemaining=1;
       await page.waitForFunction(length =>
         document.querySelector('#b1-history .b1-message-streaming .message-text')?.textContent.length > length,
         beforeReading.textLength, {timeout:8000});
-      const stayed = await page.evaluate(() => ({scrollTop:document.querySelector('#b1-history').scrollTop,
+      const stayed = await page.evaluate(() => ({scrollTop:document.querySelector('#b1-conversation-scroll').scrollTop,
         scrollHeight:document.querySelector('#b1-history').scrollHeight}));
       assert(stayed.scrollHeight > followed.scrollHeight, 'second live response should add more history');
       assert.equal(stayed.scrollTop, beforeReading.scrollTop, 'streaming must not pull a reader away from older messages');
 
       await page.setViewportSize({width:760,height:480});
       const beforeShortViewport = await page.evaluate(() => {
-        const history=document.querySelector('#b1-history'); history.scrollTop=history.scrollHeight;
+        const history=document.querySelector('#b1-conversation-scroll'); history.scrollTop=history.scrollHeight;
         return {scrollHeight:history.scrollHeight,clientHeight:history.clientHeight,scrollTop:history.scrollTop,
           textLength:document.querySelector('#b1-history .b1-message-streaming .message-text').textContent.length};
       });
@@ -129,12 +129,42 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
         document.querySelector('#b1-history .b1-message-streaming .message-text')?.textContent.length > length,
         beforeShortViewport.textLength, {timeout:8000});
       const shortViewport = await page.evaluate(() => {
-        const history=document.querySelector('#b1-history');
+        const history=document.querySelector('#b1-conversation-scroll');
         return {scrollHeight:history.scrollHeight,clientHeight:history.clientHeight,scrollTop:history.scrollTop};
       });
       assert(shortViewport.scrollHeight > beforeShortViewport.scrollHeight);
       assert(shortViewport.scrollHeight-shortViewport.scrollTop-shortViewport.clientHeight < 2,
              'end-follow must still work in a narrow, short viewport');
+      const composerBefore=await page.evaluate(() => ({height:document.querySelector('.composer-wrap').getBoundingClientRect().height,
+        inputHeight:document.querySelector('#b1-prompt').getBoundingClientRect().height}));
+      await page.locator('#b1-prompt').fill('one\ntwo\nthree');
+      await page.waitForTimeout(100);
+      const composerAtBottom=await page.evaluate(() => {
+        const scroll=document.querySelector('#b1-conversation-scroll');
+        return {height:document.querySelector('.composer-wrap').getBoundingClientRect().height,
+          inputHeight:document.querySelector('#b1-prompt').getBoundingClientRect().height,
+          gap:scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight,
+          composerBottom:document.querySelector('.composer-wrap').getBoundingClientRect().bottom,
+          viewportHeight:window.innerHeight};
+      });
+      assert(composerAtBottom.inputHeight>composerBefore.inputHeight, 'multiline input should grow the composer');
+      assert(composerAtBottom.gap<2, 'a reader pinned to the end stays pinned when the composer grows');
+      assert(composerAtBottom.composerBottom<=composerAtBottom.viewportHeight, `the composer remains visible in a short window: ${JSON.stringify({composerBefore,composerAtBottom})}`);
+      await page.evaluate(() => { document.querySelector('#b1-conversation-scroll').scrollTop=0; });
+      await page.waitForFunction(() => !document.querySelector('#b1-return-bottom').hidden);
+      const readingPosition=await page.evaluate(() => document.querySelector('#b1-conversation-scroll').scrollTop);
+      await page.locator('#b1-prompt').fill('one\ntwo\nthree\nfour\nfive\nsix\nseven');
+      await page.waitForTimeout(100);
+      const composingWhileReading=await page.evaluate(() => ({
+        top:document.querySelector('#b1-conversation-scroll').scrollTop,
+        jumpHidden:document.querySelector('#b1-return-bottom').hidden,
+        inputHeight:document.querySelector('#b1-prompt').getBoundingClientRect().height,
+        composerBottom:document.querySelector('.composer-wrap').getBoundingClientRect().bottom,
+        viewportHeight:window.innerHeight}));
+      assert(composingWhileReading.inputHeight>composerAtBottom.inputHeight);
+      assert.equal(composingWhileReading.top, readingPosition, 'composer growth must retain the reader position');
+      assert.equal(composingWhileReading.jumpHidden, false, 'the return-to-bottom control remains available while reading');
+      assert(composingWhileReading.composerBottom<=composingWhileReading.viewportHeight, `composer stays visible while attachments or input resize: ${JSON.stringify(composingWhileReading)}`);
     }
     await browser.close();
   }
@@ -163,6 +193,73 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
     const answer=await page.locator('#b1-history .assistant .message-text').innerText();
     assert.equal(answer.trim(),'recovered complete after'); assert.equal(snapshots,2); assert.equal(sends,0);
     console.log('events_expired recovery via one snapshot without resend: OK');
+    await browser.close();
+  }
+  if (!baseline) {
+    const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH || await bin.executablePath(), args:bin ? bin.args : [], headless:true});
+    const page = await browser.newPage({viewport:{width:1280,height:720}});
+    const sessions = [{id:'s1',preview:'synthetic session one'}, {id:'s2',preview:'synthetic session two'}];
+    const messagesFor = id => Array.from({length:300}, (_,i) => ({
+      role:i % 2 ? 'assistant' : 'user', content:`${id} message ${i} · ${'scroll fixture '.repeat(8)}`,
+    }));
+    let selected = 's1';
+    await page.route('**/api/b1', async route => {
+      const req = route.request().postDataJSON(); let data;
+      if (req.action === 'snapshot') {
+        data={ok:true,cursor:0,state:{session_id:selected,messages:messagesFor(selected),sessions},active:null,terminal:null};
+      } else if (req.action === 'watch') {
+        data={ok:true,session_id:selected,cursor:0,active:null};
+      } else if (req.action === 'select') {
+        selected=req.session_id;
+        data={ok:true,state:{session_id:selected,messages:messagesFor(selected),sessions,interaction_mode:'Chat'}};
+      } else if (req.action === 'dictionary_status') data={ok:true,dictionary:{installed:false,enabled:false}};
+      else if (req.action === 'blender_status') data={ok:true,blender:{busy:false,component_installed:true}};
+      else throw new Error('Unexpected session-scroll API '+req.action);
+      await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});
+    });
+    await page.goto(process.env.B1_TEST_URL+'/desktop/',{waitUntil:'domcontentloaded'});
+    await page.waitForFunction(() => document.querySelectorAll('#b1-history > .message').length === 300,null,{timeout:10000});
+    await page.evaluate(() => { document.querySelector('#b1-conversation-scroll').scrollTop=0; });
+    await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('b1-chat-scroll-v1') || '{}').s1?.top === 0);
+    await page.locator('#b1-sessions [data-b1-session="s2"]').click();
+    await page.waitForFunction(() => document.querySelector('#b1-history')?.dataset.session === 's2',null,{timeout:10000});
+    await page.waitForFunction(() => document.querySelector('#b1-sessions [data-b1-session="s2"]')?.getAttribute('aria-current') === 'true',null,{timeout:10000});
+    let position=await page.evaluate(() => {
+      const scroll=document.querySelector('#b1-conversation-scroll');
+      return {top:scroll.scrollTop,height:scroll.scrollHeight,client:scroll.clientHeight};
+    });
+    assert(position.height > position.client);
+    assert(position.height-position.top-position.client < 2,
+      'a chat without a saved position must open at the latest message');
+    await page.evaluate(() => { document.querySelector('#b1-conversation-scroll').scrollTop=0; });
+    await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('b1-chat-scroll-v1') || '{}').s2?.top === 0);
+    await page.locator('#b1-sessions [data-b1-session="s1"]').click();
+    await page.waitForFunction(() => document.querySelector('#b1-history')?.dataset.session === 's1',null,{timeout:10000});
+    position=await page.evaluate(() => {
+      const scroll=document.querySelector('#b1-conversation-scroll');
+      return {top:scroll.scrollTop,height:scroll.scrollHeight,client:scroll.clientHeight};
+    });
+    assert.equal(position.top,0,'switching chats restores a saved reading position');
+    await page.evaluate(() => { const scroll=document.querySelector('#b1-conversation-scroll'); scroll.scrollTop=scroll.scrollHeight; });
+    await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('b1-chat-scroll-v1') || '{}').s1?.atBottom === true);
+    await page.locator('#b1-sessions [data-b1-session="s2"]').click();
+    await page.waitForFunction(() => document.querySelector('#b1-history')?.dataset.session === 's2',null,{timeout:10000});
+    position=await page.evaluate(() => {
+      const scroll=document.querySelector('#b1-conversation-scroll');
+      return {top:scroll.scrollTop,height:scroll.scrollHeight,client:scroll.clientHeight};
+    });
+    assert.equal(position.top,0,'each chat keeps its own saved position');
+    await page.evaluate(() => { const scroll=document.querySelector('#b1-conversation-scroll'); scroll.scrollTop=scroll.scrollHeight; });
+    await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('b1-chat-scroll-v1') || '{}').s2?.atBottom === true);
+    await page.locator('#b1-sessions [data-b1-session="s1"]').click();
+    await page.waitForFunction(() => document.querySelector('#b1-history')?.dataset.session === 's1',null,{timeout:10000});
+    position=await page.evaluate(() => {
+      const scroll=document.querySelector('#b1-conversation-scroll');
+      return {top:scroll.scrollTop,height:scroll.scrollHeight,client:scroll.clientHeight};
+    });
+    assert(position.height-position.top-position.client < 2,
+      'a chat pinned at the end returns to its own end after switching');
+    console.log('session switching preserves the reader’s top/end position: OK');
     await browser.close();
   }
 })().catch(e=>{console.error(e);process.exit(1);});

@@ -19,6 +19,99 @@ let lastError = '', permissionInFlight = false, mutation = 0;
 let readinessTimer = null, resourceTimer = null, resourceEpoch = 0, resourcesStarted = false;
 let providerInfo = null, resourceInfo = null, contextSize = null;
 const generationHistory = [];
+const chatScrollStorageKey = 'b1-chat-scroll-v1';
+const chatScrollLimit = 80;
+let chatScrollPositions = null;
+function getChatScrollPositions() {
+  if (chatScrollPositions) return chatScrollPositions;
+  chatScrollPositions = new Map();
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(chatScrollStorageKey) || '{}');
+    for (const [sessionId, position] of Object.entries(stored).slice(-chatScrollLimit)) {
+      if (position && Number.isFinite(position.top) && position.top >= 0 && typeof position.atBottom === 'boolean')
+        chatScrollPositions.set(sessionId, {top:position.top, atBottom:position.atBottom});
+    }
+  } catch (_) { /* Scroll restoration is optional; never block the chat. */ }
+  return chatScrollPositions;
+}
+function saveChatScroll(sessionId, top, atBottom) {
+  if (!sessionId || !Number.isFinite(top) || top < 0) return;
+  const positions = getChatScrollPositions();
+  positions.delete(sessionId);
+  positions.set(sessionId, {top, atBottom:Boolean(atBottom)});
+  while (positions.size > chatScrollLimit) positions.delete(positions.keys().next().value);
+  try { sessionStorage.setItem(chatScrollStorageKey, JSON.stringify(Object.fromEntries(positions))); }
+  catch (_) { /* In-memory chat positions remain available if sessionStorage is full. */ }
+}
+function conversationGap(conversation) {
+  return Math.max(0, conversation.scrollHeight - conversation.clientHeight - conversation.scrollTop);
+}
+function conversationAtBottom(conversation) { return conversationGap(conversation) <= 2; }
+function syncReturnToBottom(conversation) {
+  const button = byId('b1-return-bottom');
+  if (button?.isConnected) button.hidden = conversationAtBottom(conversation);
+}
+function pinConversationToBottom(conversation) {
+  conversation.scrollTop = conversation.scrollHeight;
+  const sessionId = conversation.dataset.sessionId;
+  if (sessionId) saveChatScroll(sessionId, conversation.scrollTop, true);
+  syncReturnToBottom(conversation);
+}
+function bindConversationScroll(conversation) {
+  if (!conversation || conversation._b1ScrollBound) return;
+  conversation._b1ScrollBound = true;
+  conversation.addEventListener('scroll', () => {
+    const sessionId = conversation.dataset.sessionId;
+    if (!sessionId) return;
+    saveChatScroll(sessionId, conversation.scrollTop, conversationAtBottom(conversation));
+    syncReturnToBottom(conversation);
+  }, {passive:true});
+  if (typeof ResizeObserver !== 'function') return;
+  const observer = new ResizeObserver(() => {
+    const sessionId = conversation.dataset.sessionId;
+    if (!sessionId) return;
+    const saved = getChatScrollPositions().get(sessionId);
+    if (saved?.atBottom) {
+      requestAnimationFrame(() => {
+        if (conversation.isConnected && conversation.dataset.sessionId === sessionId
+            && getChatScrollPositions().get(sessionId)?.atBottom) pinConversationToBottom(conversation);
+      });
+    } else {
+      saveChatScroll(sessionId, conversation.scrollTop, false);
+      syncReturnToBottom(conversation);
+    }
+  });
+  observer.observe(conversation);
+  const composer = byId('b1-composer');
+  const content = byId('content');
+  if (composer) observer.observe(composer);
+  if (content) observer.observe(content);
+  conversation._b1ResizeObserver = observer;
+}
+function beginConversationUpdate(conversation, sessionId) {
+  const previousSession = conversation.dataset.sessionId || '';
+  const sameSession = previousSession === sessionId;
+  if (previousSession && !sameSession)
+    saveChatScroll(previousSession, conversation.scrollTop, conversationAtBottom(conversation));
+  const top = conversation.scrollTop;
+  const follow = sameSession ? conversationAtBottom(conversation)
+    : getChatScrollPositions().get(sessionId)?.atBottom === true;
+  conversation.dataset.sessionId = sessionId;
+  return {sameSession, top, follow};
+}
+function finishConversationUpdate(conversation, sessionId, update) {
+  const saved = getChatScrollPositions().get(sessionId);
+  if (update.sameSession) {
+    if (update.follow) pinConversationToBottom(conversation);
+    else conversation.scrollTop = update.top;
+  } else if (saved) {
+    if (saved.atBottom) pinConversationToBottom(conversation);
+    else conversation.scrollTop = saved.top;
+  } else pinConversationToBottom(conversation);
+  const atBottom = conversationAtBottom(conversation);
+  saveChatScroll(sessionId, conversation.scrollTop, atBottom);
+  syncReturnToBottom(conversation);
+}
 export function liveTelemetry() {
   const active = snapshot?.active;
   if (active && Number.isFinite(active.elapsed_seconds) && !Number.isFinite(active._observed)) active._observed = performance.now();
@@ -286,6 +379,99 @@ function statusText() {
     return `Завершение: ${terminal.status} · ${terminal.finish_reason}`;
   return 'Локальное ядро подключено · готовность модели проверяется при отправке';
 }
+function renderActiveTaskDock(elapsed) {
+  const dock = byId('b1-task-dock');
+  if (!dock) return;
+  const active = snapshot?.active;
+  if (!active?.request_id || state.page === 'chat') {
+    if (!dock.hidden || dock.childElementCount) {
+      dock.hidden = true;
+      dock.replaceChildren();
+      delete dock.dataset.requestId;
+    }
+    return;
+  }
+  dock.hidden = false;
+  if (dock.dataset.requestId !== active.request_id) {
+    dock.dataset.requestId = active.request_id;
+    const session = (snapshot?.state?.sessions || []).find(item => item.id === active.session_id);
+    const article = document.createElement('section'); article.className = 'b1-task-card';
+    const header = document.createElement('div'); header.className = 'b1-task-header';
+    const heading = document.createElement('div');
+    const kicker = document.createElement('span'); kicker.className = 'b1-task-kicker'; kicker.textContent = 'АКТИВНАЯ ЗАДАЧА';
+    const title = document.createElement('strong'); title.className = 'b1-task-title';
+    title.textContent = session?.title || `Чат · ${String(active.session_id || '').slice(0, 8)}`;
+    heading.append(kicker, title);
+    const stateBlock = document.createElement('div'); stateBlock.className = 'b1-task-state-block';
+    const status = document.createElement('span'); status.className = 'b1-task-status'; status.setAttribute('role', 'status');
+    const elapsedNode = document.createElement('small'); elapsedNode.className = 'b1-task-elapsed'; elapsedNode.setAttribute('aria-live', 'off');
+    stateBlock.append(status, elapsedNode);
+    const actions = document.createElement('div'); actions.className = 'b1-task-actions';
+    const open = document.createElement('button'); open.type = 'button'; open.className = 'button-quiet';
+    open.dataset.b1TaskOpen = 'true'; open.dataset.sessionId = active.session_id; open.dataset.requestId = active.request_id;
+    open.textContent = 'Открыть исходный чат';
+    const stop = document.createElement('button'); stop.type = 'button'; stop.className = 'button-quiet b1-task-stop';
+    stop.dataset.b1TaskStop = 'true'; stop.dataset.requestId = active.request_id; stop.textContent = 'Остановить задачу';
+    actions.append(open, stop);
+    header.append(heading, stateBlock, actions);
+    const details = document.createElement('details'); details.className = 'b1-task-details';
+    const summary = document.createElement('summary'); summary.textContent = 'Список действий и вывод';
+    const tools = document.createElement('div'); tools.className = 'b1-task-tools';
+    const answerBlock = document.createElement('div'); answerBlock.className = 'b1-task-answer-block'; answerBlock.hidden = true;
+    const answerTitle = document.createElement('h3'); answerTitle.textContent = 'Текущий ответ';
+    const answer = document.createElement('pre'); answer.className = 'b1-task-answer';
+    answerBlock.append(answerTitle, answer);
+    const empty = document.createElement('p'); empty.className = 'b1-task-empty';
+    empty.textContent = 'Ожидание событий ядра. Проценты выполнения не оцениваются.';
+    details.append(summary, tools, answerBlock, empty);
+    article.append(header, details);
+    dock.replaceChildren(article);
+    dock._taskSessionTitle = title;
+    dock._taskStatus = status;
+    dock._taskElapsed = elapsedNode;
+    dock._taskOpen = open;
+    dock._taskStop = stop;
+    dock._taskDetails = details;
+    dock._taskTools = tools;
+    dock._taskAnswerBlock = answerBlock;
+    dock._taskAnswer = answer;
+    dock._taskEmpty = empty;
+    dock.dataset.detailKey = '';
+  }
+  const currentSession = (snapshot?.state?.sessions || []).find(item => item.id === active.session_id);
+  if (dock._taskSessionTitle) dock._taskSessionTitle.textContent = currentSession?.title || `Чат · ${String(active.session_id || '').slice(0, 8)}`;
+  const answerText = active.answer ? redactActivityText(String(active.answer).slice(-3000))
+    : String(dock._taskAnswer?.textContent || '');
+  const currentTool = (active.tools || []).slice().reverse().find(item => item.status === 'running');
+  const taskStatus = active.interrupted ? 'Останавливается…'
+    : active.permission ? 'Ожидается подтверждение в исходном чате'
+    : currentTool ? `${activityToolLabel(currentTool.name)} выполняется`
+    : active.model_error ? 'Запрос завершился с ошибкой'
+    : answerText ? 'Модель формирует ответ' : 'Модель обрабатывает запрос';
+  if (dock._taskStatus && dock._taskStatus.textContent !== taskStatus) dock._taskStatus.textContent = taskStatus;
+  if (dock._taskElapsed) dock._taskElapsed.textContent = Number.isFinite(elapsed) ? `${Math.floor(elapsed)} с` : 'время неизвестно';
+  const sameChat = snapshot?.state?.session_id === active.session_id;
+  if (dock._taskOpen) {
+    dock._taskOpen.disabled = !sameChat;
+    dock._taskOpen.setAttribute('aria-label', sameChat ? 'Открыть исходный чат с задачей' : 'Исходный чат временно недоступен');
+  }
+  if (dock._taskStop) {
+    dock._taskStop.disabled = !online || active.interrupted === true || !sameChat;
+    dock._taskStop.setAttribute('aria-label', `Остановить задачу ${active.request_id}`);
+  }
+  const tools = (Array.isArray(active.tools) ? active.tools : []).slice(-8);
+  const detailKey = JSON.stringify([tools.map(item => [item.id, item.name, item.status, item.result,
+    item.elapsed, item.confirmed, item.approval_required, item.activity_segment]), active.permission?.id || '', active.interrupted]);
+  if (dock.dataset.detailKey !== detailKey) {
+    dock.dataset.detailKey = detailKey;
+    const opened = new Set(Array.from(dock._taskTools.querySelectorAll('details[open]'), node => node.dataset.key));
+    dock._taskTools.replaceChildren();
+    activityGroups(tools).forEach((group, index) => dock._taskTools.append(createActivityGroup(group, index, opened)));
+  }
+  dock._taskAnswerBlock.hidden = !answerText;
+  setPlainText(dock._taskAnswer, answerText);
+  dock._taskEmpty.hidden = Boolean(tools.length || answerText || active.permission);
+}
 export function liveChatPage() {
   return `<div class="chat-screen" id="b1-chat">
     <div class="chat-header"><div><span class="page-kicker">РАБОЧЕЕ ПРОСТРАНСТВО</span><h1>Чат</h1><p id="b1-mode-description">Выберите Chat или Agent для этого чата.</p></div>
@@ -296,9 +482,19 @@ export function liveChatPage() {
     <div class="b1-live-status" id="b1-status" role="status">Подключение…</div>
     <button type="button" class="button-quiet b1-live-warning" id="b1-ack" hidden>Я проверил историю и файлы; очистить очередь</button>
     <nav class="b1-live-history" id="b1-sessions" aria-label="История чатов"></nav>
-    <div class="message-list" id="b1-history" aria-live="polite"></div>
-    <div id="b1-active-details"></div>
-    <details class="thinking b1-private-thinking" id="b1-thought" hidden data-activity-status="idle"><summary><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-thinking-brain"></use></svg><span>Активность запроса</span><span id="b1-activity-status" role="status" aria-live="polite"></span><span id="b1-activity-marker" aria-hidden="true"></span><span id="b1-activity-spinner" aria-hidden="true"></span></summary><p class="b1-activity-disclaimer">Внутренние рассуждения модели не отображаются. Статус и действия показываются только по событиям текущего хода.</p><div class="b1-activity-items"></div></details>
+    <div class="b1-conversation-frame">
+      <div class="b1-conversation-scroll" id="b1-conversation-scroll" role="region" aria-label="Сообщения, действия и подтверждения этого чата" tabindex="0">
+        <div class="message-list" id="b1-history" aria-live="polite"></div>
+        <div id="b1-active-details"></div>
+        <details class="thinking b1-private-thinking" id="b1-thought" hidden data-activity-status="idle"><summary><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-thinking-brain"></use></svg><span>Активность запроса</span><span id="b1-activity-status" role="status" aria-live="polite"></span><span id="b1-activity-marker" aria-hidden="true"></span><span id="b1-activity-spinner" aria-hidden="true"></span></summary><p class="b1-activity-disclaimer">Внутренние рассуждения модели не отображаются. Статус и действия показываются только по событиям текущего хода.</p><div class="b1-activity-items"></div></details>
+        <section class="b1-live-permission" id="b1-permission" hidden aria-live="assertive" aria-labelledby="b1-permission-title">
+          <h2 id="b1-permission-title">Требуется подтверждение действия</h2><p id="b1-why"></p><pre id="b1-command"></pre><pre id="b1-risk"></pre>
+          <p>Ничего не выполнено до вашего решения. Разрешённое действие не изолировано операционной системой.</p>
+          <div class="b1-live-permission-actions"><button type="button" id="b1-deny" class="button-quiet">Отклонить</button><button type="button" id="b1-allow" class="button-quiet">Разрешить один раз</button></div>
+        </section>
+      </div>
+      <button type="button" class="b1-return-bottom" id="b1-return-bottom" hidden aria-label="Перейти к последнему сообщению и действиям">К последнему сообщению ↓</button>
+    </div>
     <div class="composer-wrap"><form id="b1-composer" class="interactive-composer">
       <textarea id="b1-prompt" rows="2" maxlength="30000" placeholder="Напишите сообщение…" aria-label="Текст сообщения"></textarea>
       <div class="b1-file-controls">
@@ -309,7 +505,6 @@ export function liveChatPage() {
       <div class="b1-live-actions"><button type="button" id="b1-attach" class="button-quiet b1-attach-button" aria-label="Прикрепить файлы" title="Прикрепить файлы"><svg aria-hidden="true"><use href="#i-attachment"></use></svg><span>Прикрепить</span></button><button type="button" id="b1-stop" class="button-quiet" disabled>Остановить</button>
       <button type="submit" id="b1-send" class="send-button" aria-label="Отправить сообщение">➜</button></div>
     </form><div class="composer-note">Ответы и разрешения обрабатываются локальным ядром</div></div>
-    <dialog class="b1-live-dialog" id="b1-permission"><h2>Подтвердите действие</h2><p id="b1-why"></p><pre id="b1-command"></pre><pre id="b1-risk"></pre><p>Проверьте действие. Разрешённое выполнение не изолировано операционной системой.</p><button type="button" id="b1-deny" class="button-quiet">Отклонить</button><button type="button" id="b1-allow" class="button-quiet">Разрешить один раз</button></dialog>
   </div>`;
 }
 function setPlainText(node, text) {
@@ -319,6 +514,16 @@ function setPlainText(node, text) {
   if (selection && !selection.isCollapsed &&
       (node.contains(selection.anchorNode) || node.contains(selection.focusNode))) return;
   node.textContent = text;
+}
+function resizePromptField(prompt) {
+  if (!prompt?.isConnected) return;
+  prompt.style.height = 'auto';
+  const style = getComputedStyle(prompt);
+  const borders = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+  const maxHeight = Number.parseFloat(style.maxHeight) || 180;
+  const contentHeight = prompt.scrollHeight + borders;
+  prompt.style.height = `${Math.min(contentHeight, maxHeight)}px`;
+  prompt.style.overflowY = contentHeight > maxHeight ? 'auto' : 'hidden';
 }
 
 function createActivityIcon(name) {
@@ -482,7 +687,6 @@ function article(role, text) {
   body.append(heading, content, details); node.append(avatar, body); setMessageText(node, text); return node;
 }
 function reconcileHistory(history, messages, active, sessionId) {
-  const nearBottom = history.scrollHeight - history.scrollTop - history.clientHeight < 80;
   if (history.dataset.session !== sessionId) {
     history.replaceChildren(); history.dataset.session = sessionId; history._messages = null; history._stream = null;
   }
@@ -496,7 +700,6 @@ function reconcileHistory(history, messages, active, sessionId) {
       } else setMessageText(history._stream, active.answer);
       history._stream?.classList.add('b1-message-streaming');
     } else if (history._stream) { history._stream.remove(); history._stream = null; }
-    if (nearBottom) history.scrollTop = history.scrollHeight;
     return;
   }
   const visible = messages.filter(m => m.role === 'user' || m.role === 'assistant');
@@ -520,7 +723,6 @@ function reconcileHistory(history, messages, active, sessionId) {
     const empty = document.createElement('div'); empty.className = 'b1-live-empty';
     empty.textContent = 'Новый чат. Напишите сообщение.'; history.append(empty);
   }
-  if (nearBottom) history.scrollTop = history.scrollHeight;
 }
 
 function reconcileSessions(container, sessions, selected, locked) {
@@ -543,10 +745,29 @@ function reconcileSessions(container, sessions, selected, locked) {
   }
   for (const button of existing.values()) button.remove();
 }
-
+function renderPermissionPanel(permission) {
+  const panel = byId('b1-permission');
+  if (!panel) return;
+  panel.hidden = !permission;
+  if (!permission) return;
+  setPlainText(byId('b1-why'), redactActivityText(permission.why || ''));
+  setPlainText(byId('b1-command'), redactActivityText(permission.command || ''));
+  const analysis = permission.analysis || {};
+  const values = [analysis.klass && `Тип: ${analysis.klass}`,
+    ...(Array.isArray(analysis.danger) ? analysis.danger.map(x => `Опасность: ${x}`) : []),
+    ...(Array.isArray(analysis.sensitive) ? analysis.sensitive.map(x => `Чувствительный путь: ${x}`) : []),
+    ...(Array.isArray(analysis.external_targets) ? analysis.external_targets.map(x => `Внешний путь: ${x}`) : [])];
+  setPlainText(byId('b1-risk'), redactActivityText(values.filter(Boolean).join('\n')));
+  byId('b1-allow').disabled = permissionInFlight || !online || !(permission.choices || []).includes('y');
+  byId('b1-deny').disabled = permissionInFlight || !online || !(permission.choices || []).includes('n');
+}
 function render() {
   notifyTelemetry();
+  renderActiveTaskDock(liveTelemetry().elapsed);
   if (!byId('b1-chat')) return;
+  const conversation = byId('b1-conversation-scroll');
+  bindConversationScroll(conversation);
+  resizePromptField(byId('b1-prompt'));
   setPlainText(byId('b1-status'), statusText());
   const selectedMode = snapshot?.state?.interaction_mode === 'Agent' ? 'Agent' : 'Chat';
   document.querySelectorAll('[data-chat-mode]').forEach(button => {
@@ -555,7 +776,7 @@ function render() {
     button.disabled = !online || actionBusy || auxiliaryBusy() || uncertain();
   });
   setPlainText(byId('b1-mode-description'), selectedMode === 'Chat'
-    ? 'Chat: только переписка и поддерживаемые вложения; инструменты и фоновые задачи выключены.'
+    ? 'Chat: только переписка и поддерживаемые вложения; внешние инструменты не запускаются.'
     : 'Agent: разрешены только включённые для этого чата инструменты и навыки.');
   byId('b1-migration-note').hidden = snapshot?.state?.agent_migration?.delegation_reviewer !== 'owner-cancelled';
   const locked = !online || actionBusy || Boolean(snapshot?.active) || auxiliaryBusy() || uncertain();
@@ -591,8 +812,10 @@ function render() {
     }
     if (!savedFiles.children.length) savedFiles.textContent = 'Нет сохранённых файлов.';
   }
+  const sessionId = snapshot.state.session_id;
+  const scrollUpdate = beginConversationUpdate(conversation, sessionId);
   const history = byId('b1-history');
-  reconcileHistory(history, snapshot.state.messages || [], snapshot.active, snapshot.state.session_id);
+  reconcileHistory(history, snapshot.state.messages || [], snapshot.active, sessionId);
   reconcileSessions(byId('b1-sessions'), snapshot.state.sessions || [], snapshot.state.session_id, locked || stagedFiles.length > 0);
   let warning = byId('b1-truncated');
   if (snapshot.active?.answer_truncated && !warning) {
@@ -655,19 +878,8 @@ function render() {
       stopped.textContent = 'Ход остановлен.'; entries.append(stopped);
     }
   }
-  const dialog = byId('b1-permission'), permission = snapshot.active?.permission;
-  if (permission) {
-    setPlainText(byId('b1-why'), redactActivityText(permission.why || ''));
-    setPlainText(byId('b1-command'), redactActivityText(permission.command || ''));
-    const analysis = permission.analysis || {};
-    setPlainText(byId('b1-risk'), redactActivityText([analysis.klass && `Тип: ${analysis.klass}`,
-      ...(analysis.danger || []).map(x => `Опасность: ${x}`),
-      ...(analysis.sensitive || []).map(x => `Чувствительный путь: ${x}`),
-      ...(analysis.external_targets || []).map(x => `Внешний путь: ${x}`)].filter(Boolean).join('\n')));
-    byId('b1-allow').disabled = permissionInFlight || !online || !(permission.choices || []).includes('y');
-    byId('b1-deny').disabled = permissionInFlight || !online || !(permission.choices || []).includes('n');
-    if (!dialog.open) dialog.showModal();
-  } else if (dialog.open) dialog.close();
+  renderPermissionPanel(active?.permission);
+  finishConversationUpdate(conversation, sessionId, scrollUpdate);
 }
 function applyEvents(events) {
   const active = snapshot.active;
@@ -860,7 +1072,7 @@ if (desktopLive) {
       // Persist before issuing the request. If the response is lost, never send again.
       sessionStorage.setItem(uncertaintyKey, 'send');
       const result = await api('send', {session_id:sessionId, text, attachments, images});
-      sessionStorage.removeItem(uncertaintyKey); stagedFiles = []; prompt.value = '';
+      sessionStorage.removeItem(uncertaintyKey); stagedFiles = []; prompt.value = ''; resizePromptField(prompt);
       snapshot.state.messages = [...(snapshot.state.messages || []), {role:'user', content:text}];
       snapshot.state.busy = true;
       snapshot.active = {session_id:result.session_id, request_id:result.request_id,
@@ -879,6 +1091,9 @@ if (desktopLive) {
     if (event.target.id !== 'b1-file') return;
     const chosen = Array.from(event.target.files || []); event.target.value = '';
     void uploadChatFiles(chosen);
+  });
+  document.addEventListener('input', event => {
+    if (event.target.id === 'b1-prompt') resizePromptField(event.target);
   });
   document.addEventListener('click', event => {
     if (event.target.closest('#b1-attach') && !actionBusy) byId('b1-file')?.click();
@@ -914,7 +1129,10 @@ if (desktopLive) {
       catch (_) { /* status text is refreshed in render() */ }
     } else if (id === 'b1-new') await newLiveChat();
     else if (event.target.dataset.b1Session) await operation('select', {session_id:event.target.dataset.b1Session});
-    else if (id === 'b1-ack' && online && !actionBusy && !snapshot?.active) {
+    else if (id === 'b1-return-bottom') {
+      const conversation = byId('b1-conversation-scroll');
+      if (conversation) pinConversationToBottom(conversation);
+    } else if (id === 'b1-ack' && online && !actionBusy && !snapshot?.active) {
       sessionStorage.removeItem(uncertaintyKey); stagedFiles = []; lastError = ''; render();
     } else if (id === 'b1-stop' && online && snapshot?.active) {
       try { await api('stop', {request_id:snapshot.active.request_id}); }
@@ -927,9 +1145,6 @@ if (desktopLive) {
       finally { permissionInFlight = false; render(); }
     }
   });
-  document.addEventListener('cancel', event => {
-    if (event.target.id === 'b1-permission') { event.preventDefault(); byId('b1-deny')?.click(); }
-  }, true);
   // Continue read-only polling while navigating demo pages; no generation is started here.
   poll();
 }

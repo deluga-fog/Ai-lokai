@@ -1,4 +1,4 @@
-import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, getLiveArenaStatus, saveLiveArenaKey, deleteLiveArenaKey, configureLiveArena, restoreLiveArenaDefaults, getLiveDesktopModules, setLiveDesktopModule, restoreLiveDesktopModules, saveSessionComponents, setDefaultLiveInteractionMode, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveLocalModels, planLiveLocalModel, setLiveModelDirectory, getLiveModelServerStatus, startLiveLocalModel, stopLiveLocalModel, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, listLiveWorkspaceFiles, readLiveWorkspaceFile, stopLiveTurn, getLiveVoiceStatus, transcribeLiveVoice, synthesizeLiveSpeech, getLiveContext, compactLiveContext, getLiveSearchDiagnostics, getLiveBlenderStatus, setLiveBlenderExecutable, setLiveBlenderRenderSettings, getLiveDictionaryStatus, installLiveDictionary, setLiveDictionaryEnabled, uninstallLiveDictionary, lookupLiveDictionary } from "./services/desktop-live.js";
+import { desktopLive, liveChatPage, mountLiveChat, newLiveChat, liveTelemetry, stopLiveTurn, setGenerationLimit, saveGenerationOptions, saveLocalConnection, refreshLocalProvider, getLiveArenaStatus, saveLiveArenaKey, deleteLiveArenaKey, configureLiveArena, restoreLiveArenaDefaults, getLiveDesktopModules, setLiveDesktopModule, restoreLiveDesktopModules, saveSessionComponents, setDefaultLiveInteractionMode, resetResourceTimer, saveWorkspaceRoot, listLiveCapabilities, listLiveLocalModels, planLiveLocalModel, setLiveModelDirectory, getLiveModelServerStatus, startLiveLocalModel, stopLiveLocalModel, listLiveSessions, mutateLiveSession, listLiveProjects, mutateLiveProject, updatePermissionPolicy, listLiveSkills, getLiveSkillDocument, listLiveWorkspaceFiles, readLiveWorkspaceFile, getLiveVoiceStatus, transcribeLiveVoice, synthesizeLiveSpeech, getLiveContext, compactLiveContext, getLiveSearchDiagnostics, getLiveBlenderStatus, setLiveBlenderExecutable, setLiveBlenderRenderSettings, getLiveDictionaryStatus, installLiveDictionary, setLiveDictionaryEnabled, uninstallLiveDictionary, lookupLiveDictionary } from "./services/desktop-live.js";
 import {
   state,
   defaults,
@@ -45,7 +45,7 @@ let liveVoiceObjectUrl = '', liveVoiceTranscript = '';
 let liveDictionaryStatus = null, dictionaryMountRequest = 0, dictionaryConsent = false;
 let liveDesktopModules = null, liveArenaStatus = null, arenaMountRequest = 0;
 let dictionaryActionBusy = false, dictionaryUiMessage = '', dictionarySelection = '';
-let arenaActionBusy = false, arenaUiMessage = '';
+let arenaActionBusy = false, desktopModuleActionBusy = false, moduleActionPromptBusy = false, arenaUiMessage = '';
 let dictionaryMenu = null, dictionaryDialog = null, dictionaryReturnFocus = null;
 
 function renderShell() {
@@ -54,6 +54,7 @@ function renderShell() {
   panelToggle?.setAttribute('aria-label', state.settings.rightOpen ? 'Закрыть данные чата' : 'Открыть данные чата');
   panelToggle?.setAttribute('aria-expanded', String(state.settings.rightOpen));
   if (desktopLive) {
+    document.body.classList.add('is-live');
     app.querySelector('.desktop-shell').classList.add('is-live');
     const version = document.querySelector('meta[name="app-version"]')?.content || 'Desktop';
     app.querySelector('.brand-version').textContent = `${version} · локально`;
@@ -456,7 +457,7 @@ function liveBlenderPage() {
     </form>
     <section class="settings-card">
       <h2>Ограничения и выполнение</h2>
-      <p>Каждая операция запускается только через Agent в чате и требует действующее подтверждение. Stop текущего хода отменяет принадлежащий запрос; статус и результаты видны в чате и «Фоновых задачах».</p>
+      <p>Каждая операция запускается только через Agent в чате и требует действующее подтверждение. Кнопка «Остановить» отменяет текущий запрос; ход, действия, подтверждения и результат отображаются в чате.</p>
       <p>Исходная сцена не перезаписывается ради preview/final. Отсутствующая активная камера или недоступный движок завершают операцию ошибкой без подмены атласа.</p>
       <p>Blender Python и абсолютные пути к сценам не изолированы операционной системой; код и выбранные сцены могут обращаться к файлам вне workspace.</p>
     </section>
@@ -607,17 +608,13 @@ function liveBlenderUiAllowed() {
 function syncLiveModuleNavigation() {
   if (!desktopLive) return;
   const cloudAllowed = liveModuleIsEnabled('arena');
-  const toolsAllowed = ['coding','web','vision','blender'].some(liveModuleIsEnabled);
   const cloud = app.querySelector('.desktop-nav [data-page="cloud"]');
   const blender = app.querySelector('.desktop-nav [data-page="blender"]');
-  const tools = app.querySelector('.desktop-nav [data-page="tools"]');
   if (cloud) cloud.hidden = !cloudAllowed;
   if (blender) blender.hidden = !liveBlenderUiAllowed();
-  if (tools) tools.hidden = !toolsAllowed;
   const pageAllowed = state.page !== 'cloud' || cloudAllowed;
   const blenderAllowed = state.page !== 'blender' || liveBlenderUiAllowed();
-  const toolsPageAllowed = state.page !== 'tools' || toolsAllowed;
-  if (!pageAllowed || !blenderAllowed || !toolsPageAllowed) {
+  if (!pageAllowed || !blenderAllowed) {
     state.page = 'modules';
     renderContent();
   }
@@ -816,52 +813,6 @@ async function mountLiveHistory() {
     search.addEventListener('input', paint); paint();
   } catch (_) { if (target?.isConnected) target.textContent = 'Не удалось получить историю. Проверьте связь с ядром и откройте раздел снова.'; }
 }
-function liveTasksPage() {
-  return `<section class="section-screen live-tasks"><h1>Фоновые задачи</h1><p>Очередь фоновых заданий в старом ядре отсутствует. Здесь отображается только единственный активный ход текущего чата; новая задача не запускается автоматически.</p><section class="settings-card"><h2>Текущая операция</h2><p id="live-task-none" role="status">Нет активного хода.</p><div id="live-task-active" hidden><p id="live-task-state"></p><p>Сессия: <code id="live-task-session"></code></p><p>Запрос: <code id="live-task-request"></code></p><p>Время выполнения: <span id="live-task-elapsed"></span></p><p>Инструменты текущего хода:</p><ul id="live-task-tools"></ul><p id="live-task-permission"></p><button type="button" id="live-task-stop">Остановить текущий ход</button></div></section><p>Подтверждения и ограничения остаются в общем интерфейсе чата. Параллельные задания и отдельная очередь не реализованы.</p></section>`;
-}
-function renderLiveTaskSnapshot() {
-  const current = document.getElementById('live-task-active');
-  const empty = document.getElementById('live-task-none');
-  if (!current?.isConnected || !empty?.isConnected) return;
-  const {snapshot, elapsed} = liveTelemetry();
-  const active = snapshot?.active;
-  if (!active) {
-    if (current.dataset.fingerprint === 'idle') return;
-    current.dataset.fingerprint = 'idle'; current.hidden = true; empty.hidden = false;
-    empty.textContent = 'Нет активного хода.';
-    return;
-  }
-  const seconds = Math.max(0, Math.floor(Number(elapsed) || 0));
-  const tools = Array.isArray(active.tools) ? active.tools.slice(-12) : [];
-  const fingerprint = JSON.stringify([active.session_id, active.request_id, seconds,
-    tools.map(item => [item.id, item.name, item.status]), active.permission?.id || '']);
-  if (current.dataset.fingerprint === fingerprint) return;
-  current.dataset.fingerprint = fingerprint; current.hidden = false; empty.hidden = true;
-  document.getElementById('live-task-state').textContent = active.permission ? 'Ход ожидает решения по разрешению.' : 'Ход выполняется.';
-  document.getElementById('live-task-session').textContent = String(active.session_id || 'неизвестно');
-  document.getElementById('live-task-request').textContent = String(active.request_id || 'неизвестно');
-  document.getElementById('live-task-elapsed').textContent = `${seconds} с`;
-  const list = document.getElementById('live-task-tools'); list.replaceChildren();
-  for (const tool of tools) {
-    const row = document.createElement('li');
-    const label = tool.name === 'run_agent' ? 'Архивный вызов субагента' : tool.name || 'Инструмент';
-    row.textContent = `${label} · ${tool.status || 'выполняется'}`; list.append(row);
-  }
-  if (!tools.length) list.textContent = 'Инструменты пока не запускались.';
-  document.getElementById('live-task-permission').textContent = active.permission
-    ? 'Ожидает подтверждения в диалоге чата.' : '';
-}
-function liveSkillsPage() {
-  return `<section class="section-screen live-skills"><h1>Навыки ядра</h1><p>Список построен по статическому Python-реестру инструментов. Документ навыка читается только после явного нажатия и отображается как обычный текст. MY_NOTES.md не читается и не изменяется.</p><div id="live-skills-list" role="status">Загрузка реестра навыков…</div></section>`;
-}
-async function mountLiveSkills() {
-  const target = document.getElementById('live-skills-list');
-  try {
-    const skills = await listLiveSkills(); if (!target?.isConnected) return;
-    const reasons = {disabled_for_session:'Отключён для чата', disabled_for_project:'Отключён политикой проекта', disabled_in_mode:'Недоступен в текущем режиме', vision_not_configured:'Vision не настроен', not_installed:'Компонент не установлен'};
-    target.innerHTML = skills.map(skill => `<section class="settings-card skill-card" data-skill-card="${escapeHtml(skill.id)}"><h2>${escapeHtml(skill.id)}</h2><p>Файл: ${skill.available ? 'найден' : 'не найден'} · MY_NOTES.md: ${skill.notes_available ? 'есть; не читается интерфейсом' : 'нет'}</p><p>Инструменты: ${skill.tools.map(tool => `${escapeHtml(tool.id)} — ${tool.available ? 'доступен' : escapeHtml(reasons[tool.unavailable_reason] || tool.unavailable_reason || 'недоступен')}`).join(' · ')}</p><button type="button" data-skill-document="${escapeHtml(skill.id)}" ${skill.available ? '' : 'disabled'}>Показать SKILL.md</button><pre class="skill-document" hidden></pre></section>`).join('') || '<p>В Python-реестре нет связанных навыков.</p>';
-  } catch (_) { if (target?.isConnected) target.textContent = 'Не удалось получить список навыков ядра.'; }
-}
 function liveDictionaryCard() {
   const module = liveDictionaryStatus;
   const snapshotReady = Boolean(liveTelemetry().snapshot?.state);
@@ -920,32 +871,55 @@ function liveBuiltinModulesCard(capabilities) {
   }).join('');
   return `<section class="settings-card module-inventory"><h2>Встроенные компоненты</h2><p>Список получен из статического Python-реестра текущего чата. Эти интеграции не загружают плагины и не устанавливаются как произвольный код; доступность и запуск повторно проверяются ядром.</p><div class="module-inventory-grid">${cards || '<p>В текущей поставке нет встроенных модулей реестра.</p>'}</div><p>Опциональные локальные данные устанавливаются только по явному согласию и управляются отдельно ниже. Менеджер не меняет чаты, workspace и пользовательские файлы.</p></section>`;
 }
+function liveToolsAndSkillsCard(capabilities, skills) {
+  const componentLabels = {coding:'Код и файлы', web:'Сеть и поиск', vision:'Изображения', blender:'Blender'};
+  const unavailable = {disabled_for_session:'выключен для текущего чата', disabled_for_project:'выключен политикой проекта',
+    disabled_in_mode:'недоступен в режиме Chat', vision_not_configured:'Vision не настроен', not_installed:'отсутствует в поставке'};
+  const tools = (Array.isArray(capabilities) ? capabilities : []).filter(item => componentLabels[item.component]);
+  const componentByTool = new Map(tools.map(item => [item.id, item.component]));
+  const toolCards = tools.map(item => `<article class="settings-card module-tool-card"><h3>${escapeHtml(item.id)}</h3><p>${item.available === true ? 'Доступен сейчас' : escapeHtml(unavailable[item.unavailable_reason] || 'Недоступен по текущему состоянию чата')}</p><p>${escapeHtml(item.instructions || '')}</p><small>Модуль: ${escapeHtml(componentLabels[item.component] || item.component)} · разрешение: ${escapeHtml(item.permission || 'по политике ядра')}${item.skills?.length ? ` · Skills: ${item.skills.map(escapeHtml).join(', ')}` : ''}</small></article>`).join('');
+  const skillCards = (Array.isArray(skills) ? skills : []).map(skill => {
+    const toolList = (Array.isArray(skill.tools) ? skill.tools : []).map(tool => {
+      const component = tool.component || componentByTool.get(tool.id);
+      const belongsTo = componentLabels[component] || component || 'общая инструкция ядра';
+      return `${escapeHtml(tool.id)} (${escapeHtml(belongsTo)}) — ${tool.available ? 'доступен' : escapeHtml(unavailable[tool.unavailable_reason] || tool.unavailable_reason || 'недоступен')}`;
+    }).join(' · ');
+    return `<section class="settings-card skill-card" data-skill-card="${escapeHtml(skill.id)}"><h3>${escapeHtml(skill.id)}</h3><p>Файл: ${skill.available ? 'найден' : 'не найден'} · MY_NOTES.md: ${skill.notes_available ? 'есть; не читается интерфейсом' : 'нет'}</p><p>Инструменты: ${toolList || 'не указаны'}</p><button type="button" data-skill-document="${escapeHtml(skill.id)}" ${skill.available ? '' : 'disabled'}>Показать SKILL.md</button><pre class="skill-document" hidden></pre></section>`;
+  }).join('');
+  return `<section class="settings-card module-capability-registry"><h2>Каталог инструментов и навыков</h2><p>Реестр предоставлен ядром для выбранного режима Chat/Agent и текущей политики. У каждой возможности показан родительский модуль. Здесь можно прочитать встроенный SKILL.md; пользовательские MY_NOTES.md не читаются.</p><h3>Инструменты</h3><div class="module-inventory-grid">${toolCards || '<p>Инструменты недоступны в текущем режиме или поставке.</p>'}</div><h3>Навыки</h3><div class="module-inventory-grid">${skillCards || '<p>Связанные встроенные навыки не обнаружены.</p>'}</div></section>`;
+}
+function liveModulePermissionsCard() {
+  const {snapshot} = liveTelemetry();
+  const summary = String(snapshot?.state?.permission_summary || '').trim();
+  return `<section class="settings-card module-permissions-card"><h2>Разрешения и безопасность</h2><p>Доступность модуля не означает разрешение на действие. Ядро повторно проверяет права, режим чата и политику проекта; разовые подтверждения остаются в чате. Общие правила безопасности и доступность компонентов для текущего чата настраиваются централизованно.</p>${summary ? `<pre>${escapeHtml(summary)}</pre>` : '<p class="muted">Сводка прав ядра пока не передана.</p>'}<button type="button" data-open-module-permissions>Открыть общие правила и доступ чата</button></section>`;
+}
 function liveCloudPage() {
   const arena = liveArenaStatus || {};
   const ledger = arena.ledger || {};
   const cost = ledger.exact_cost_usd_today === null || ledger.exact_cost_usd_today === undefined
     ? 'Неизвестно или не передано провайдером' : `$${escapeHtml(ledger.exact_cost_usd_today)}`;
   const locked = Boolean(arena.ledger_error || arena.budget_blocked || Number(ledger.pending_requests) > 0 || Number(ledger.unknown_requests) > 0);
+  const controlsBusy = arenaActionBusy || desktopModuleActionBusy || moduleActionPromptBusy;
   return `<section class="section-screen live-cloud"><h1>Облачные модели · Arena</h1>
     <p>Подключение выключено по умолчанию. При включении текст переписки, выбранная часть истории и приложенные данные могут отправляться на официальный HTTPS API Arena. Условия тарифа и доступность модели определяются кабинетом Arena.</p>
     <section class="settings-card arena-key-card"><h2>Ключ API</h2><p>Ключ хранится только в Windows Credential Manager текущего пользователя. Он не возвращается в UI, JSON-настройки, историю или журнал. На не-Windows платформе безопасное сохранение отключено.</p>
       <p role="status">${arena.key_configured ? 'Ключ сохранён в Windows Credential Manager.' : 'Ключ не сохранён.'} ${arena.credential_store_available ? '' : 'Windows Credential Manager недоступен.'}</p>
-      <form id="arena-key-form"><label for="arena-secret">Ключ Arena</label><input id="arena-secret" name="secret" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false" placeholder="Вставьте ключ; он не сохраняется в браузере"><button type="submit" ${arenaActionBusy || !arena.credential_store_available ? 'disabled' : ''}>Сохранить ключ безопасно</button></form>
-      <button type="button" id="arena-delete-key" ${arenaActionBusy || !arena.key_configured ? 'disabled' : ''}>Удалить сохранённый ключ</button>
+      <form id="arena-key-form"><label for="arena-secret">Ключ Arena</label><input id="arena-secret" name="secret" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false" placeholder="Вставьте ключ; он не сохраняется в браузере" ${controlsBusy ? 'disabled' : ''}><button type="submit" ${controlsBusy || !arena.credential_store_available ? 'disabled' : ''}>Сохранить ключ безопасно</button></form>
+      <button type="button" id="arena-delete-key" ${controlsBusy || !arena.key_configured ? 'disabled' : ''}>Удалить сохранённый ключ</button>
     </section>
     <form id="arena-config-form" class="settings-card arena-config-card"><h2>Подключение и локальные ограничения</h2>
-      <label><input name="enabled" type="checkbox" ${arena.selected ? 'checked' : ''} ${arenaActionBusy ? 'disabled' : ''}> Выбрать Arena для новых запросов</label>
-      <label>ID модели Arena <input name="model" maxlength="300" value="${escapeHtml(arena.model || 'arena-auto')}" required></label>
+      <label><input name="enabled" type="checkbox" ${arena.selected ? 'checked' : ''} ${controlsBusy ? 'disabled' : ''}> Выбрать Arena для новых запросов</label>
+      <label>ID модели Arena <input name="model" maxlength="300" value="${escapeHtml(arena.model || 'arena-auto')}" required ${controlsBusy ? 'disabled' : ''}></label>
       <div class="arena-limit-grid">
-        <label>Запросов в сутки, UTC<input name="max_requests_per_day" type="number" min="1" max="100" step="1" value="${Number(arena.max_requests_per_day) || 5}" required></label>
-        <label>Выходных токенов на запрос<input name="max_output_tokens_per_request" type="number" min="32" max="8192" step="1" value="${Number(arena.max_output_tokens_per_request) || 1024}" required></label>
-        <label>Выходных токенов в сутки<input name="max_output_tokens_per_day" type="number" min="32" max="131072" step="1" value="${Number(arena.max_output_tokens_per_day) || 4096}" required></label>
-        <label>Резерв USD на API-запрос<input name="usd_reservation_per_request" type="number" min="0.000001" max="1000" step="0.000001" value="${escapeHtml(arena.usd_reservation_per_request || '')}" required></label>
-        <label>Лимит резерва USD на ход<input name="usd_limit_per_turn" type="number" min="0.000001" max="1000" step="0.000001" value="${escapeHtml(arena.usd_limit_per_turn || '')}" required></label>
-        <label>Лимит резерва USD в сутки<input name="usd_limit_per_day" type="number" min="0.000001" max="1000" step="0.000001" value="${escapeHtml(arena.usd_limit_per_day || '')}" required></label>
+        <label>Запросов в сутки, UTC<input name="max_requests_per_day" type="number" min="1" max="100" step="1" value="${Number(arena.max_requests_per_day) || 5}" required ${controlsBusy ? 'disabled' : ''}></label>
+        <label>Выходных токенов на запрос<input name="max_output_tokens_per_request" type="number" min="32" max="8192" step="1" value="${Number(arena.max_output_tokens_per_request) || 1024}" required ${controlsBusy ? 'disabled' : ''}></label>
+        <label>Выходных токенов в сутки<input name="max_output_tokens_per_day" type="number" min="32" max="131072" step="1" value="${Number(arena.max_output_tokens_per_day) || 4096}" required ${controlsBusy ? 'disabled' : ''}></label>
+        <label>Резерв USD на API-запрос<input name="usd_reservation_per_request" type="number" min="0.000001" max="1000" step="0.000001" value="${escapeHtml(arena.usd_reservation_per_request || '')}" required ${controlsBusy ? 'disabled' : ''}></label>
+        <label>Лимит резерва USD на ход<input name="usd_limit_per_turn" type="number" min="0.000001" max="1000" step="0.000001" value="${escapeHtml(arena.usd_limit_per_turn || '')}" required ${controlsBusy ? 'disabled' : ''}></label>
+        <label>Лимит резерва USD в сутки<input name="usd_limit_per_day" type="number" min="0.000001" max="1000" step="0.000001" value="${escapeHtml(arena.usd_limit_per_day || '')}" required ${controlsBusy ? 'disabled' : ''}></label>
       </div>
-      <label class="arena-consent"><input name="consent_to_external_data" type="checkbox" ${arenaActionBusy ? 'disabled' : ''}> Я понимаю, что сообщения/контекст/вложения уйдут в облако, API может быть платным, а эти локальные резервы и лимиты токенов не являются жёстким лимитом расходов со стороны Arena.</label>
-      <button type="submit" ${arenaActionBusy || (!arena.credential_store_available && !arena.selected) ? 'disabled' : ''}>Сохранить и применить выбор провайдера</button>
+      <label class="arena-consent"><input name="consent_to_external_data" type="checkbox" ${controlsBusy ? 'disabled' : ''}> Я понимаю, что сообщения/контекст/вложения уйдут в облако, API может быть платным, а эти локальные резервы и лимиты токенов не являются жёстким лимитом расходов со стороны Arena.</label>
+      <button type="submit" ${controlsBusy || (!arena.credential_store_available && !arena.selected) ? 'disabled' : ''}>Сохранить и применить выбор провайдера</button>
       <p id="arena-action-status" role="status">${escapeHtml(arenaUiMessage)}</p>
     </form>
     <section class="settings-card arena-ledger-card"><h2>Журнал Arena</h2>
@@ -953,8 +927,8 @@ function liveCloudPage() {
       <dl class="live-cost-grid"><dt>Запросов сегодня UTC</dt><dd>${Number(ledger.requests_today) || 0} / ${Number(ledger.requests_limit) || Number(arena.max_requests_per_day) || 0}</dd><dt>Зарезервировано выходных токенов</dt><dd>${Number(ledger.output_tokens_reserved_today) || 0} / ${Number(ledger.output_tokens_limit) || Number(arena.max_output_tokens_per_day) || 0}</dd><dt>Известная стоимость сегодня</dt><dd>$${escapeHtml(ledger.known_cost_usd_today || '0')} · полная: ${cost}</dd></dl>
       <p>Леджер сохраняет модель, время, статус и только точные счётчики/цену, если Arena их вернула. Промпты, ответы, вложения, ключи, URL и ошибки провайдера не записываются.</p>
       <p class="arena-hard-cap-warning"><strong>Важно:</strong> приложение не может установить гарантированный USD hard cap без ценового контракта провайдера. Введённая сумма — локальный резерв, который блокирует последующие запросы; один запрос может стоить больше резерва. Для жёсткого лимита задайте ограничение в кабинете Arena. Если цена неизвестна или процесс завершился с pending-записью, новые запросы закрываются до сверки.</p>
-      <button type="button" id="arena-status-refresh" ${arenaActionBusy ? 'disabled' : ''}>Обновить локальный статус</button> <button type="button" id="arena-test-connection" ${arenaActionBusy || !arena.selected ? 'disabled' : ''}>Проверить Arena API…</button>
-      <button type="button" id="arena-restore-defaults" ${arenaActionBusy ? 'disabled' : ''}>Сбросить настройки Arena (ключ и журнал сохранятся)</button>
+      <button type="button" id="arena-status-refresh" ${controlsBusy ? 'disabled' : ''}>Обновить локальный статус</button> <button type="button" id="arena-test-connection" ${controlsBusy || !arena.selected || !arena.module_enabled ? 'disabled' : ''}>Проверить Arena API…</button>
+      <button type="button" id="arena-restore-defaults" ${controlsBusy ? 'disabled' : ''}>Сбросить настройки Arena (ключ и журнал сохранятся)</button>
       <div class="arena-ledger-recent">${(Array.isArray(ledger.recent) ? ledger.recent : []).slice(0,8).map(row => `<p>${escapeHtml(row.time || '')} · ${escapeHtml(row.model || '')} · ${escapeHtml(row.status || '')} · ${row.cost_usd === null ? 'стоимость неизвестна' : '$' + escapeHtml(row.cost_usd)}${Number.isInteger(row.usage?.completion_tokens) ? ` · ${row.usage.completion_tokens} токенов ответа` : ''}</p>`).join('') || '<p>Записей пока нет.</p>'}</div>
     </section>
   </section>`;
@@ -968,9 +942,154 @@ async function mountLiveArena() {
     const content = document.getElementById('content');
     if (content && state.page === 'cloud') content.innerHTML = liveCloudPage();
   } catch (_) {
-    if (request === arenaMountRequest) arenaUiMessage = 'Не удалось безопасно прочитать статус Arena. Запросы не отправлены.';
+    if (request === arenaMountRequest) {
+      arenaUiMessage = 'Не удалось безопасно прочитать статус Arena. Запросы не отправлены.';
+      const status = document.getElementById('arena-action-status');
+      if (status?.isConnected) status.textContent = arenaUiMessage;
+    }
   }
 }
+function renderLiveArenaPage() {
+  const content = document.getElementById('content');
+  if (content && state.page === 'cloud') content.innerHTML = liveCloudPage();
+}
+function setLiveArenaMessage(message) {
+  arenaUiMessage = String(message || '');
+  const status = document.getElementById('arena-action-status');
+  if (status?.isConnected) status.textContent = arenaUiMessage;
+}
+async function runLiveArenaAction(operation, successMessage, {
+  failureMessage = 'Операция Arena не выполнена.', refreshStatus = true,
+} = {}) {
+  if (arenaActionBusy || desktopModuleActionBusy || moduleActionPromptBusy) return false;
+  arenaActionBusy = true;
+  setLiveArenaMessage('Выполняется операция Arena…');
+  renderLiveArenaPage();
+  let succeeded = false;
+  try {
+    const result = await operation();
+    succeeded = true;
+    setLiveArenaMessage(typeof successMessage === 'function' ? successMessage(result) : successMessage);
+  } catch (error) {
+    setLiveArenaMessage(failureMessage === true
+      ? (error?.message || 'Операция Arena не выполнена.')
+      : failureMessage);
+  } finally {
+    arenaActionBusy = false;
+    if (refreshStatus) {
+      try {
+        liveArenaStatus = await getLiveArenaStatus();
+      } catch (_) {
+        if (succeeded) setLiveArenaMessage('Операция завершена, но статус Arena не удалось обновить. Проверьте состояние вручную.');
+      }
+    }
+    if (state.page === 'cloud') renderLiveArenaPage();
+    else if (state.page === 'modules') renderContent();
+  }
+  return succeeded;
+}
+document.addEventListener('submit', async event => {
+  if (!desktopLive) return;
+  const form = event.target;
+  if (form.id === 'arena-key-form') {
+    event.preventDefault();
+    if (arenaActionBusy) return;
+    const secret = String(form.elements.secret?.value || '');
+    form.reset(); // Do not leave the key in the form while the local API call is pending.
+    if (!secret) {
+      setLiveArenaMessage('Вставьте ключ Arena. Значение не будет показано или записано в настройки.');
+      return;
+    }
+    await runLiveArenaAction(() => saveLiveArenaKey(secret),
+      'Ключ передан в Windows Credential Manager; API не возвращает его в интерфейс.',
+      {failureMessage:'Не удалось сохранить ключ в Windows Credential Manager. Проверьте доступность защищённого хранилища.'});
+    return;
+  }
+  if (form.id !== 'arena-config-form') return;
+  event.preventDefault();
+  if (arenaActionBusy) return;
+  const enabled = Boolean(form.elements.enabled?.checked);
+  const consent = Boolean(form.elements.consent_to_external_data?.checked);
+  if (enabled && !consent) {
+    setLiveArenaMessage('Чтобы выбрать Arena, подтвердите передачу данных во внешний сервис и возможные платные запросы. Ничего не отправлено.');
+    return;
+  }
+  if (enabled && liveArenaStatus?.credential_store_available !== true) {
+    setLiveArenaMessage('Безопасное подключение Arena доступно только при работе Windows Credential Manager. Ничего не отправлено.');
+    return;
+  }
+  if (enabled && liveArenaStatus?.key_configured !== true) {
+    setLiveArenaMessage('Сначала сохраните ключ Arena в Windows Credential Manager. Ничего не отправлено.');
+    return;
+  }
+  const integer = name => {
+    const raw = String(form.elements[name]?.value || '').trim();
+    if (!/^[0-9]+$/.test(raw)) return null;
+    const value = Number(raw);
+    return Number.isSafeInteger(value) ? value : null;
+  };
+  const options = {
+    enabled,
+    model: String(form.elements.model?.value || '').trim(),
+    max_requests_per_day: integer('max_requests_per_day'),
+    max_output_tokens_per_request: integer('max_output_tokens_per_request'),
+    max_output_tokens_per_day: integer('max_output_tokens_per_day'),
+    usd_reservation_per_request: String(form.elements.usd_reservation_per_request?.value || '').trim(),
+    usd_limit_per_turn: String(form.elements.usd_limit_per_turn?.value || '').trim(),
+    usd_limit_per_day: String(form.elements.usd_limit_per_day?.value || '').trim(),
+    consent_to_external_data: enabled && consent,
+  };
+  const integerLimits = [options.max_requests_per_day, options.max_output_tokens_per_request,
+    options.max_output_tokens_per_day];
+  const moneyLimits = [options.usd_reservation_per_request, options.usd_limit_per_turn,
+    options.usd_limit_per_day];
+  if (!options.model || integerLimits.some(value => value === null) ||
+      moneyLimits.some(value => !value)) {
+    setLiveArenaMessage('Проверьте ID модели и лимиты Arena. Настройки не изменены.');
+    return;
+  }
+  await runLiveArenaAction(() => configureLiveArena(options), result =>
+    result?.arena?.selected
+      ? 'Настройки Arena сохранены. Облачный маршрут готов только при действующих ключе, модуле и локальных лимитах.'
+      : 'Настройки Arena сохранены; выбор облачного провайдера выключен.',
+    {failureMessage:true});
+});
+document.addEventListener('click', async event => {
+  if (!desktopLive) return;
+  const target = event.target instanceof Element ? event.target : null;
+  const button = target?.closest('#arena-delete-key,#arena-status-refresh,#arena-test-connection,#arena-restore-defaults');
+  if (!button || arenaActionBusy || desktopModuleActionBusy || moduleActionPromptBusy) return;
+  if (button.id === 'arena-delete-key') {
+    const selectedWarning = liveArenaStatus?.selected
+      ? ' Arena останется выбранной, но запросы будут блокироваться, пока вы не сохраните ключ снова или не выключите провайдера.' : '';
+    if (!window.confirm(`Удалить ключ Arena из Windows Credential Manager? Журнал расходов и настройки лимитов сохраняются.${selectedWarning}`)) return;
+    await runLiveArenaAction(() => deleteLiveArenaKey(),
+      'Ключ удалён из Windows Credential Manager; журнал и настройки сохранены.',
+      {failureMessage:'Не удалось удалить ключ из Windows Credential Manager.'});
+    return;
+  }
+  if (button.id === 'arena-restore-defaults') {
+    if (!window.confirm('Сбросить выбор и лимиты Arena? Ключ в Windows Credential Manager и журнал расходов сохранятся.')) return;
+    await runLiveArenaAction(() => restoreLiveArenaDefaults(),
+      'Настройки Arena сброшены; ключ и журнал сохранены.',
+      {failureMessage:true});
+    return;
+  }
+  if (button.id === 'arena-status-refresh') {
+    await runLiveArenaAction(async () => {
+      liveArenaStatus = await getLiveArenaStatus();
+      return liveArenaStatus;
+    }, 'Локальный статус Arena обновлён.', {refreshStatus:false, failureMessage:true});
+    return;
+  }
+  await runLiveArenaAction(async () => {
+    const status = await refreshLocalProvider();
+    if (status?.provider !== 'arena' || status?.ready !== true)
+      throw new Error(status?.message || 'Arena API пока недоступна.');
+    return status;
+  }, 'Arena API отвечает на GET /models. Генерация и платный запрос не запускались.',
+  {failureMessage:true});
+});
 function liveRuntimeModulesCard(status) {
   const labels = {coding:'Код и файлы', web:'Сеть и поиск', vision:'Изображения', blender:'Интеграция Blender', arena:'Облачный провайдер Arena'};
   const descriptions = {coding:'Встроенные операции с кодом и файлами.', web:'Встроенные сетевые инструменты; сохраняются их действующие подтверждения.',
@@ -981,20 +1100,20 @@ function liveRuntimeModulesCard(status) {
     const id = String(item.id || ''), title = labels[id] || id;
     const enabled = item.enabled === true;
     const disabled = item.available === false && item.reason === 'state_invalid';
-    return `<article class="settings-card runtime-module-card" data-runtime-module="${escapeHtml(id)}"><div><h3>${escapeHtml(title)}</h3><p>${escapeHtml(descriptions[id] || '')}</p><small>${item.kind === 'built_in' ? 'Встроен в текущую поставку' : 'Опциональный локальный модуль'} · ${item.removable ? 'удаляемый' : 'код поставки не удаляется из работающего приложения'}</small></div><span class="module-state-badge">${enabled ? 'ВКЛЮЧЁН' : item.reason === 'state_invalid' ? 'СОСТОЯНИЕ ОШИБОЧНО' : 'ВЫКЛЮЧЕН'}</span><button type="button" data-live-module-toggle="${escapeHtml(id)}" data-enabled="${String(!enabled)}" ${arenaActionBusy || dictionaryActionBusy || disabled ? 'disabled' : ''}>${enabled ? 'Отключить' : 'Включить'}</button></article>`;
+    return `<article class="settings-card runtime-module-card" data-runtime-module="${escapeHtml(id)}"><div><h3>${escapeHtml(title)}</h3><p>${escapeHtml(descriptions[id] || '')}</p><small>${item.kind === 'built_in' ? 'Встроен в текущую поставку' : 'Опциональный локальный модуль'} · ${item.removable ? 'удаляемый' : 'код поставки не удаляется из работающего приложения'}</small></div><span class="module-state-badge">${enabled ? 'ВКЛЮЧЁН' : item.reason === 'state_invalid' ? 'СОСТОЯНИЕ ОШИБОЧНО' : 'ВЫКЛЮЧЕН'}</span><button type="button" data-live-module-toggle="${escapeHtml(id)}" data-enabled="${String(!enabled)}" ${arenaActionBusy || desktopModuleActionBusy || moduleActionPromptBusy || dictionaryActionBusy || disabled ? 'disabled' : ''}>${enabled ? 'Отключить' : 'Включить'}</button></article>`;
   }).join('');
-  return `<section class="settings-card runtime-modules"><div class="module-manager-heading"><div><h2>Состояние встроенных модулей</h2><p>Только фиксированные компоненты этой сборки: исполняемые плагины не загружаются. Включение не отменяет разрешения, режим чата или политики проекта.</p></div><button type="button" id="live-modules-restore" ${arenaActionBusy || dictionaryActionBusy ? 'disabled' : ''}>Включить встроенные модули</button></div><div class="runtime-module-grid">${cards || '<p>Не удалось получить список компонентов.</p>'}</div><p>Install/uninstall, подписи сторонних пакетов, обновление и rollback кода здесь не реализуются. Опциональный словарь ниже — отдельный проверяемый набор данных с явной установкой/удалением.</p></section>`;
+  return `<section class="settings-card runtime-modules"><div class="module-manager-heading"><div><h2>Каталог и состояние модулей</h2><p>Каталог содержит только фиксированные компоненты этой сборки; исполняемые плагины не загружаются. Включение не отменяет разрешения, режим чата или политики проекта.</p></div><button type="button" id="live-modules-restore" ${arenaActionBusy || desktopModuleActionBusy || moduleActionPromptBusy || dictionaryActionBusy ? 'disabled' : ''}>Включить встроенные модули</button></div><div class="runtime-module-grid">${cards || '<p>Не удалось получить список компонентов.</p>'}</div><p>Install/uninstall, подписи сторонних пакетов, обновление и rollback кода здесь не реализуются. Опциональный словарь ниже — отдельный проверяемый набор данных с явной установкой/удалением.</p></section>`;
 }
 function liveModulesPage() {
-  return `<section class="section-screen live-modules"><h1>Модули</h1><p>Фиксированный менеджер Desktop для встроенных компонентов и отдельное управление локальными данными. Произвольный исполняемый код не загружается.</p><div id="live-runtime-modules" role="status">Проверяем глобальное состояние…</div><div id="live-built-in-modules" role="status">Загрузка реестра компонентов…</div><div id="live-modules-manager" role="status">Проверяем локальный статус словаря…</div></section>`;
+  return `<section class="section-screen live-modules"><h1>Модули</h1><p>Единый центр встроенных компонентов, инструментов, навыков и отдельно проверяемых локальных данных. Произвольный исполняемый код не загружается.</p><div id="live-runtime-modules" role="status">Проверяем глобальное состояние…</div><div id="live-built-in-modules" role="status">Загрузка реестра компонентов…</div><div id="live-module-capabilities" role="status">Загрузка инструментов и навыков…</div><div id="live-module-permissions"></div><div id="live-modules-manager" role="status">Проверяем локальный статус словаря…</div></section>`;
 }
 async function mountLiveModules() {
   const target = document.getElementById('live-modules-manager');
   if (!target) return;
   const request = ++dictionaryMountRequest;
   try {
-    const [moduleState, dictionary, capabilities] = await Promise.all([
-      getLiveDesktopModules(), getLiveDictionaryStatus(), listLiveCapabilities(),
+    const [moduleState, dictionary, capabilities, skills] = await Promise.all([
+      getLiveDesktopModules(), getLiveDictionaryStatus(), listLiveCapabilities(), listLiveSkills(),
     ]);
     if (request !== dictionaryMountRequest || !target.isConnected) return;
     liveDesktopModules = moduleState;
@@ -1009,6 +1128,13 @@ async function mountLiveModules() {
       const activeCapabilities = capabilities.filter(item => liveModuleIsEnabled(item.component));
       inventory.innerHTML = liveBuiltinModulesCard(activeCapabilities);
     }
+    const registry = document.getElementById('live-module-capabilities');
+    if (registry?.isConnected) {
+      registry.removeAttribute('role');
+      registry.innerHTML = liveToolsAndSkillsCard(capabilities, skills);
+    }
+    const permissions = document.getElementById('live-module-permissions');
+    if (permissions?.isConnected) permissions.innerHTML = liveModulePermissionsCard();
     syncLiveModuleNavigation();
   } catch (_) {
     if (request === dictionaryMountRequest && target.isConnected)
@@ -1028,47 +1154,147 @@ async function refreshDictionaryStatus() {
     return status;
   } catch (_) { return null; }
 }
-function liveToolsPage() {
-  return `<section class="section-screen live-tools"><h1>Инструменты</h1><p>Фактический реестр Python для текущего чата. Доступность не отменяет разрешений и подтверждений; запуск выполняется только через ядро.</p><div id="live-tools-list" role="status">Загрузка реестра…</div></section>`;
-}
-async function mountLiveTools() {
-  const target = document.getElementById('live-tools-list');
+async function confirmArenaModuleActivation(action) {
   try {
-    const tools = await listLiveCapabilities();
-    if (!target?.isConnected) return;
-    const available = tools.filter(item => item.available === true);
-    target.innerHTML = available.map(item => `<section class="settings-card"><h2>${escapeHtml(item.id)}</h2><p>Доступен в текущем чате и режиме</p><p>${escapeHtml(item.instructions || '')}</p><p>Компонент: ${escapeHtml(item.component)} · Проверка: ${escapeHtml(item.permission)}</p>${item.skills?.length ? `<p>Skills: ${item.skills.map(escapeHtml).join(', ')}</p>` : ''}</section>`).join('') || '<p>В текущем чате и режиме нет доступных инструментов.</p>';
-  } catch (_) { if (target?.isConnected) target.textContent = 'Не удалось получить реестр. Проверьте подключение к ядру и откройте раздел снова.'; }
+    liveArenaStatus = await getLiveArenaStatus();
+  } catch (_) {
+    notice('Не удалось прочитать состояние Arena. Встроенный маршрут не изменён.');
+    return false;
+  }
+  const cloudSelected = liveArenaStatus?.selected === true;
+  const message = cloudSelected
+    ? `${action} может снова разрешить облачный маршрут Arena: следующие сообщения могут отправляться во внешний сервис и тарифицироваться. Продолжить?`
+    : `${action} не запускает передачу данных и не выбирает Arena. Для облачного маршрута нужны отдельная настройка и явное согласие. Продолжить?`;
+  return window.confirm(message);
 }
+async function runLiveModuleAction(button, operation, successMessage) {
+  if (desktopModuleActionBusy || arenaActionBusy || dictionaryActionBusy) return;
+  desktopModuleActionBusy = true;
+  button.disabled = true;
+  try {
+    liveDesktopModules = await operation();
+    if (liveDesktopModules?.ok === false) throw new Error('Состояние встроенных модулей не изменено.');
+    if (successMessage) notice(successMessage);
+    if (state.page === 'cloud' || state.page === 'modules') {
+      if (button.dataset.liveModuleId === 'arena' || button.id === 'live-modules-restore') {
+        try { liveArenaStatus = await getLiveArenaStatus(); }
+        catch (_) { notice('Состояние модулей сохранено, но статус Arena обновить не удалось.'); }
+      }
+    }
+  } catch (error) {
+    notice(`Не удалось изменить состояние модулей: ${error?.message || 'ошибка адаптера.'}`);
+  } finally {
+    desktopModuleActionBusy = false;
+    if (state.page === 'cloud' || state.page === 'modules') renderContent();
+  }
+}
+document.addEventListener('click', async event => {
+  if (!desktopLive) return;
+  const target = event.target instanceof Element ? event.target : null;
+  const button = target?.closest('[data-live-module-toggle],#live-modules-restore');
+  if (!button || button.disabled || desktopModuleActionBusy || moduleActionPromptBusy || arenaActionBusy || dictionaryActionBusy) return;
+  if (button.id === 'live-modules-restore') {
+    moduleActionPromptBusy = true;
+    button.disabled = true;
+    let confirmed = false;
+    try {
+      liveArenaStatus = await getLiveArenaStatus();
+      const message = liveArenaStatus?.selected === true
+        ? 'Включить все встроенные модули? Сохранённый выбор Arena останется активен, поэтому облачные запросы могут возобновиться и быть платными.'
+        : 'Включить все встроенные модули? Это не выбирает облачный маршрут Arena.';
+      confirmed = window.confirm(message);
+    } catch (_) {
+      notice('Не удалось проверить выбор Arena. Модули не изменены.');
+    } finally {
+      moduleActionPromptBusy = false;
+      if (button.isConnected) button.disabled = false;
+    }
+    if (!confirmed) return;
+    await runLiveModuleAction(button, () => restoreLiveDesktopModules(),
+      'Встроенные модули включены.');
+    return;
+  }
+  const moduleId = String(button.dataset.liveModuleToggle || '');
+  const enabled = button.dataset.enabled === 'true';
+  button.dataset.liveModuleId = moduleId;
+  if (moduleId === 'arena' && enabled) {
+    moduleActionPromptBusy = true;
+    button.disabled = true;
+    let confirmed = false;
+    try { confirmed = await confirmArenaModuleActivation('Включение модуля Arena'); }
+    finally {
+      moduleActionPromptBusy = false;
+      if (button.isConnected) button.disabled = false;
+    }
+    if (!confirmed) return;
+  }
+  await runLiveModuleAction(button, () => setLiveDesktopModule(moduleId, enabled),
+    `Модуль ${moduleId || 'Desktop'} ${enabled ? 'включён' : 'выключен'}.`);
+});
+document.addEventListener('click', event => {
+  const button = desktopLive && event.target.closest('[data-open-module-permissions]');
+  if (!button) return;
+  state.settings.settingsTab = 'workspace';
+  saveSettings();
+  navigate('settings');
+});
+document.addEventListener('click', async event => {
+  const target = event.target instanceof Element ? event.target : null;
+  const open = desktopLive && target?.closest('[data-b1-task-open]');
+  if (open) {
+    const {snapshot} = liveTelemetry();
+    if (snapshot?.active?.request_id !== open.dataset.requestId ||
+        snapshot.active.session_id !== open.dataset.sessionId) return;
+    if (snapshot.state?.session_id !== snapshot.active.session_id) {
+      notice('Исходный чат временно недоступен во время этой операции.');
+      return;
+    }
+    navigate('chat');
+    return;
+  }
+  const stop = desktopLive && target?.closest('[data-b1-task-stop]');
+  if (!stop || stop.disabled) return;
+  const {snapshot} = liveTelemetry();
+  if (snapshot?.active?.request_id !== stop.dataset.requestId ||
+      snapshot.state?.session_id !== snapshot.active.session_id) return;
+  stop.disabled = true;
+  stop.textContent = 'Останавливаю…';
+  try { await stopLiveTurn(); }
+  catch (_) {
+    if (stop.isConnected) { stop.disabled = false; stop.textContent = 'Остановить задачу'; }
+    notice('Не удалось отправить адресный запрос остановки. Проверьте состояние задачи в чате.');
+  }
+});
 function renderContent() {
-  if (desktopLive && state.page === "translator") state.page = "modules";
+  if (desktopLive && state.page === 'translator') state.page = 'modules';
+  if (desktopLive && ['tools', 'skills'].includes(state.page)) state.page = 'modules';
+  if (desktopLive && state.page === 'tasks') state.page = 'chat';
   if (desktopLive && state.page === 'blender' && !liveBlenderUiAllowed()) state.page = 'modules';
-  document.getElementById("page-title").textContent = titleFor(state.page);
-  document.getElementById("content").innerHTML =
-    state.page === "chat" ? (desktopLive ? liveChatPage() : chatPage()) :
-      state.page === "voice" ? (desktopLive ? liveVoicePage() : sectionPage("voice")) :
-      (desktopLive ? (state.page === "cloud" ? liveCloudPage() : state.page === "settings" ? liveSettings() : state.page === "tools" ? liveToolsPage() : state.page === "skills" ? liveSkillsPage() : state.page === "tasks" ? liveTasksPage() : state.page === "history" ? liveHistoryPage() : state.page === "projects" ? liveProjectsPage() : state.page === "diagnostics" ? liveDiagnosticsPage() : state.page === "memory" ? liveMemoryPage() : state.page === "local" ? liveLocalModelsPage() : state.page === "blender" ? liveBlenderPage() : state.page === "cost" ? liveCostPage() : state.page === "modules" ? liveModulesPage() : '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>') : sectionPage(state.page));
-  if (desktopLive && state.page === "chat") mountLiveChat();
-  if (desktopLive && state.page === "cloud") mountLiveArena();
-  if (desktopLive && state.page === "voice") { syncLiveVoiceUi(); mountLiveVoice(); }
-  if (desktopLive && state.page === "tools") mountLiveTools();
-  if (desktopLive && state.page === "skills") mountLiveSkills();
-  if (desktopLive && state.page === "tasks") renderLiveTaskSnapshot();
-  if (desktopLive && state.page === "history") mountLiveHistory();
-  if (desktopLive && state.page === "projects") mountLiveProjects();
-  if (desktopLive && state.page === "diagnostics") mountLiveSearchDiagnostics();
-  if (desktopLive && state.page === "memory") mountLiveMemory();
-  if (desktopLive && state.page === "local") mountLiveLocalModels();
-  if (desktopLive && state.page === "blender") mountLiveBlender();
-  if (desktopLive && state.page === "modules") mountLiveModules();
-  app
-    .querySelectorAll("[data-page]")
-    .forEach((el) =>
-      el.classList.toggle(
-        "active",
-        el.dataset.page === state.page && el.classList.contains("nav-item"),
-      ),
-    );
+  const page = state.page;
+  document.getElementById('page-title').textContent = titleFor(page);
+  const livePages = {
+    cloud:liveCloudPage, settings:liveSettings, history:liveHistoryPage, projects:liveProjectsPage,
+    diagnostics:liveDiagnosticsPage, memory:liveMemoryPage, local:liveLocalModelsPage,
+    blender:liveBlenderPage, cost:liveCostPage, modules:liveModulesPage,
+  };
+  const markup = desktopLive
+    ? page === 'chat' ? liveChatPage()
+      : page === 'voice' ? liveVoicePage()
+      : livePages[page]?.() || '<section class="section-screen"><h1>В разработке</h1><p>Этот раздел пока не подключён к реальным данным.</p></section>'
+    : page === 'chat' ? chatPage() : page === 'voice' ? sectionPage('voice') : sectionPage(page);
+  document.getElementById('content').innerHTML = markup;
+  if (desktopLive && page === 'chat') mountLiveChat();
+  if (desktopLive && page === 'cloud') mountLiveArena();
+  if (desktopLive && page === 'voice') { syncLiveVoiceUi(); mountLiveVoice(); }
+  if (desktopLive && page === 'history') mountLiveHistory();
+  if (desktopLive && page === 'projects') mountLiveProjects();
+  if (desktopLive && page === 'diagnostics') mountLiveSearchDiagnostics();
+  if (desktopLive && page === 'memory') mountLiveMemory();
+  if (desktopLive && page === 'local') mountLiveLocalModels();
+  if (desktopLive && page === 'blender') mountLiveBlender();
+  if (desktopLive && page === 'modules') mountLiveModules();
+  app.querySelectorAll('[data-page]').forEach(el => el.classList.toggle(
+    'active', el.dataset.page === page && el.classList.contains('nav-item')));
   syncLiveModuleNavigation();
 }
 function formatWorkspaceFileSize(value) {
@@ -1202,7 +1428,6 @@ window.addEventListener('b2-telemetry', () => {
       if (fileList && fileList.dataset.sessionId !== currentSession) renderPanel();
     }
   }
-  if (state.page === 'tasks') renderLiveTaskSnapshot();
   if (state.page === 'voice') syncLiveVoiceUi();
   syncLiveModuleNavigation();
 });
@@ -1226,16 +1451,14 @@ function restorePanels(page) {
   shell?.classList.toggle('right-collapsed', !state.settings.rightOpen);
 }
 function navigate(page) {
+  if (desktopLive && ['tools', 'skills'].includes(page)) page = 'modules';
+  if (desktopLive && page === 'tasks') page = 'chat';
   if (desktopLive && page === 'blender' && !liveBlenderUiAllowed()) {
     notice('Раздел Blender скрыт: глобальный модуль выключен, компонент отключён политикой чата или отсутствует в поставке.');
     return;
   }
   if (desktopLive && page === 'cloud' && !liveModuleIsEnabled('arena')) {
     notice('Облачный раздел скрыт: включите встроенный модуль Arena в разделе «Модули».');
-    return;
-  }
-  if (desktopLive && page === 'tools' && !['coding','web','vision','blender'].some(liveModuleIsEnabled)) {
-    notice('Нет включённых модулей инструментов. Управление доступно в разделе «Модули».');
     return;
   }
   if (desktopLive && page !== 'modules') dictionaryConsent = false;
@@ -1275,6 +1498,15 @@ function setupResizers() {
     [".right-resize", "right", "rightWidth", 260, 480],
   ]) {
     const handle = document.querySelector(selector);
+    const updateValue = () => handle.setAttribute('aria-valuenow', String(state.settings[key]));
+    handle.addEventListener('dblclick', event => {
+      event.preventDefault();
+      state.settings[key] = side === 'left' ? 238 : 310;
+      applySettings();
+      updateValue();
+      rememberPanels();
+      saveSettings();
+    });
     handle.addEventListener("pointerdown", (event) => {
       event.preventDefault();
       handle.setPointerCapture(event.pointerId);
@@ -1288,6 +1520,7 @@ function setupResizers() {
           width,
         );
         applySettings();
+        updateValue();
       };
       const stop = () => {
         handle.removeEventListener("pointermove", move);
@@ -1309,6 +1542,7 @@ function setupResizers() {
         state.settings[key],
       );
       applySettings();
+      updateValue();
       rememberPanels();
       saveSettings();
     });
@@ -1316,7 +1550,6 @@ function setupResizers() {
 }
 // Timers simulate UI states only; no model, tools, or operating-system process is invoked.
 let streamTimer = null;
-let taskTimer = null;
 let activeStream = null;
 const streamSample =
   'Это **демонстрационный поток**, а не ответ модели.\n\n- Данные вымышлены\n- Никакие команды не выполнялись\n\n```python\ndef example():\n    return "Демонстрация"\n```\n\nПотоковый пример завершён.';
@@ -1371,26 +1604,6 @@ function startStream() {
     if (target) target.innerHTML = renderMessageText(item.text);
     if (position >= streamSample.length) finishStream("Завершено · демо");
   }, 70);
-}
-function startTask() {
-  clearInterval(taskTimer);
-  state.demoTask = { status: "Выполняется · демо", progress: 0 };
-  if (state.page === "tasks") renderContent();
-  taskTimer = setInterval(() => {
-    state.demoTask.progress = Math.min(100, state.demoTask.progress + 2);
-    if (state.demoTask.progress === 100) {
-      clearInterval(taskTimer);
-      taskTimer = null;
-      state.demoTask.status = "Завершена · демо";
-    }
-    if (state.page === "tasks") {
-      const progress = document.querySelector("#content progress");
-      const status = document.querySelector('#content [role="status"]');
-      if (progress) progress.value = state.demoTask.progress;
-      if (status)
-        status.textContent = `${state.demoTask.status} · ${state.demoTask.progress}%`;
-    }
-  }, 500);
 }
 function showWizard() {
   document.getElementById("modal-root").innerHTML = wizard();
@@ -1528,15 +1741,7 @@ document.addEventListener("click", async (event) => {
     finishStream("Остановлено пользователем · демо");
   else if (action === "break-demo-stream")
     finishStream("Соединение оборвано · демо, повтор только вручную");
-  else if (action === "start-demo-task") startTask();
-  else if (action === "stop-demo-task") {
-    if (taskTimer) {
-      clearInterval(taskTimer);
-      taskTimer = null;
-      state.demoTask.status = "Остановлена · демо";
-      renderContent();
-    }
-  } else if (action === "preview-modules") {
+  else if (action === "preview-modules") {
     state.demoModuleStates = Object.fromEntries(
       modules.map((m) => [
         m.id,
@@ -2272,14 +2477,6 @@ document.addEventListener('click', async event => {
     output.hidden = false;
   } catch (_) { if (output.isConnected) { output.textContent = 'Документ недоступен или путь не прошёл проверку.'; output.hidden = false; } }
   finally { button.disabled = false; }
-});
-
-document.addEventListener('click', async event => {
-  const button = desktopLive && event.target.closest('#live-task-stop');
-  if (!button) return;
-  button.disabled = true;
-  try { await stopLiveTurn(); button.textContent = 'Сигнал остановки отправлен…'; }
-  catch (error) { notice(error.message); button.disabled = false; }
 });
 
 function renderLiveDictionaryCard() {

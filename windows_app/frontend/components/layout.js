@@ -11,9 +11,6 @@ const items = [
   ["voice", "activity", "Голос"],
   ["cloud", "cloud", "Облачные модели"],
   ["blender", "cube", "Blender"],
-  ["tools", "tool", "Инструменты"],
-  ["skills", "tool", "Навыки"],
-  ["tasks", "task", "Фоновые задачи"],
   ["cost", "chart", "Расходы"],
   ["diagnostics", "activity", "Диагностика"],
   ["modules", "tool", "Модули"],
@@ -45,13 +42,14 @@ export function shell() {
         .join("")}</nav>
       <div class="side-status"><span class="status-dot"></span><div><strong>Нет подключения к модели</strong><small>Локальный деморежим</small></div></div>
     </aside>
-    <div class="resize-handle left-resize" role="separator" aria-label="Изменить ширину левой панели" tabindex="0"></div>
+    <div class="resize-handle left-resize" role="separator" aria-orientation="vertical" aria-label="Изменить ширину левой панели" aria-valuemin="190" aria-valuemax="330" aria-valuenow="${state.settings.sidebarWidth}" tabindex="0"></div>
     <section class="desktop-main">
       <header class="topbar"><div class="top-left"><button class="icon-button" data-action="toggle-left" title="Свернуть или открыть меню" aria-label="Переключить левую панель">${icon("menu")}</button><span class="breadcrumb">Рабочее пространство</span><span class="crumb-sep">/</span><strong id="page-title">Чат</strong></div><div class="top-right"><span class="preview-badge"><span></span> ДЕМО · ЭТАП A</span><button class="help-button" data-action="wizard">Первый запуск ${icon("arrow")}</button><button class="icon-button" data-action="fullscreen" title="Полный экран" aria-label="Полный экран">${icon("cube")}</button><button class="icon-button" data-action="toggle-right" title="Данные чата" aria-label="Открыть данные чата" aria-expanded="false" aria-controls="work-panel">${icon("info")}</button></div></header>
       <main id="content" tabindex="-1"></main>
       <footer class="footer"><span><span class="status-dot"></span> Модель не подключена</span><span>CPU — &nbsp; RAM — &nbsp; GPU — &nbsp; VRAM —</span><span class="footer-right">Демо · данные модели и файлов не используются</span></footer>
     </section>
-    <div class="resize-handle right-resize" role="separator" aria-label="Изменить ширину правой панели" tabindex="0"></div>
+    <div class="resize-handle right-resize" role="separator" aria-orientation="vertical" aria-label="Изменить ширину правой панели" aria-valuemin="260" aria-valuemax="480" aria-valuenow="${state.settings.rightWidth}" tabindex="0"></div>
     <aside id="work-panel" class="work-panel" aria-label="Рабочая панель"></aside>
+    <aside id="b1-task-dock" class="b1-task-dock" aria-label="Текущая длительная задача" hidden></aside>
   </div>`;
 }

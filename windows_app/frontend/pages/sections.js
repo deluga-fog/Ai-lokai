@@ -39,21 +39,6 @@ const metadata = {
     "ТВОРЧЕСКИЕ ИНСТРУМЕНТЫ",
     "Управление сценами и просмотр результатов.",
   ],
-  tools: [
-    "Инструменты",
-    "ВОЗМОЖНОСТИ АГЕНТА",
-    "Обзор инструментов и правил подтверждения.",
-  ],
-  skills: [
-    "Навыки ядра",
-    "ВОЗМОЖНОСТИ АГЕНТА",
-    "Просмотр встроенных инструкций, связанных с реестром Python.",
-  ],
-  tasks: [
-    "Фоновые задачи",
-    "РАБОЧЕЕ ПРОСТРАНСТВО",
-    "Очередь, вывод и состояние длительных операций.",
-  ],
   cost: [
     "Статистика расходов",
     "ОБЛАЧНЫЕ МОДЕЛИ",
@@ -126,8 +111,6 @@ export function sectionPage(page) {
     )}<button class="button-quiet section-action" data-action="permission-demo">Посмотреть пример запроса разрешения</button>${unavailable("Правила инструментов не изменяются; диалог является демонстрацией.")}`;
   if (page === "skills")
     body = unavailable("Встроенные навыки доступны только после подключения к локальному Python-ядру.");
-  if (page === "tasks")
-    body = `<div class="settings-card"><h2>Длительная задача · демонстрация</h2><p>Таймер в браузере показывает пример прогресса, процессы и команды не запускаются.</p><div role="status">${escapeHtml(state.demoTask.status)} · ${state.demoTask.progress}%</div><progress max="100" value="${state.demoTask.progress}" aria-label="Прогресс демонстрационной задачи"></progress><div class="task-actions"><button class="button-primary" data-action="start-demo-task">Запустить пример</button> <button class="button-secondary" data-action="stop-demo-task">Остановить</button></div></div>${unavailable("Реальные фоновые процессы не запущены и не отслеживаются.")}`;
   if (page === "cost")
     body = `<div class="feature-grid">${card("chart", "Текущий запрос", "Стоимость неизвестна")}${card("chart", "За всё время", "Данные недоступны")}</div>${unavailable("Учёт расходов и бюджетные ограничения не подключены. Данные здесь не являются балансом Arena.")}`;
   if (page === "diagnostics")

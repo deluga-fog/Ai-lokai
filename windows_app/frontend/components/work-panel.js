@@ -8,7 +8,6 @@ const tabs = [
   ["files", "Файлы"],
   ["changes", "Изменения"],
   ["preview", "Просмотр"],
-  ["tasks", "Задачи"],
   ["resources", "Ресурсы"],
 ];
 function realPanel() {
@@ -82,9 +81,6 @@ export function workPanel() {
       break;
     case "preview":
       body = `<div class="panel-block"><span class="section-label">ПРЕДПРОСМОТР</span><div id="file-preview" class="preview-content"><strong>Файл не выбран</strong><p>Откройте демонстрационный файл во вкладке «Файлы».</p></div></div>`;
-      break;
-    case "tasks":
-      body = `<div class="panel-block"><span class="section-label">ЗАДАЧИ · ПРИМЕР</span><div class="panel-row"><span>Проверка проекта</span><strong>Пример · завершено</strong></div><div class="panel-row"><span>Рендер Blender</span><strong>Пример · очередь</strong></div><p class="muted">Процессы на компьютере не запускаются.</p></div>`;
       break;
     case "resources":
       body = `<div class="panel-block"><span class="section-label">РЕСУРСЫ</span>${["CPU", "RAM", "GPU", "VRAM", "Диск"].map((name) => `<div class="panel-row"><span>${name}</span><strong>Неизвестно</strong></div>`).join("")}<p class="muted">Мониторинг оборудования пока не подключён.</p></div>`;
