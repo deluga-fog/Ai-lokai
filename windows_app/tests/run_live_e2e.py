@@ -168,6 +168,7 @@ def main():
                     assert provider.inputs.count(prompt) == 1, (prompt, provider.inputs)
                 provider.inputs.clear()
                 subprocess.run(['node',str(ROOT/'windows_app/tests/b1_desktop_live.cjs')],cwd=ROOT,env=env,check=True,timeout=90)
+                subprocess.run(['node',str(ROOT/'windows_app/tests/dpi_browser.cjs')],cwd=ROOT,env=env,check=True,timeout=180)
                 assert provider.main_first_sent.is_set() and provider.main_release.is_set()
                 assert not provider.main_release_timed_out and not provider.cancel_timed_out, 'browser did not release a held provider stream'
                 assert provider.cancel_releases == 2, provider.cancel_releases

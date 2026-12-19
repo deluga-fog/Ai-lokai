@@ -1463,9 +1463,15 @@ function syncResponsivePanelOverlay() {
   if (!desktopLive) {
     if (scrim) scrim.hidden = true;
     shell.classList.remove('mobile-open');
+    document.documentElement.classList.remove('ui-compact-height','ui-very-compact-height');
+    document.documentElement.style.removeProperty('--ui-effective-height');
     return;
   }
   const zoom = (Number(state.settings.scale) || 100) / 100;
+  const viewportHeight = window.innerHeight / zoom;
+  document.documentElement.classList.toggle('ui-compact-height', viewportHeight <= 620);
+  document.documentElement.classList.toggle('ui-very-compact-height', viewportHeight <= 520);
+  document.documentElement.style.setProperty('--ui-effective-height', `${viewportHeight}px`);
   const viewportWidth = window.innerWidth / zoom;
   const panelBudget = (state.settings.sidebarOpen ? Number(state.settings.sidebarWidth) || 238 : 0)
     + (state.settings.rightOpen ? Number(state.settings.rightWidth) || 310 : 0);

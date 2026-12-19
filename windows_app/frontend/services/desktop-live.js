@@ -76,6 +76,41 @@ function conversationGap(conversation) {
   return Math.max(0, conversation.scrollHeight - conversation.clientHeight - conversation.scrollTop);
 }
 function conversationAtBottom(conversation) { return conversationGap(conversation) <= 2; }
+function visibleConversationAnchor(conversation) {
+  const viewport = conversation.getBoundingClientRect();
+  const selector = [
+    '#b1-history .message-text > *', '#b1-active-details > *',
+    '#b1-thought > summary', '#b1-private-thinking > .b1-activity-items',
+    '#b1-permission > h2', '#b1-permission > p', '#b1-permission > pre',
+    '#b1-permission > .b1-live-permission-actions',
+    '.b1-activity-tool > summary', '.b1-activity-tool .b1-live-pre', '.b1-activity-group > summary',
+  ].join(',');
+  for (const node of conversation.querySelectorAll(selector)) {
+    if (node.closest('[hidden]')) continue;
+    const rect = node.getBoundingClientRect();
+    if (rect.height > 0 && rect.bottom > viewport.top + 1 && rect.top < viewport.bottom - 1)
+      return {node, offset:rect.top - viewport.top};
+  }
+  return null;
+}
+function rememberConversationAnchor(conversation) {
+  conversation._b1ViewAnchor = visibleConversationAnchor(conversation);
+}
+function preserveConversationAnchor(conversation) {
+  const anchor = conversation._b1ViewAnchor;
+  if (!anchor?.node?.isConnected) {
+    rememberConversationAnchor(conversation);
+    return;
+  }
+  const viewport = conversation.getBoundingClientRect();
+  const currentOffset = anchor.node.getBoundingClientRect().top - viewport.top;
+  const delta = currentOffset - anchor.offset;
+  if (Math.abs(delta) > 1) {
+    const zoom = Number.parseFloat(getComputedStyle(document.body).zoom) || 1;
+    conversation.scrollTop += delta / zoom;
+  }
+  rememberConversationAnchor(conversation);
+}
 function syncReturnToBottom(conversation) {
   const button = byId('b1-return-bottom');
   if (button?.isConnected) button.hidden = conversationAtBottom(conversation);
@@ -85,6 +120,7 @@ function pinConversationToBottom(conversation) {
   conversation._b1LastScrollTop = conversation.scrollTop;
   const sessionId = conversation.dataset.sessionId;
   if (sessionId) saveChatScroll(sessionId, conversation.scrollTop, true);
+  rememberConversationAnchor(conversation);
   syncReturnToBottom(conversation);
 }
 function bindConversationScroll(conversation) {
@@ -100,6 +136,7 @@ function bindConversationScroll(conversation) {
     const atBottom = conversationAtBottom(conversation);
     const saved = getChatScrollPositions().get(sessionId);
     saveChatScroll(sessionId, top, !atBottom && saved?.atBottom && !moved ? true : atBottom);
+    rememberConversationAnchor(conversation);
     syncReturnToBottom(conversation);
   }, {passive:true});
   if (typeof ResizeObserver !== 'function') return;
@@ -113,6 +150,7 @@ function bindConversationScroll(conversation) {
             && getChatScrollPositions().get(sessionId)?.atBottom) pinConversationToBottom(conversation);
       });
     } else {
+      preserveConversationAnchor(conversation);
       saveChatScroll(sessionId, conversation.scrollTop, false);
       syncReturnToBottom(conversation);
     }
@@ -149,6 +187,7 @@ function finishConversationUpdate(conversation, sessionId, update) {
   conversation._b1LastScrollTop = conversation.scrollTop;
   const atBottom = conversationAtBottom(conversation);
   saveChatScroll(sessionId, conversation.scrollTop, atBottom);
+  rememberConversationAnchor(conversation);
   syncReturnToBottom(conversation);
 }
 export function liveTelemetry() {

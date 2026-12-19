@@ -17,20 +17,18 @@
 .is-live .b1-live-permission pre { max-height:240px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; padding:10px; border-radius:5px; background:#17150f; color:#e7ddc8; user-select:text; }
 .is-live .b1-live-permission-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:12px; }
 .is-live #b1-chat .composer-wrap { flex:none; }
-@media (max-height:620px) {
-  .is-live #b1-chat { padding-top:10px; padding-bottom:8px; }
-  .is-live #b1-chat > .chat-header { margin-bottom:6px; }
-  .is-live #b1-chat > .chat-header h1 { margin:2px 0; }
-  .is-live #b1-chat > .demo-banner { padding:6px 9px; }
-  .is-live #b1-chat > .b1-live-status { margin:3px 0; }
-  .is-live #b1-chat > .b1-live-history { padding:4px 0; }
-  .is-live #b1-chat .b1-conversation-frame { min-height:64px; }
-  .is-live #b1-chat .composer-wrap { padding-top:2px; }
-  .is-live #b1-composer.interactive-composer { padding:8px; }
-  .is-live #b1-prompt { max-height:clamp(64px,calc(100vh - 400px),180px); }
-  .is-live #b1-composer .b1-file-controls { padding:2px 0; }
-  .is-live #b1-chat .composer-note { margin-top:4px; }
-}
+html.ui-compact-height .is-live #b1-chat { padding-top:10px; padding-bottom:8px; }
+html.ui-compact-height .is-live #b1-chat > .chat-header { margin-bottom:6px; }
+html.ui-compact-height .is-live #b1-chat > .chat-header h1 { margin:2px 0; }
+html.ui-compact-height .is-live #b1-chat > .demo-banner { padding:6px 9px; }
+html.ui-compact-height .is-live #b1-chat > .b1-live-status { margin:3px 0; }
+html.ui-compact-height .is-live #b1-chat > .b1-live-history { padding:4px 0; }
+html.ui-compact-height .is-live #b1-chat .b1-conversation-frame { min-height:64px; }
+html.ui-compact-height .is-live #b1-chat .composer-wrap { padding-top:2px; }
+html.ui-compact-height .is-live #b1-composer.interactive-composer { padding:8px; }
+html.ui-compact-height .is-live #b1-prompt { max-height:clamp(64px,calc(var(--ui-effective-height) - 400px),180px); }
+html.ui-compact-height .is-live #b1-composer .b1-file-controls { padding:2px 0; }
+html.ui-compact-height .is-live #b1-chat .composer-note { margin-top:4px; }
 .b1-live-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .b1-live-empty { color: #aabbb0; padding: 12px 0; }
 
@@ -262,6 +260,10 @@
 .is-live.desktop-shell { background:var(--bg); color:var(--text); }
 .is-live .desktop-sidebar { background:var(--sidebar); border-right-color:var(--line); }
 .is-live .desktop-main, .is-live .desktop-main #content { background:var(--bg); }
+.is-live * { scrollbar-color:#756F67 transparent; scrollbar-width:thin; }
+.is-live *::-webkit-scrollbar { width:8px; height:8px; }
+.is-live *::-webkit-scrollbar-thumb { border:2px solid transparent; border-radius:8px; background:#625C54; background-clip:padding-box; }
+.is-live *::-webkit-scrollbar-track { background:transparent; }
 .is-live .desktop-main .topbar { background:var(--bg); border-bottom-color:var(--line); }
 .is-live .work-panel { background:var(--sidebar); border-left-color:var(--line); }
 .is-live .resize-handle { background:#1e1d1b; }
@@ -395,11 +397,9 @@
   .is-live .b1-task-header { grid-template-columns:minmax(0,1fr) minmax(120px,auto); }
   .is-live .b1-task-actions { grid-column:1/-1; justify-content:flex-start; }
 }
-@media (max-height:620px) {
-  .is-live .b1-task-dock { bottom:38px; }
-  .is-live .b1-task-card { padding:8px 10px; gap:5px; }
-  .is-live .b1-task-tools { max-height:100px; }
-}
+html.ui-compact-height .is-live .b1-task-dock { bottom:38px; }
+html.ui-compact-height .is-live .b1-task-card { padding:8px 10px; gap:5px; }
+html.ui-compact-height .is-live .b1-task-tools { max-height:100px; }
 
 /* #023 — compact navigation, centered content and ChatBar-style editor. */
 .is-live .new-chat { display:flex; margin-bottom:7px; }
@@ -505,25 +505,22 @@
 .is-live .desktop-shell.responsive-overlay .topbar [data-action="toggle-left"],
 .is-live .desktop-shell.responsive-overlay .topbar [data-action="toggle-right"] { position:relative; z-index:32; }
 .is-live .live-settings .settings-card { margin-inline:auto; }
-@media (max-height:620px) {
-  .is-live #b1-chat.chat-screen { padding-top:10px; padding-bottom:4px; }
-  .is-live #b1-chat > .chat-header { margin-bottom:6px; }
-  .is-live #b1-chat > .demo-banner { padding:6px 9px; }
-  .is-live #b1-chat > .b1-live-status { margin:3px 0; }
-  .is-live #b1-chat .composer-wrap { padding-top:2px; }
-  .is-live #b1-chat .composer-note { margin-top:4px; }
-}
-@media (max-height:520px) {
-  .is-live #b1-chat > .chat-header { margin-bottom:2px; }
-  .is-live #b1-chat > .chat-header .page-kicker { display:none; }
-  .is-live #b1-chat > .chat-header h1 { margin:0; }
-  .is-live #b1-chat > .demo-banner { padding:4px 9px; margin-bottom:2px; }
-  .is-live #b1-chat > .b1-live-status { margin:1px 0; }
-  .is-live #b1-chat .composer-wrap { padding-top:1px; }
-  .is-live #b1-chat .composer-note { margin-top:2px; }
-  .is-live #b1-chat .b1-conversation-frame { min-height:clamp(0px,calc(100vh - 456px),64px); }
-  .is-live #b1-composer.interactive-composer { padding-top:8px; padding-bottom:6px; }
-  .is-live .b1-file-controls { padding:0; }
-  .is-live .b1-file-controls details { margin-top:0; }
-  .is-live .b1-composer-footer { min-height:40px; padding-top:4px; }
-}
+html.ui-compact-height .is-live #b1-chat.chat-screen { padding-top:10px; padding-bottom:4px; }
+html.ui-compact-height .is-live #b1-chat > .chat-header { margin-bottom:6px; }
+html.ui-compact-height .is-live #b1-chat > .demo-banner { padding:6px 9px; }
+html.ui-compact-height .is-live #b1-chat > .b1-live-status { margin:3px 0; }
+html.ui-compact-height .is-live #b1-chat .composer-wrap { padding-top:2px; }
+html.ui-compact-height .is-live #b1-chat .composer-note { margin-top:4px; }
+html.ui-very-compact-height .is-live #b1-chat.chat-screen { padding-top:6px; padding-bottom:0; }
+html.ui-very-compact-height .is-live #b1-chat > .chat-header { margin-bottom:2px; }
+html.ui-very-compact-height .is-live #b1-chat > .chat-header .page-kicker { display:none; }
+html.ui-very-compact-height .is-live #b1-chat > .chat-header h1 { margin:0; }
+html.ui-very-compact-height .is-live #b1-chat > .demo-banner { padding:4px 9px; margin-bottom:2px; }
+html.ui-very-compact-height .is-live #b1-chat > .b1-live-status { margin:1px 0; }
+html.ui-very-compact-height .is-live #b1-chat .composer-wrap { padding-top:1px; }
+html.ui-very-compact-height .is-live #b1-chat .composer-note { margin-top:2px; }
+html.ui-very-compact-height .is-live #b1-chat .b1-conversation-frame { min-height:clamp(0px,calc(var(--ui-effective-height) - 456px),64px); }
+html.ui-very-compact-height .is-live #b1-composer.interactive-composer { padding-top:8px; padding-bottom:6px; }
+html.ui-very-compact-height .is-live .b1-file-controls { padding:0; }
+html.ui-very-compact-height .is-live .b1-file-controls details { margin-top:0; }
+html.ui-very-compact-height .is-live .b1-composer-footer { min-height:40px; padding-top:4px; }
