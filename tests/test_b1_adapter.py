@@ -1013,7 +1013,7 @@ class AdapterTests(unittest.TestCase):
             for thread in threads:
                 thread.join(5)
 
-    def test_stale_stop_does_not_cancel_new_request_and_busy_blocks_switch(self):
+    def test_stale_stop_does_not_cancel_new_request_and_active_turn_survives_chat_switch(self):
         session = self.adapter.state()['state']['session_id']
         with mock.patch.object(agent, 'call_model', return_value='первый ответ'):
             first = self.adapter.send(session, 'первый запрос')
@@ -1028,7 +1028,21 @@ class AdapterTests(unittest.TestCase):
             self.assertTrue(entered.wait(3))
             self.assertFalse(self.adapter.stop(first['request_id'])['ok'])
             self.assertFalse(agent.WEB_CANCEL_EVENT.is_set())
-            self.assertFalse(self.adapter.create_session()['ok'])
+            created = self.adapter.create_session()
+            self.assertTrue(created['ok'], created)
+            background_chat = created['state']['session_id']
+            self.assertNotEqual(background_chat, session)
+            self.assertEqual(self.manager.active_session['id'], session)
+            self.assertEqual(self.manager.session['id'], background_chat)
+            self.assertTrue(self.adapter.select_session(session)['ok'])
+            self.assertIs(self.manager.session, self.manager.active_session)
+            selected_background = self.adapter.select_session(background_chat)
+            self.assertTrue(selected_background['ok'], selected_background)
+            checkpoint = self.adapter.snapshot()
+            self.assertEqual(checkpoint['state']['session_id'], background_chat)
+            self.assertEqual(checkpoint['active']['session_id'], session)
+            with self.assertRaises(RuntimeError):
+                self.manager.set_generation_limit(128)
             self.assertTrue(self.adapter.stop(second['request_id'])['ok'])
             release.set()
             self.wait_turn()
@@ -1036,7 +1050,54 @@ class AdapterTests(unittest.TestCase):
         terminals = [e for e in events if e['type'] == 'turn_done']
         self.assertEqual(len(terminals), 1)
         self.assertEqual(terminals[0]['status'], 'cancelled')
+        self.assertEqual(self.manager.session['id'], background_chat)
+        self.assertIn('второй запрос', agent.load_session(session)['messages'][-2]['content'])
+        self.assertTrue(agent.load_session(session)['messages'][-1]['content'].startswith('второй ответ'))
+        self.assertIsNone(self.manager.active_session)
         self.assertFalse(self.adapter.stop(second['request_id'])['ok'])
+
+    def test_successful_turn_finishes_in_source_history_after_new_chat_is_selected(self):
+        source_session = self.adapter.state()['state']['session_id']
+        entered, release = threading.Event(), threading.Event()
+
+        def slow_success(*_args, **_kwargs):
+            agent._ui_event('tool_start', id='source-tool', name='read_file', args={'path':'source.txt'})
+            agent._ui_event('tool_end', id='source-tool', name='read_file', result='source activity fixture',
+                            elapsed=0.01, status='done')
+            entered.set()
+            release.wait(5)
+            return 'ответ завершён после переключения'
+
+        with mock.patch.object(agent, 'call_model', side_effect=slow_success):
+            sent = self.adapter.send(source_session, 'долгий запрос в исходном чате')
+            self.assertTrue(entered.wait(3))
+            created = self.adapter.create_session()
+            self.assertTrue(created['ok'], created)
+            other_session = created['state']['session_id']
+            self.assertNotEqual(other_session, source_session)
+            self.assertEqual(self.adapter.snapshot()['active']['session_id'], source_session)
+            release.set()
+            self.wait_turn()
+
+        source = agent.load_session(source_session)
+        other = agent.load_session(other_session)
+        self.assertEqual(self.manager.session['id'], other_session)
+        self.assertIn('долгий запрос в исходном чате', source['messages'][-2]['content'])
+        self.assertEqual(source['messages'][-1]['content'], 'ответ завершён после переключения')
+        self.assertNotIn('ответ завершён после переключения', json.dumps(other, ensure_ascii=False))
+        source_details = source['ui_details'][-1]
+        self.assertEqual(source_details['tools'][0]['id'], 'source-tool')
+        self.assertIn({'kind':'tool', 'tool_id':'source-tool'}, source_details['activity'])
+        self.assertNotIn('source activity fixture', json.dumps(other, ensure_ascii=False))
+        terminal = [event for event in self.adapter.events(source_session, sent['request_id'])['events']
+                    if event['type'] == 'turn_done']
+        self.assertEqual(len(terminal), 1)
+        self.assertEqual(terminal[0]['status'], 'completed')
+        snapshot = self.adapter.snapshot()
+        self.assertEqual(snapshot['state']['session_id'], other_session)
+        self.assertIsNone(snapshot['active'])
+        self.assertEqual(snapshot['terminal']['session_id'], source_session)
+        self.assertEqual(snapshot['terminal']['request_id'], sent['request_id'])
 
     def test_exception_ends_request_once_and_does_not_expose_internal_error_in_contract(self):
         session = self.adapter.state()['state']['session_id']

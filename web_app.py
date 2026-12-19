@@ -523,8 +523,10 @@ class WebManager:
         self.turn_user_hash = ""
         self.turn_prefix_digest = ""
         self.turn_details: dict | None = None
-        # Immutable identity for the single active turn. No parallel turns are supported.
+        # Immutable identity and session object for the single active turn. The
+        # selected UI chat may change while this one request continues in-place.
         self.active_request: tuple[str, str] | None = None
+        self.active_session: dict | None = None
         self.permission_condition = threading.Condition()
         self.pending_permissions: dict[str, dict] = {}
         self._local_base_url = "http://127.0.0.1:5001/v1"
@@ -755,12 +757,13 @@ class WebManager:
             self.shutdown_requested = True
             busy = self.busy
             thread = self.turn_thread
+            restart_session = self.active_session if busy and self.active_session is not None else self.session
         if busy:
             self.request_stop(reason="restart")
             if thread is not None and thread.is_alive():
                 thread.join()
         with self.lock:
-            session = self.session
+            session = restart_session
             saved = agent_core.save_session(session)
         if not saved:
             self._publish("notice", text="Не удалось сохранить чат; безопасное переключение моделей остановлено.")
@@ -1758,7 +1761,8 @@ class WebManager:
                         "image_url": {"url": f"data:{mime};base64,{encoded}"},
                     })
 
-            messages = self.session["messages"]
+            turn_session = self.session
+            messages = turn_session["messages"]
             old_len = len(messages)
             messages.append({"role": "user", "content": content})
             self.session.setdefault("ui_details", [])
@@ -1793,9 +1797,12 @@ class WebManager:
             else:
                 event_cursor = 0
             self.active_request = (session_id, request_id)
-            thread = threading.Thread(target=self._run_turn, args=(self.active_request, request_context), name="local-agent-turn", daemon=False)
+            self.active_session = turn_session
+            thread = threading.Thread(target=self._run_turn,
+                                      args=(self.active_request, request_context, turn_session),
+                                      name="local-agent-turn", daemon=False)
             self.turn_thread = thread
-            session_id = str(self.session.get("id", ""))
+            session_id = str(turn_session.get("id", ""))
 
         agent_core._set_agent_activity("busy")
         self._publish("turn_start", session_id=session_id)
@@ -1805,11 +1812,12 @@ class WebManager:
             with self.lock:
                 self.busy = False
                 self.active_request = None
+                self.active_session = None
                 self.turn_thread = None
-                del self.session["messages"][old_len:]
+                del turn_session["messages"][old_len:]
                 self.turn_details = None
                 agent_core._set_agent_activity("idle")
-                agent_core.save_session(self.session)
+                agent_core.save_session(turn_session)
             raise
         return {"ok": True, "session_id": session_id, "request_id": request_id, "event_cursor": event_cursor}
 
@@ -1948,9 +1956,10 @@ class WebManager:
                 return text
         return ""
 
-    def _commit_turn_details(self):
+    def _commit_turn_details(self, session: dict | None = None):
+        session = session or self.active_session or self.session
         details = self.turn_details or {}
-        messages = self.session.get("messages", [])
+        messages = session.get("messages", [])
         answer = self._final_assistant(messages)
         tools = details.get("tools") if isinstance(details.get("tools"), list) else []
         reasoning = str(details.get("reasoning") or "")[:24000]
@@ -1989,20 +1998,21 @@ class WebManager:
             "metrics": details.get("metrics", {}),
             "finish_reason": details.get("finish_reason", "unknown"),
         }
-        self.session.setdefault("ui_details", []).append(record)
-        self.session["ui_details"] = self.session["ui_details"][-300:]
+        session.setdefault("ui_details", []).append(record)
+        session["ui_details"] = session["ui_details"][-300:]
 
-    def _run_turn(self, identity, request_context=None):
+    def _run_turn(self, identity, request_context=None, turn_session=None):
         with agent_core.web_request_scope(identity):
-            self._run_turn_owned(request_context)
+            self._run_turn_owned(request_context, turn_session)
 
-    def _run_turn_owned(self, request_context=None):
+    def _run_turn_owned(self, request_context=None, turn_session=None):
+        turn_session = turn_session or self.active_session or self.session
         error = ""
         try:
-            workspace = agent_core._prepare_session_workspace(self.session)
-            agent_core.chat_turn(self.base_url, self.model, self.session["messages"], self.yolo,
+            workspace = agent_core._prepare_session_workspace(turn_session)
+            agent_core.chat_turn(self.base_url, self.model, turn_session["messages"], self.yolo,
                                  workspace_dir=workspace,
-                                 session_context=request_context or agent_core.snapshot_session_context(self.session))
+                                 session_context=request_context or agent_core.snapshot_session_context(turn_session))
         except Exception as exc:
             # Exception text can contain provider credentials or request data.
             error = f"{type(exc).__name__}: внутренняя ошибка агента"
@@ -2014,14 +2024,15 @@ class WebManager:
                 try:
                     if self.turn_details is not None:
                         _close_activity_thought(self.turn_details, time.monotonic())
-                    if (error or model_error) and not self._final_assistant(self.session.get("messages", [])):
+                    turn_messages_live = turn_session.get("messages", [])
+                    if (error or model_error) and not self._final_assistant(turn_messages_live):
                         message = f"[ошибка агента: {error}]" if error else f"[ошибка модели: {model_error}]"
-                        self.session["messages"].append({"role": "assistant", "content": message})
-                    self._commit_turn_details()
-                    saved = agent_core.save_session(self.session)
+                        turn_messages_live.append({"role": "assistant", "content": message})
+                    self._commit_turn_details(turn_session)
+                    saved = agent_core.save_session(turn_session)
                 except Exception as exc:
                     error = error or f"{type(exc).__name__}: ошибка завершения хода"
-                session_id = str(self.session.get("id", ""))
+                session_id = str(turn_session.get("id", ""))
                 cancelled = agent_core.WEB_CANCEL_EVENT.is_set()
                 try:
                     try:
@@ -2038,12 +2049,12 @@ class WebManager:
                     # recover from a full checkpoint instead of guessing.
                     turn_messages, history_recovery = None, True
                     try:
-                        turn_index = self._turn_user_index_for(self.session.get("messages", []))
+                        turn_index = self._turn_user_index_for(turn_session.get("messages", []))
                         history_recovery = (turn_index != self.turn_start_index - 1 or
-                                            _history_prefix_digest(self.session.get("messages", []), turn_index) != self.turn_prefix_digest)
-                        turn_session = dict(self.session)
-                        turn_session["messages"] = [{"role": "system", "content": ""}] + list(self.session.get("messages", [])[turn_index:])
-                        turn_messages = _history_for_ui(turn_session)
+                                            _history_prefix_digest(turn_session.get("messages", []), turn_index) != self.turn_prefix_digest)
+                        visible_session = dict(turn_session)
+                        visible_session["messages"] = [{"role": "system", "content": ""}] + list(turn_session.get("messages", [])[turn_index:])
+                        turn_messages = _history_for_ui(visible_session)
                         if not turn_messages or turn_messages[0].get("role") != "user":
                             history_recovery = True
                     except Exception:
@@ -2062,6 +2073,8 @@ class WebManager:
                     self.turn_thread = None
                     self.turn_details = None
                     self.active_request = None
+                    if self.active_session is turn_session:
+                        self.active_session = None
 
     def set_session_interaction_mode(self, session_id: str, mode: str):
         if mode not in agent_core.CHAT_MODES:
@@ -2074,9 +2087,9 @@ class WebManager:
                 raise RuntimeError("Нельзя менять режим во время другой операции с локальной моделью.")
             previous = self.session.get("interaction_mode", "Chat")
             self.session["interaction_mode"] = mode
-            # The active worker is appending to this transcript. Its final checkpoint persists the
-            # newly selected mode; do not race a second serializer against its live history.
-            if not self.busy and not agent_core.save_session(self.session):
+            # The active worker persists its own session at turn completion. A
+            # different selected chat is safe to save while that request runs.
+            if (not self.busy or self.session is not self.active_session) and not agent_core.save_session(self.session):
                 self.session["interaction_mode"] = previous
                 raise OSError("Не удалось сохранить режим чата.")
         return mode
@@ -2166,9 +2179,25 @@ class WebManager:
 
     def new_session(self):
         with self.lock:
-            if self._operation_busy():
+            if self.closed or self.shutdown_requested:
+                raise RuntimeError("Веб-чат закрывается.")
+            active_turn = bool(self.busy and self.active_request and self.active_session is not None)
+            if (self.translation_busy or self.voice_busy or self.blender_busy
+                    or (self.busy and not active_turn)):
                 raise RuntimeError("Сначала дождись завершения текущей операции.")
-            self.session = agent_core._start_new_chat(self.session, getattr(self, "default_workspace_root", None))
+            if active_turn:
+                # The request owns its original session object; never serialize it
+                # concurrently while the model is appending to its history.
+                if self.session is not self.active_session and not agent_core.save_session(self.session):
+                    raise OSError("Не удалось сохранить текущий чат.")
+                new = agent_core._new_session(getattr(self, "default_workspace_root", None))
+                new["title"] = "Новый чат"
+                if not agent_core.save_session(new):
+                    raise OSError("Не удалось создать запись чата.")
+                self.session = new
+            else:
+                self.session = agent_core._start_new_chat(
+                    self.session, getattr(self, "default_workspace_root", None))
             self._attach_session_runtime()
             self.session.setdefault("ui_details", [])
         return self.state_payload()
@@ -2177,28 +2206,39 @@ class WebManager:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id):
             raise ValueError("Чат не найден.")
         with self.lock:
+            active_turn = bool(self.busy and self.active_request and self.active_session is not None)
             already_selected = session_id == str(self.session.get("id", ""))
+            target_is_active = bool(active_turn and session_id == str(self.active_session.get("id", "")))
         if already_selected:
             return self.state_payload()
         allowed = {str(meta.get("id")) for meta in agent_core.list_sessions()}
-        if session_id not in allowed:
+        if session_id not in allowed and not target_is_active:
             raise ValueError("Чат не найден.")
         with self.lock:
-            if self._operation_busy():
+            active_turn = bool(self.busy and self.active_request and self.active_session is not None)
+            if (self.translation_busy or self.voice_busy or self.blender_busy
+                    or (self.busy and not active_turn)):
                 raise RuntimeError("Нельзя переключать чаты во время текущей операции.")
-            if not agent_core.save_session(self.session):
+            current_is_active = bool(active_turn and self.session is self.active_session)
+            target_is_active = bool(active_turn and session_id == str(self.active_session.get("id", "")))
+            if not current_is_active and not agent_core.save_session(self.session):
                 raise OSError("Не удалось сохранить текущий чат.")
-            self.session = agent_core.load_session(session_id)
+            self.session = self.active_session if target_is_active else agent_core.load_session(session_id)
             self._attach_session_runtime()
             self.session.setdefault("ui_details", [])
         return self.state_payload()
 
     def create_history_session(self):
         with self.lock:
-            if self._operation_busy():
+            if self.closed or self.shutdown_requested:
+                raise RuntimeError("Веб-чат закрывается.")
+            active_turn = bool(self.busy and self.active_request and self.active_session is not None)
+            if (self.translation_busy or self.voice_busy or self.blender_busy
+                    or (self.busy and not active_turn)):
                 raise RuntimeError("Дождитесь завершения операции.")
-            if not agent_core.save_session(self.session):
-                raise OSError("Не удалось сохранить текущий чат.")
+            if not active_turn or self.session is not self.active_session:
+                if not agent_core.save_session(self.session):
+                    raise OSError("Не удалось сохранить текущий чат.")
             new = agent_core._new_session(getattr(self, "default_workspace_root", None))
             new["title"] = "Новый чат"
             if not agent_core.save_session(new):
@@ -2281,7 +2321,7 @@ class WebManager:
             blender_busy = bool(getattr(self, "blender_busy", False))
             active = self.active_request if busy else None
             details = self.turn_details or {}
-            if active:
+            if active and self.active_session is self.session:
                 session["messages"] = session["messages"][:self.turn_start_index]
             active_snapshot = ({"session_id": active[0], "request_id": active[1],
                                 "answer": str(details.get("live_answer", "")),
@@ -2314,6 +2354,10 @@ class WebManager:
             session["ui_details"] = copy.deepcopy(self.session.get("ui_details", []))
             session["uploaded_files"] = copy.deepcopy(self.session.get("uploaded_files", []))
             busy = self.busy
+            if busy and self.active_request and self.active_session is self.session:
+                # The live answer and tool activity use the separate B1 snapshot;
+                # ordinary state reads expose only the stable history prefix.
+                session["messages"] = session["messages"][:self.turn_start_index]
             translation_busy = bool(getattr(self, "translation_busy", False))
             voice_busy = bool(getattr(self, "voice_busy", False))
             blender_busy = bool(getattr(self, "blender_busy", False))

@@ -1245,18 +1245,19 @@ document.addEventListener('click', async event => {
     const {snapshot} = liveTelemetry();
     if (snapshot?.active?.request_id !== open.dataset.requestId ||
         snapshot.active.session_id !== open.dataset.sessionId) return;
-    if (snapshot.state?.session_id !== snapshot.active.session_id) {
-      notice('Исходный чат временно недоступен во время этой операции.');
-      return;
+    try {
+      const result = await mutateLiveSession('select', {session_id:open.dataset.sessionId});
+      if (result.state?.session_id !== open.dataset.sessionId) throw new Error('session mismatch');
+      navigate('chat');
+    } catch (_) {
+      notice('Не удалось открыть исходный чат. Задача продолжает выполняться; проверьте её в списке чатов.');
     }
-    navigate('chat');
     return;
   }
   const stop = desktopLive && target?.closest('[data-b1-task-stop]');
   if (!stop || stop.disabled) return;
   const {snapshot} = liveTelemetry();
-  if (snapshot?.active?.request_id !== stop.dataset.requestId ||
-      snapshot.state?.session_id !== snapshot.active.session_id) return;
+  if (snapshot?.active?.request_id !== stop.dataset.requestId) return;
   stop.disabled = true;
   stop.textContent = 'Останавливаю…';
   try { await stopLiveTurn(); }

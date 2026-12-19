@@ -101,6 +101,11 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal(uninstalledContextMenu.defaultAllowed, true, 'without the optional module, the normal context menu must remain available');
    assert.equal(uninstalledContextMenu.menuCreated, false, 'an uninstalled dictionary must not expose its context action');
    await nav('chat');
+   // Prepare two real chat records so the live task tray can be checked while
+   // the user views a different chat, not only when navigating to another page.
+   const taskSourceSession = (await api('snapshot')).state.session_id;
+   const taskOtherSession = (await api('create_history')).state.session_id;
+   await api('select', {session_id:taskSourceSession});
    // Contract fixture through the actual Desktop snapshot renderer: no model thought
    // text, accurate terminal states, success-only grouping, and credential redaction.
    let activityFixtureMode = 'running';
@@ -112,11 +117,21 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
      await route.fulfill({json:{api_version:'1.0-experimental',ok:true,request_id:request.request_id}});
      return;
     }
+    if (request.action === 'events' && activityFixtureMode === 'complete') {
+     const sequence = (Number(request.after) || 0) + 1;
+     await route.fulfill({json:{api_version:'1.0-experimental',ok:true,cursor:sequence,events:[{
+      sequence,type:'turn_done',session_id:taskSourceSession,request_id:'synthetic-activity-fixture',
+      history_recovery:false,status:'completed',finish_reason:'stop',
+      turn_messages:[{role:'user',content:'background task request'},
+       {role:'assistant',content:'background task completed output'}],
+     }]}});
+     return;
+    }
     if (request.action !== 'snapshot') { await route.continue(); return; }
     const response = await route.fetch();
     const data = await response.json();
     data.active = {
-     session_id:data.state.session_id, request_id:'synthetic-activity-fixture', answer:'streamed synthetic answer',
+     session_id:taskSourceSession, request_id:'synthetic-activity-fixture', answer:'streamed synthetic answer',
      reasoning:'PRIVATE-THOUGHT-SENTINEL', elapsed_seconds:2.5, model_error:'', interrupted:false,
      tools:[
       {id:'write-a',name:'write_file',status:'done',activity_segment:0,elapsed:0.02,
@@ -139,13 +154,17 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
        args:{path:'synthetic project'}},
      ],
      permission:activityFixtureMode === 'permission' ? {
-      id:'synthetic-permission',session_id:data.state.session_id,request_id:'synthetic-activity-fixture',
+      id:'synthetic-permission',session_id:taskSourceSession,request_id:'synthetic-activity-fixture',
       command:'curl -H "Authorization: Bearer SYNTHETIC-PERMISSION-SECRET" --api-key SYNTHETIC-API-KEY',
       why:'Подтвердите операцию token=SYNTHETIC-WHY-SECRET',
       analysis:{klass:'net',sensitive:['secret=SYNTHETIC-RISK-SECRET'],danger:[],external_targets:[]},choices:['y','n'],
      } : null,
     };
-    data.terminal = null;
+    if (activityFixtureMode === 'complete') {
+     data.active = null;
+     data.terminal = {session_id:taskSourceSession,request_id:'synthetic-activity-fixture',
+      status:'completed',finish_reason:'stop'};
+    } else data.terminal = null;
     await route.fulfill({response,json:data});
    });
    await page.emulateMedia({reducedMotion:'no-preference'});
@@ -200,15 +219,40 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await taskDock.locator('[data-b1-task-open]').click();
    await page.locator('#b1-chat').waitFor();
    await page.waitForFunction(() => document.querySelector('#b1-task-dock')?.hidden === true);
-   await nav('modules');
+   await page.locator(`#b1-sessions [data-b1-session="${taskOtherSession}"]`).click();
+   await page.waitForFunction(id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id,
+    taskOtherSession);
    await page.locator('#b1-task-dock:not([hidden])').waitFor();
+   assert.equal(await page.locator('#b1-task-dock [data-b1-task-open]').getAttribute('data-session-id'), taskSourceSession,
+                'the task tray remains available in chat after switching away from its source');
    const taskStopResponse = page.waitForResponse(response => response.url().endsWith('/api/b1')
     && response.request().postDataJSON().action === 'stop');
    await page.locator('#b1-task-dock [data-b1-task-stop]').click();
    const stoppedTask = await taskStopResponse;
    assert.equal(stoppedTask.request().postDataJSON().request_id, 'synthetic-activity-fixture');
    assert.deepEqual(taskStopRequests, ['synthetic-activity-fixture'], 'Stop must be scoped to the displayed request ID');
-   await nav('chat');
+   await page.locator('#b1-task-dock [data-b1-task-open]').click();
+   await page.waitForFunction(id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id,
+    taskSourceSession);
+   await page.waitForFunction(() => document.querySelector('#b1-task-dock')?.hidden === true,
+    null, {timeout:10000});
+   await page.locator(`#b1-sessions [data-b1-session="${taskOtherSession}"]`).click();
+   await page.waitForFunction(id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id,
+    taskOtherSession);
+   await page.locator('#b1-task-dock:not([hidden])').waitFor();
+   const otherChatBeforeCompletion = await api('snapshot');
+   assert.equal(otherChatBeforeCompletion.state.session_id, taskOtherSession);
+   activityFixtureMode = 'complete';
+   await page.waitForFunction(() => document.querySelector('#b1-task-dock')?.hidden === true,
+    null, {timeout:10000});
+   const completedAwayFromSource = await api('snapshot');
+   assert.equal(completedAwayFromSource.state.session_id, taskOtherSession,
+                'completion events must not select or rewrite the originating chat');
+   assert.equal(completedAwayFromSource.active, null);
+   assert.equal(completedAwayFromSource.terminal?.session_id, taskSourceSession);
+   await page.locator(`#b1-sessions [data-b1-session="${taskSourceSession}"]`).click();
+   await page.waitForFunction(id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id,
+    taskSourceSession);
    activityFixtureMode = 'permission';
    await page.reload({waitUntil:'load'});
    await page.locator('#b1-permission').waitFor({state:'visible'});
@@ -531,16 +575,26 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    const capabilities = await api('capabilities');
    assert.ok(!capabilities.tools.includes('web_search') && !capabilities.tools.includes('run_command'));
    await nav('chat'); await send('project policy check');
+   const activeTaskSession = (await api('snapshot')).state.session_id;
    await page.locator('#b1-prompt').fill('background browser stop');
    await page.locator('#b1-composer button[type=submit]').click();
    await page.getByText('slow synthetic stream fragment', {exact:false}).last().waitFor();
-   await nav('chat');
+   await page.locator(`#b1-sessions [data-b1-session="${a}"]`).click();
+   await page.waitForFunction(id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id, a);
+   const switchedTaskDock = page.locator('#b1-task-dock:not([hidden])');
+   await switchedTaskDock.waitFor();
+   assert.equal(await switchedTaskDock.locator('[data-b1-task-open]').getAttribute('data-session-id'), activeTaskSession,
+                'an in-flight request remains addressable after selecting another chat');
    assert.equal(await page.locator('.desktop-nav [data-page=tasks]').count(), 0, 'long operations have no permanent Background Tasks section');
-   assert.equal(await page.locator('#b1-stop').isEnabled(), true, 'the current chat retains Stop for its active operation');
+   await switchedTaskDock.locator('[data-b1-task-open]').click();
+   await page.waitForFunction(id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id,
+    activeTaskSession);
+   await page.waitForFunction(() => document.querySelector('#b1-task-dock')?.hidden === true);
+   assert.equal(await page.locator('#b1-stop').isEnabled(), true, 'the originating chat retains Stop for its active operation');
    await page.locator('#b1-stop').click();
    await page.waitForFunction(() => document.querySelector('#b1-stop')?.disabled === true, null, {timeout:15000});
    assert.equal(await page.locator('#b1-task-dock').evaluate(node => node.hidden), true,
-                'the task tray is suppressed in chat, where inline activity and Stop remain visible');
+                'the task tray disappears in the originating chat, where inline activity and Stop remain visible');
    await history();
    page.once('dialog', d=>d.accept());
    await page.locator(`[data-history-action=delete][data-session-id="${a}"]`).click();

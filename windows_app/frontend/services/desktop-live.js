@@ -251,11 +251,22 @@ export async function mutateLiveProject(action, fields = {}) {
 }
 export async function listLiveSessions() { return api('sessions'); }
 export async function mutateLiveSession(action, fields = {}) {
-  if (!online || actionBusy || snapshot?.active || auxiliaryBusy() || uncertain() || stagedFiles.length) throw new Error('Уберите вложения из очереди и проверьте активный запрос и историю.');
+  const switchesChat = action === 'select' || action === 'create_history';
+  if (!online || actionBusy || (snapshot?.active && !switchesChat) || auxiliaryBusy() || uncertain() || stagedFiles.length)
+    throw new Error('Уберите вложения из очереди и проверьте активный запрос и историю.');
+  const activeBefore = snapshot?.active || null;
   actionBusy = true; mutation++; render();
   try {
     const result = await api(action, fields);
-    if (result.state && snapshot) { snapshot.state = result.state; snapshot.active = null; snapshot.terminal = null; }
+    if (result.state && snapshot) {
+      snapshot.state = result.state;
+      snapshot.active = activeBefore;
+      if (!activeBefore || !switchesChat) snapshot.terminal = null;
+      if (activeBefore && switchesChat) {
+        try { snapshot = await api('snapshot'); }
+        catch (_) { snapshot.active = activeBefore; }
+      }
+    }
     return result;
   } finally { mutation++; actionBusy = false; render(); }
 }
@@ -383,7 +394,9 @@ function renderActiveTaskDock(elapsed) {
   const dock = byId('b1-task-dock');
   if (!dock) return;
   const active = snapshot?.active;
-  if (!active?.request_id || state.page === 'chat') {
+  const selectedSessionId = snapshot?.state?.session_id;
+  const visibleOutsideSource = state.page !== 'chat' || active?.session_id !== selectedSessionId;
+  if (!active?.request_id || !visibleOutsideSource) {
     if (!dock.hidden || dock.childElementCount) {
       dock.hidden = true;
       dock.replaceChildren();
@@ -452,11 +465,12 @@ function renderActiveTaskDock(elapsed) {
   if (dock._taskElapsed) dock._taskElapsed.textContent = Number.isFinite(elapsed) ? `${Math.floor(elapsed)} с` : 'время неизвестно';
   const sameChat = snapshot?.state?.session_id === active.session_id;
   if (dock._taskOpen) {
-    dock._taskOpen.disabled = !sameChat;
-    dock._taskOpen.setAttribute('aria-label', sameChat ? 'Открыть исходный чат с задачей' : 'Исходный чат временно недоступен');
+    dock._taskOpen.disabled = !online;
+    dock._taskOpen.textContent = sameChat ? 'Перейти в чат' : 'Открыть исходный чат';
+    dock._taskOpen.setAttribute('aria-label', sameChat ? 'Перейти в чат с этой задачей' : 'Открыть исходный чат с задачей');
   }
   if (dock._taskStop) {
-    dock._taskStop.disabled = !online || active.interrupted === true || !sameChat;
+    dock._taskStop.disabled = !online || active.interrupted === true;
     dock._taskStop.setAttribute('aria-label', `Остановить задачу ${active.request_id}`);
   }
   const tools = (Array.isArray(active.tools) ? active.tools : []).slice(-8);
@@ -779,9 +793,12 @@ function render() {
     ? 'Chat: только переписка и поддерживаемые вложения; внешние инструменты не запускаются.'
     : 'Agent: разрешены только включённые для этого чата инструменты и навыки.');
   byId('b1-migration-note').hidden = snapshot?.state?.agent_migration?.delegation_reviewer !== 'owner-cancelled';
+  const activeForSelected = snapshot?.active && snapshot.active.session_id === snapshot.state?.session_id
+    ? snapshot.active : null;
   const locked = !online || actionBusy || Boolean(snapshot?.active) || auxiliaryBusy() || uncertain();
+  const sessionSwitchLocked = !online || actionBusy || auxiliaryBusy() || uncertain() || stagedFiles.length > 0;
   byId('b1-send').disabled = locked;
-  byId('b1-new').disabled = locked || stagedFiles.length > 0;
+  byId('b1-new').disabled = sessionSwitchLocked;
   byId('b1-file').disabled = locked;
   byId('b1-attach').disabled = locked;
   const files = byId('b1-files');
@@ -799,7 +816,7 @@ function render() {
     });
   }
   files.querySelectorAll('button').forEach(button => { button.disabled = actionBusy; });
-  byId('b1-stop').disabled = !online || !snapshot?.active;
+  byId('b1-stop').disabled = !online || !activeForSelected;
   byId('b1-ack').hidden = !uncertain();
   byId('b1-ack').disabled = !online || actionBusy || Boolean(snapshot?.active) || auxiliaryBusy();
   if (!snapshot) return;
@@ -815,17 +832,17 @@ function render() {
   const sessionId = snapshot.state.session_id;
   const scrollUpdate = beginConversationUpdate(conversation, sessionId);
   const history = byId('b1-history');
-  reconcileHistory(history, snapshot.state.messages || [], snapshot.active, sessionId);
-  reconcileSessions(byId('b1-sessions'), snapshot.state.sessions || [], snapshot.state.session_id, locked || stagedFiles.length > 0);
+  reconcileHistory(history, snapshot.state.messages || [], activeForSelected, sessionId);
+  reconcileSessions(byId('b1-sessions'), snapshot.state.sessions || [], snapshot.state.session_id, sessionSwitchLocked);
   let warning = byId('b1-truncated');
-  if (snapshot.active?.answer_truncated && !warning) {
+  if (activeForSelected?.answer_truncated && !warning) {
     warning = document.createElement('p'); warning.id = 'b1-truncated'; warning.className = 'b1-live-warning';
     warning.textContent = 'Ранний фрагмент потока недоступен. После завершения проверьте историю.';
     byId('b1-status').after(warning);
-  } else if (!snapshot.active?.answer_truncated && warning) warning.remove();
-  renderDetails(byId('b1-active-details'), {tools:snapshot.active?.tools || [], usage:snapshot.active?.usage || {}});
+  } else if (!activeForSelected?.answer_truncated && warning) warning.remove();
+  renderDetails(byId('b1-active-details'), {tools:activeForSelected?.tools || [], usage:activeForSelected?.usage || {}});
   const thought = byId('b1-thought');
-  const active = snapshot.active;
+  const active = activeForSelected;
   const terminal = snapshot.terminal?.session_id === snapshot.state?.session_id ? snapshot.terminal : null;
   const statusNode = byId('b1-activity-status');
   const marker = byId('b1-activity-marker');
@@ -915,10 +932,13 @@ function applyEvents(events) {
       }
       active.permission = null;
     } else if (event.type === 'turn_done') {
-      const messages = snapshot.state.messages || [];
-      if (event.history_recovery || !Array.isArray(event.turn_messages) ||
-          event.turn_messages[0]?.role !== 'user' || messages.at(-1)?.role !== 'user') return false;
-      snapshot.state.messages = [...messages.slice(0, -1), ...event.turn_messages];
+      if (event.session_id !== active?.session_id || event.request_id !== active?.request_id) return false;
+      if (event.session_id === snapshot.state?.session_id) {
+        const messages = snapshot.state.messages || [];
+        if (event.history_recovery || !Array.isArray(event.turn_messages) ||
+            event.turn_messages[0]?.role !== 'user' || messages.at(-1)?.role !== 'user') return false;
+        snapshot.state.messages = [...messages.slice(0, -1), ...event.turn_messages];
+      }
       snapshot.state.busy = false;
       snapshot.terminal = {session_id:event.session_id, request_id:event.request_id,
                            status:event.status, finish_reason:event.finish_reason};
@@ -972,19 +992,26 @@ export function mountLiveChat() {
   if (!polling && !timer) poll();
 }
 async function operation(action, fields = {}) {
-  if (!online || actionBusy || snapshot?.active || auxiliaryBusy() || uncertain() || stagedFiles.length) return;
+  const switchesChat = action === 'create' || action === 'select';
+  if (!online || actionBusy || (snapshot?.active && !switchesChat) || auxiliaryBusy() || uncertain() || stagedFiles.length) return false;
+  const activeBefore = snapshot?.active || null;
   actionBusy = true; mutation++; lastError = ''; render();
   let completed = false;
   try {
     const result = await api(action, fields);
     if (result.state) {
       snapshot.state = result.state;
-      snapshot.active = null;
-      snapshot.terminal = null;
+      snapshot.active = activeBefore;
+      if (!activeBefore || !switchesChat) snapshot.terminal = null;
+      if (activeBefore && switchesChat) {
+        try { snapshot = await api('snapshot'); }
+        catch (_) { snapshot.active = activeBefore; }
+      }
       completed = true;
     }
   } catch (error) { lastError = error.message; }
   finally { mutation++; online = completed; actionBusy = false; render(); }
+  return completed;
 }
 export async function newLiveChat() { await operation('create'); }
 
