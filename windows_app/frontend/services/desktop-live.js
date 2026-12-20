@@ -453,14 +453,13 @@ async function api(action, fields = {}) {
 }
 function uncertain() { return Boolean(sessionStorage.getItem(uncertaintyKey)); }
 function auxiliaryBusy() {
-  return Boolean(snapshot?.state?.translation_busy || snapshot?.state?.voice_busy || snapshot?.state?.blender_busy);
+  return Boolean(snapshot?.state?.voice_busy || snapshot?.state?.blender_busy);
 }
 function statusText() {
   if (!online) return 'Нет связи с ядром. Восстанавливаем состояние без повторной отправки.';
   if (uncertain()) return 'Неизвестен результат отправки или загрузки. Проверьте историю и сохранённые файлы; автоматического повтора не будет.';
   if (lastError) return lastError;
   if (snapshot?.active) return 'Запрос выполняется · восстановление состояния включено';
-  if (snapshot?.state?.translation_busy) return 'Операция локального Web-перевода выполняется.';
   if (snapshot?.state?.voice_busy) return 'Выполняется операция голосового сервиса.';
   if (snapshot?.state?.blender_busy) return 'Выполняется подтверждённая операция Blender.';
   const terminal = snapshot?.terminal;
@@ -1235,7 +1234,6 @@ async function poll() {
     } else {
       const result = await api('watch');
       if (result.session_id !== snapshot.state.session_id || result.active || result.cursor !== snapshot.cursor ||
-          Boolean(result.translation_busy) !== Boolean(snapshot.state.translation_busy) ||
           Boolean(result.voice_busy) !== Boolean(snapshot.state.voice_busy) ||
           Boolean(result.blender_busy) !== Boolean(snapshot.state.blender_busy)) next = await api('snapshot');
     }

@@ -18,7 +18,6 @@ class FakeManager:
         self.lock = threading.RLock()
         self.session = {"id": "chat-a"}
         self.busy = False
-        self.translation_busy = False
         self.voice_busy = False
         self.blender_busy = False
         self.closed = False
@@ -131,10 +130,10 @@ class BlenderLifecycleTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             self.lifecycle.start("chat-b", self.root, {"action": "inspect"}, None, execute, lambda _: None)
-        self.manager.translation_busy = True
+        self.manager.voice_busy = True
         with self.assertRaises(RuntimeError):
             self.lifecycle.start("chat-a", self.root, {"action": "inspect"}, None, execute, lambda _: None)
-        self.manager.translation_busy = False
+        self.manager.voice_busy = False
 
         job = self.lifecycle.start("chat-a", self.root, {"action": "inspect"}, None, execute, lambda _: None)
         self.assertTrue(entered.wait(2))

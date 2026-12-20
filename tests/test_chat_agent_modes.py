@@ -66,7 +66,6 @@ class ChatAgentModePayloadTests(unittest.TestCase):
         manager.hub = None
         manager.session = session
         manager.busy = False
-        manager.translation_busy = False
         manager.voice_busy = False
         manager.blender_busy = False
         manager.closed = False

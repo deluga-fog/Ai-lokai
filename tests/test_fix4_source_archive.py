@@ -75,9 +75,9 @@ class Fix4SourceArchiveTests(unittest.TestCase):
                 self.assertNotIn(path.suffix.lower(), BUILDER.EXCLUDED_SUFFIXES, name)
             required = {
                 "FIX4_BUILD_RU.md", "FIX4_SOURCE_MANIFEST.json", "desktop_exe.py", "desktop_data.py",
-                "desktop_modules.py", "arena_ledger.py", "b2_launch.py", "web_app.py", "web_ui.html",
+                "desktop_modules.py", "arena_ledger.py", "b2_launch.py", "web_app.py",
                 "agent.py", "arena_security.py", "project_policy.py", "runtime_paths.py",
-                "pick_model.py", "launcher_common.py", "workspace_ops.py", "workspace_metrics.py",
+                "pick_model.py", "workspace_ops.py", "workspace_metrics.py",
                 "blender_tools.py", "blender_render.py", "blender_inspect.py", "LICENSE",
                 "windows_app/build/build_windows.ps1", "windows_app/build/requirements.txt",
                 "windows_app/backend/arena_provider.py", "windows_app/backend/credential_store.py",
@@ -85,10 +85,17 @@ class Fix4SourceArchiveTests(unittest.TestCase):
                 "windows_app/frontend/index.html", "windows_app/frontend/app.js",
                 "windows_app/frontend/services/desktop-live.js", "windows_app/frontend/services/activity.mjs",
                 "windows_app/frontend/styles/main-live.css", "windows_app/frontend/styles/dictionary.css",
-                "windows_app/frontend/components/work-panel.js", "web/static/app.js", "web/static/app.css",
                 "windows_app/tests/verify_fix4_011.py",
             }
             self.assertTrue(required <= shipped, sorted(required - shipped))
+            retired = {
+                "2_START_AGENT.bat", "3_ONE_CLICK_ALL.bat", "4_START_ARENA.bat", "START_AI.bat",
+                "one_click.py", "arena_launch.py", "launcher_common.py", "web_ui.html",
+                "web/static/app.js", "web/static/app.css",
+                "windows_app/frontend/live.html", "windows_app/frontend/live.js", "windows_app/frontend/live.css",
+            }
+            self.assertTrue(retired.isdisjoint(shipped), sorted(retired & shipped))
+            self.assertFalse(any(name.startswith("web/") for name in shipped))
             self.assertFalse(any(name.endswith((".exe", ".dll", ".gguf", ".safetensors", ".sqlite", ".db"))
                                  for name in names))
             self.assertNotIn("FIX4_REQUIREMENTS/Fix4-Resume.zip.json", shipped)
@@ -176,7 +183,7 @@ os.environ['AI_WEB_EXACT_PORT'] = '1'
 sys.path.insert(0, str(root))
 modules = ('desktop_exe', 'desktop_data', 'b2_launch', 'web_app', 'agent', 'runtime_paths',
            'project_policy', 'arena_security', 'workspace_ops', 'workspace_metrics', 'pick_model',
-           'launcher_common', 'desktop_modules', 'arena_ledger', 'desktop_telemetry',
+           'desktop_modules', 'arena_ledger', 'desktop_telemetry',
            'windows_gpu_counters', 'windows_app.backend.adapter', 'windows_app.backend.model_lifecycle',
            'windows_app.backend.blender_lifecycle', 'windows_app.backend.optional_dictionary',
            'windows_app.backend.arena_provider', 'windows_app.backend.credential_store', 'blender_tools')

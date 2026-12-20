@@ -11,21 +11,21 @@ MANIFEST_NAME = "FIX4_SOURCE_MANIFEST.json"
 FILES = (
     "FIX4_BUILD_RU.md",
     "desktop_exe.py", "desktop_data.py", "desktop_telemetry.py", "windows_gpu_counters.py",
-    "b2_launch.py", "agent.py", "web_app.py", "web_ui.html", "desktop_modules.py", "arena_ledger.py",
+    "b2_launch.py", "agent.py", "web_app.py", "desktop_modules.py", "arena_ledger.py",
     "windows_app/tests/verify_fix4_011.py",
     "windows_app/tests/build_fix4_source.py",
     "workspace_ops.py", "workspace_metrics.py", "arena_security.py", "project_policy.py",
-    "runtime_paths.py", "pick_model.py", "launcher_common.py",
+    "runtime_paths.py", "pick_model.py",
     "blender_tools.py", "blender_render.py", "blender_inspect.py", "LICENSE",
 )
 DIRECTORIES = (
-    "web", "windows_app/backend", "windows_app/frontend", "windows_app/vendor-licenses", "windows_app/build",
+    "windows_app/backend", "windows_app/frontend", "windows_app/vendor-licenses", "windows_app/build",
 )
 PYINSTALLER_HIDDEN_IMPORTS = (
     "windows_app.backend.adapter", "windows_app.backend.model_lifecycle",
     "windows_app.backend.blender_lifecycle", "windows_app.backend.optional_dictionary",
     "windows_app.backend.arena_provider", "windows_app.backend.credential_store",
-    "desktop_modules", "arena_ledger", "pick_model", "launcher_common", "runtime_paths",
+    "desktop_modules", "arena_ledger", "pick_model", "runtime_paths",
     "desktop_telemetry", "windows_gpu_counters", "psutil", "pynvml",
 )
 EXCLUDED_SUFFIXES = {

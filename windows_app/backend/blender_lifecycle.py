@@ -173,7 +173,7 @@ class LocalBlenderLifecycle:
             current_session = str(self._manager.session.get("id", ""))
             if not isinstance(session_id, str) or not session_id or session_id != current_session:
                 raise ValueError("Сначала выберите нужный чат.")
-            if (self._manager.busy or self._manager.translation_busy
+            if (self._manager.busy
                     or getattr(self._manager, "voice_busy", False)
                     or getattr(self._manager, "blender_busy", False)):
                 raise RuntimeError("Дождитесь завершения текущей операции.")

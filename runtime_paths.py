@@ -63,9 +63,7 @@ class RuntimePaths:
         allowed = {
             'agent_work_mode.txt', 'vision_mode.txt', 'primary_server.conf',
             'agent.pid', 'agent_activity.txt', 'agent_restart.request', 'agent_restart.ack',
-            'agent_reviewer.conf', 'permissions.json', 'voice_models.conf', 'last_model.txt',
-            'last_reviewer_model.txt', 'blender_path.txt', 'primary_server.pid',
-            'reviewer_server.pid', 'picker_setup.request', 'picker_setup.status',
+            'permissions.json', 'last_model.txt', 'blender_path.txt',
         }
         if name not in allowed:
             raise ValueError('unknown legacy runtime file')

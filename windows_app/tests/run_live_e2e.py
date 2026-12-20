@@ -115,11 +115,8 @@ def main():
         with tempfile.TemporaryDirectory(prefix='ai-b1-live-') as tmp:
             root = Path(tmp)
             for file in ('agent.py','project_policy.py','runtime_paths.py','workspace_metrics.py','workspace_ops.py','arena_security.py',
-                         'desktop_modules.py','arena_ledger.py','web_app.py','web_ui.html'):
+                         'desktop_modules.py','arena_ledger.py','web_app.py'):
                 shutil.copy2(ROOT / file, root / file)
-            for file in ('app.js', 'app.css'):
-                dest = root / 'web' / 'static' / file; dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(ROOT / 'web' / 'static' / file, dest)
             for folder in ('backend', 'frontend'):
                 shutil.copytree(ROOT / 'windows_app' / folder, root / 'windows_app' / folder,
                                 ignore=shutil.ignore_patterns('__pycache__'))
@@ -147,11 +144,26 @@ def main():
                 assert response.getheader('X-Frame-Options') == 'DENY'
                 assert "frame-ancestors 'none'" in response.getheader('Content-Security-Policy')
                 assert "'unsafe-inline'" not in response.getheader('Content-Security-Policy')
-                response.read(); connection.close()
-                for unsafe in ('/desktop/../../agent.py', '/desktop/live.html', '/desktop/services/unknown.js'):
+                desktop_html = response.read().decode('utf-8')
+                connection.close()
+                csrf_match = re.search(r'<meta name="b1-csrf" content="([^"]+)"', desktop_html)
+                assert csrf_match, 'approved Desktop shell should carry its per-runtime CSRF token'
+                csrf_token = csrf_match.group(1)
+                for retired in ('/', '/static/app.js', '/static/app.css', '/api/state', '/api/events',
+                                '/desktop-b1/', '/desktop-b1/live.js', '/desktop-b1/live.css',
+                                '/desktop/../../agent.py', '/desktop/live.html', '/desktop/services/unknown.js'):
                     connection=http.client.HTTPConnection('127.0.0.1',port,timeout=5)
-                    connection.request('GET',unsafe)
-                    response=connection.getresponse(); assert response.status == 404, (unsafe,response.status)
+                    connection.request('GET',retired)
+                    response=connection.getresponse(); assert response.status == 404, (retired,response.status)
+                    response.read(); connection.close()
+                retired_posts = ('/api/upload', '/api/send', '/api/translate', '/api/stop',
+                                 '/api/permission', '/api/new', '/api/load', '/api/shutdown')
+                for retired in retired_posts:
+                    connection=http.client.HTTPConnection('127.0.0.1',port,timeout=5)
+                    connection.request('POST',retired,body='{}',headers={
+                        'Content-Type':'application/json', 'X-CSRF-Token':csrf_token,
+                        'Origin':f'http://127.0.0.1:{port}'})
+                    response=connection.getresponse(); assert response.status == 404, (retired,response.status)
                     response.read(); connection.close()
                 # Existing Host/Origin/CSRF boundaries remain enforced on new routes.
                 for headers in ({}, {'Origin':'http://evil.example'}, {'Host':'evil.example'}):
@@ -163,15 +175,11 @@ def main():
                 env['B1_FAKE_CONTROL_URL']=f'http://127.0.0.1:{provider.server_address[1]}/__test/release_main'
                 env['B1_FAKE_CANCEL_URL']=f'http://127.0.0.1:{provider.server_address[1]}/__test/release_cancel'
                 env['B1_FAKE_CONTROL_TOKEN']=provider.control_token
-                subprocess.run(['node',str(ROOT/'windows_app/tests/b1_live.cjs')],cwd=ROOT,env=env,check=True,timeout=90)
-                for prompt in ('simple', 'permission', 'cancel', 'provider_error', 'lost_response'):
-                    assert provider.inputs.count(prompt) == 1, (prompt, provider.inputs)
-                provider.inputs.clear()
                 subprocess.run(['node',str(ROOT/'windows_app/tests/b1_desktop_live.cjs')],cwd=ROOT,env=env,check=True,timeout=90)
                 subprocess.run(['node',str(ROOT/'windows_app/tests/dpi_browser.cjs')],cwd=ROOT,env=env,check=True,timeout=180)
                 assert provider.main_first_sent.is_set() and provider.main_release.is_set()
                 assert not provider.main_release_timed_out and not provider.cancel_timed_out, 'browser did not release a held provider stream'
-                assert provider.cancel_releases == 2, provider.cancel_releases
+                assert provider.cancel_releases == 1, provider.cancel_releases
                 if os.environ.get('B1_MEASURE_BASELINE') == '1':
                     subprocess.run(['node',str(ROOT/'windows_app/tests/b1_perf_browser.cjs'),'--baseline'],cwd=ROOT,env=env,check=True,timeout=90)
                 subprocess.run(['node',str(ROOT/'windows_app/tests/b1_perf_browser.cjs')],cwd=ROOT,env=env,check=True,timeout=90)

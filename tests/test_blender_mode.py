@@ -8,7 +8,6 @@ from unittest import mock
 
 import agent
 import blender_tools
-import pick_model
 
 
 class BlenderModeTests(unittest.TestCase):
@@ -23,17 +22,6 @@ class BlenderModeTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
-
-    def test_choose_mode_remembers_path_and_reprompts_if_missing(self):
-        self.assertEqual(pick_model.parse_work_mode('3'), 'blender')
-        config = self.root / 'blender_path.txt'
-        with mock.patch.object(pick_model, 'BLENDER_PATH_FILE', config), mock.patch('builtins.input') as prompt:
-            self.assertEqual(pick_model.ensure_blender_path(), self.exe)
-            prompt.assert_not_called()
-            config.unlink()
-            prompt.return_value = '"' + str(self.exe) + '"'
-            self.assertEqual(pick_model.ensure_blender_path(), self.exe)
-            self.assertEqual(config.read_text(encoding='utf-8'), str(self.exe))
 
     def test_render_validation_and_relative_scene(self):
         plan = blender_tools.prepare({'action': 'render', 'blend': 'scene.blend', 'level': 'eevee',

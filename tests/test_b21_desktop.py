@@ -165,11 +165,13 @@ class B21Tests(unittest.TestCase):
         self.assertEqual(answer['details']['review'], 'Historical Reviewer note')
         self.assertTrue(answer['details']['review_archived'])
         self.assertEqual(session['ui_details'], original, 'projection must not rewrite archived user history')
-        frontend = (Path(agent.__file__).resolve().parent / 'web' / 'static' / 'app.js').read_text(encoding='utf-8')
-        self.assertIn('Архивный вызов субагента · не возобновляется', frontend)
-        self.assertIn('Архивный результат Reviewer · миграция отменена', frontend)
-        self.assertNotIn("case 'review_result'", frontend)
-        self.assertNotIn("case 'review_status'", frontend)
+        frontend_root = Path(agent.__file__).resolve().parent / 'windows_app' / 'frontend'
+        activity = (frontend_root / 'services' / 'activity.mjs').read_text(encoding='utf-8')
+        desktop_live = (frontend_root / 'services' / 'desktop-live.js').read_text(encoding='utf-8')
+        self.assertIn('Архивный вызов субагента', activity)
+        self.assertIn('Архивный результат Reviewer · миграция отменена', desktop_live)
+        self.assertNotIn("case 'review_result'", activity + desktop_live)
+        self.assertNotIn("case 'review_status'", activity + desktop_live)
 
     def test_native_legacy_delegation_call_and_result_render_as_archived_history(self):
         session = {

@@ -8,12 +8,14 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ('agent.py', 'project_policy.py', 'runtime_paths.py', 'workspace_ops.py', 'workspace_metrics.py', 'arena_security.py', 'web_app.py', 'web_ui.html')
+FILES = ('agent.py', 'project_policy.py', 'runtime_paths.py', 'workspace_ops.py', 'workspace_metrics.py',
+         'arena_security.py', 'web_app.py', 'pick_model.py', 'desktop_modules.py', 'arena_ledger.py')
 
 
 class OptionalBlenderProcessTests(unittest.TestCase):
@@ -22,15 +24,16 @@ class OptionalBlenderProcessTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         for name in FILES:
             shutil.copy2(ROOT / name, self.root / name)
-        for name in ('app.js', 'app.css'):
-            dest = self.root / 'web' / 'static' / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / 'web' / 'static' / name, dest)
+        for folder in ('frontend', 'backend'):
+            shutil.copytree(ROOT / 'windows_app' / folder, self.root / 'windows_app' / folder,
+                            ignore=shutil.ignore_patterns('__pycache__'))
         # Do not inherit user configuration, model URLs, proxies or credentials.
         self.env = {k: v for k, v in os.environ.items() if k.upper() in
                     {'PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'HOME', 'USERPROFILE'}}
         self.env.update({'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONIOENCODING': 'utf-8',
-                         'AI_WORK_MODE': 'blender', 'AI_WEB_NO_BROWSER': '1',
+                         'AI_WORK_MODE': 'blender', 'AI_DESKTOP_B1': '1', 'AI_WEB_NO_BROWSER': '1',
+                         'AI_WEB_PORT': '0', 'AI_WEB_EXACT_PORT': '1', 'AI_RESOURCE_MONITOR': '0',
+                         'AI_DATA_DIR': str(self.root / 'data'),
                          'AGENT_WORKSPACE_DIR': str(self.root / 'workspace'),
                          'AI_CHAT_DIR': str(self.root / 'chats'),
                          'LLM_BASE_URL': 'http://127.0.0.1:1/v1',
@@ -148,14 +151,6 @@ else:
 ''')
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
-    def test_cli_starts_without_blender_or_model(self):
-        result = subprocess.run([sys.executable, 'agent.py', '--new'], cwd=self.root,
-                                env=self.env, input='/exit\n', text=True, encoding='utf-8',
-                                capture_output=True, timeout=25)
-        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-        self.assertIn('Рабочая папка этого чата', result.stdout)
-        self.assertNotIn('ModuleNotFoundError', result.stderr)
-
     def test_no_provider_keeps_history_and_refuses_generation(self):
         # Real manager, unavailable loopback endpoint, no cloud or model process.
         result = self.run_python("""
@@ -187,32 +182,49 @@ finally:
 """)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
-    def test_web_starts_without_blender(self):
-        # Run the existing production web entry point, not just a mocked manager.
-        env = dict(self.env, AI_WEB_PORT='0')
-        proc = subprocess.Popen([sys.executable, '-u', 'web_app.py'], cwd=self.root, env=env,
+    def test_desktop_route_starts_without_blender(self):
+        proc = subprocess.Popen([sys.executable, '-u', 'web_app.py'], cwd=self.root, env=self.env,
                                 text=True, encoding='utf-8', stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             lines = []
+
             def read_port():
                 for line in proc.stdout:
                     lines.append(line)
-                    if re.search(r'http://127\.0\.0\.1:(\d+)/', line):
+                    if re.search(r'http://127\.0\.0\.1:(\d+)/desktop/', line):
                         return
+
             reader = threading.Thread(target=read_port, daemon=True)
             reader.start()
             reader.join(15)
-            self.assertFalse(reader.is_alive(), 'web startup timed out')
-            matches = re.findall(r'http://127\.0\.0\.1:(\d+)/', ''.join(lines))
+            self.assertFalse(reader.is_alive(), 'Desktop startup timed out')
+            matches = re.findall(r'http://127\.0\.0\.1:(\d+)/desktop/', ''.join(lines))
             self.assertTrue(matches, repr(lines))
             port = int(matches[0])
+            origin = f'http://127.0.0.1:{port}'
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with opener.open(f'http://127.0.0.1:{port}/', timeout=5) as response:
+            with opener.open(origin + '/desktop/', timeout=5) as response:
                 self.assertEqual(response.status, 200)
+                page = response.read().decode('utf-8')
+                self.assertIn('Ai-lokai Desktop', page)
                 self.assertIn('text/html', response.headers['Content-Type'])
-            with opener.open(f'http://127.0.0.1:{port}/api/state', timeout=5) as response:
+                token = re.search(r'name="b1-csrf" content="([^"]+)"', page).group(1)
+            with opener.open(origin + '/desktop/app.js', timeout=5) as response:
+                self.assertEqual(response.status, 200)
+                self.assertIn('application/javascript', response.headers['Content-Type'])
+                self.assertIn('desktopLive', response.read().decode('utf-8'))
+            with self.assertRaises(urllib.error.HTTPError) as old_root:
+                opener.open(origin + '/', timeout=5)
+            self.assertEqual(old_root.exception.code, 404)
+
+            body = json.dumps({'action': 'state'}).encode('utf-8')
+            request = urllib.request.Request(origin + '/api/b1', data=body, headers={
+                'Content-Type': 'application/json', 'X-CSRF-Token': token, 'Origin': origin,
+            }, method='POST')
+            with opener.open(request, timeout=5) as response:
                 state = json.load(response)
-            self.assertIsInstance(state, dict)
+            self.assertTrue(state['ok'], state)
+            self.assertIsInstance(state['state']['messages'], list)
         finally:
             proc.terminate()
             try:

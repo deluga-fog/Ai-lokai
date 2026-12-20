@@ -14,16 +14,21 @@ echo         by the current GitHub version. Your chats and models are kept.
 echo ============================================================
 echo.
 echo Enter the full installation folder path without quotes.
-echo Press Enter to use D:\AI. A missing folder will be created.
+echo Press Enter to use D:\AI_B2. A missing folder will be created.
 echo The chosen folder will contain the program, models and Python.
 echo When using another folder, new chat workspaces will be inside it.
 echo Existing chats and models are not moved or deleted.
 set "INSTALL_DIR="
-set /p "INSTALL_DIR=Installation folder [D:\AI]: "
-if not defined INSTALL_DIR set "INSTALL_DIR=D:\AI"
+set /p "INSTALL_DIR=Installation folder [D:\AI_B2]: "
+if not defined INSTALL_DIR set "INSTALL_DIR=D:\AI_B2"
+for %%I in ("%INSTALL_DIR%") do set "INSTALL_DIR_ABS=%%~fI"
+if /I "%INSTALL_DIR_ABS%"=="D:\AI" goto UNSUPPORTEDDIR
+if /I "%INSTALL_DIR_ABS:~0,6%"=="D:\AI\" goto UNSUPPORTEDDIR
 if not exist "%INSTALL_DIR%\." mkdir "%INSTALL_DIR%" 2>nul
 cd /d "%INSTALL_DIR%" 2>nul
 if errorlevel 1 goto BADDIR
+if /I "%CD%"=="D:\AI" goto UNSUPPORTEDDIR
+if /I "%CD:~0,6%"=="D:\AI\" goto UNSUPPORTEDDIR
 echo.
 echo Installation folder: "%CD%"
 echo Program files in this folder may be replaced. Continue?
@@ -45,14 +50,10 @@ goto FAILED
 
 :CPU_A6
 set "EXE=koboldcpp-oldpc.exe"
-set "BACKEND=--usevulkan --failsafe"
-set "THREADS=2"
 goto SETUP
 
 :CPU_I7
 set "EXE=koboldcpp.exe"
-set "BACKEND=--usecuda"
-set "THREADS=4"
 goto SETUP
 
 :SETUP
@@ -150,12 +151,9 @@ python\python.exe "%AI_INSTALL_TMP%\unpack.py"
 if errorlevel 1 goto AGENTFAIL
 if not exist agent.py goto AGENTFAIL
 if not exist web_app.py goto AGENTFAIL
-if not exist web_ui.html goto AGENTFAIL
-if not exist web\static\app.js goto AGENTFAIL
-if not exist web\static\app.css goto AGENTFAIL
-if not exist launcher_common.py goto AGENTFAIL
+if not exist b2_launch.py goto AGENTFAIL
+if not exist B2_START.bat goto AGENTFAIL
 if not exist pick_model.py goto AGENTFAIL
-if not exist one_click.py goto AGENTFAIL
 if not exist workspace_ops.py goto AGENTFAIL
 if not exist workspace_metrics.py goto AGENTFAIL
 if not exist runtime_paths.py goto AGENTFAIL
@@ -179,29 +177,31 @@ if not exist windows_app\frontend\styles\desktop.css goto AGENTFAIL
 if not exist windows_app\frontend\styles\main-live.css goto AGENTFAIL
 if not exist windows_app\frontend\vendor\markdown.js goto AGENTFAIL
 if not exist arena_security.py goto AGENTFAIL
-if not exist 3_ONE_CLICK_ALL.bat goto AGENTFAIL
-if not exist START_AI.bat goto AGENTFAIL
-if not exist 2_START_AGENT.bat goto AGENTFAIL
+if not exist desktop_modules.py goto AGENTFAIL
+if not exist arena_ledger.py goto AGENTFAIL
+if not exist windows_app\backend\model_lifecycle.py goto AGENTFAIL
+if not exist windows_app\backend\blender_lifecycle.py goto AGENTFAIL
+if not exist windows_app\backend\arena_provider.py goto AGENTFAIL
+if not exist windows_app\backend\credential_store.py goto AGENTFAIL
+if not exist windows_app\backend\optional_dictionary.py goto AGENTFAIL
 python\python.exe -m py_compile agent.py
 if errorlevel 1 goto AGENTFAIL
 python\python.exe -m py_compile web_app.py
 if errorlevel 1 goto AGENTFAIL
-python\python.exe -m py_compile pick_model.py
+python\python.exe -m py_compile b2_launch.py
 if errorlevel 1 goto AGENTFAIL
-python\python.exe -m py_compile one_click.py
+python\python.exe -m py_compile pick_model.py
 if errorlevel 1 goto AGENTFAIL
 rem Compilation does not test imports; portable Python may run in isolated mode.
 echo Checking program imports with portable Python...
-python\python.exe -I -c "import runpy; [runpy.run_path(p, run_name='installer_import_check') for p in ('one_click.py', 'pick_model.py', 'web_app.py', 'agent.py')]"
+python\python.exe -I -c "import runpy; [runpy.run_path(p, run_name='installer_import_check') for p in ('b2_launch.py', 'pick_model.py', 'web_app.py', 'agent.py')]"
 if errorlevel 1 goto AGENTFAIL
-if /I "%CD%"=="D:\AI" goto WORKSPACE_READY
 >".workspace_in_install_dir" echo Chat workspaces are stored next to agent.py.
 if errorlevel 1 goto AGENTFAIL
-:WORKSPACE_READY
 if not exist "0_INSTALL_ALL.bat" copy /y "%~f0" "0_INSTALL_ALL.bat" >nul
 echo New chat workspace root is selected by the installed agent.
 echo Program files are in: "%CD%"
-echo   agent.py - terminal chat; web_app.py + web_ui.html - browser chat
+echo   web_app.py - shared Desktop HTTP backend; B2_START.bat opens the Desktop preview
 
 echo.
 echo [6/7] Checking NVIDIA driver - CHECK ONLY. This installer will NOT install or update any driver.
@@ -225,10 +225,9 @@ echo ============================================================
 echo   DONE! Installation finished.
 echo   Installed in: "%CD%"
 echo.
-echo   HOW TO USE: double-click  3_ONE_CLICK_ALL.bat
-echo   First choose a model in the "Local AI Server" window.
-echo   Then the browser chat opens (terminal chat is not started).
-echo   Terminal chat (optional): 2_START_AGENT.bat
+echo   HOW TO USE: double-click  B2_START.bat
+echo   The Desktop preview opens in your browser. Select local models in its model settings.
+echo   Or connect an already running local KoboldCpp server on 127.0.0.1:5001.
 echo ============================================================
 pause
 exit /b 0
@@ -236,6 +235,13 @@ exit /b 0
 :BADDIR
 echo.
 echo [FAILED] Cannot create or open the selected folder. Check the path and permissions.
+pause
+exit /b 1
+
+:UNSUPPORTEDDIR
+echo.
+echo [FAILED] Install outside D:\AI and its subfolders. B2_START.bat refuses to run there
+echo to protect existing AI data. Choose D:\AI_B2 or another separate folder.
 pause
 exit /b 1
 

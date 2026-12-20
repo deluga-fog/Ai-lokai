@@ -12,7 +12,7 @@ import {
 import { shell } from "./components/layout.js";
 import { workPanel } from "./components/work-panel.js";
 import { chatPage } from "./pages/chat.js";
-import { sectionPage, titleFor } from "./pages/sections.js";
+import { sectionPage, titleFor, liveMemoryPage } from "./pages/sections.js";
 import { wizard, wizardCount } from "./components/wizard.js";
 import {
   profiles,
@@ -141,7 +141,7 @@ function liveVoicePage() {
 }
 function liveVoiceIsChatBusy() {
   const snapshot = liveTelemetry().snapshot;
-  return Boolean(snapshot?.active || snapshot?.state?.busy || snapshot?.state?.translation_busy || snapshot?.state?.voice_busy);
+  return Boolean(snapshot?.active || snapshot?.state?.busy || snapshot?.state?.voice_busy);
 }
 function syncLiveVoiceUi() {
   const record = document.getElementById('live-voice-record');
@@ -639,7 +639,7 @@ function updateLiveBlenderControls() {
   const status = window.currentLiveBlenderStatus;
   const snapshot = liveTelemetry().snapshot;
   const stateSnapshot = snapshot?.state || {};
-  const busy = Boolean(snapshot?.active || stateSnapshot.busy || stateSnapshot.translation_busy
+  const busy = Boolean(snapshot?.active || stateSnapshot.busy
     || stateSnapshot.voice_busy || stateSnapshot.blender_busy || status?.busy);
   const enabled = Boolean(status?.component_available && !busy);
   for (const id of ['live-blender-executable','live-blender-executable-browse',
@@ -739,9 +739,6 @@ function renderLocalModelPlan(target, response) {
     ['Vision-проектор', plan.vision_projector_in_ram ? 'учтён в RAM' : 'не учитывался'],
   ];
   target.innerHTML = `<h3>Оценка для ${escapeHtml(response.model || '')}</h3><dl class="local-model-plan">${metrics.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join('')}</dl><p>${escapeHtml(response.note || '')}</p>`;
-}
-function liveMemoryPage() {
-  return `<section class="section-screen live-memory"><h1>Память и контекст</h1><p>Показывает оценку контекста текущего чата. Автоматический порог и правила сжатия задаются существующим Python-ядром и здесь не меняются.</p><section class="settings-card"><h2>Текущий чат</h2><div id="live-context-data" role="status" aria-live="polite">Загрузка оценки контекста…</div><div class="live-memory-actions"><button type="button" id="live-context-refresh">Обновить оценку</button> <button type="button" id="live-context-compact">Сжать контекст через ядро</button></div><p id="live-context-status" role="status" aria-live="polite"></p></section><section class="settings-card"><h2>Что именно считается памятью</h2><p>Здесь отображаются сообщения и compaction текущего чата. Оценка использует существующие функции ядра <code>_est_tokens</code>, usage-калибровку и <code>_ctx_used</code>, поэтому это ориентир, а не точный tokenizer-подсчёт.</p><p>Ручное сжатие вызывает тот же <code>_auto_compact</code>/<code>/compact</code>, сохраняет историю и не меняет автоматический порог. Оно отправит историю текущего чата на настроенный локальный OpenAI-совместимый endpoint; если endpoint проксирует внешний платный сервис, возможны передача данных и расходы. При неопределённом результате автоповтора нет.</p><p>Пользовательские <code>MY_NOTES.md</code> сейчас не загружаются в контекст; эта страница не читает и не редактирует их.</p></section></section>`;
 }
 function renderLiveContext(context) {
   const target = document.getElementById('live-context-data');

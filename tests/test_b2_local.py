@@ -1,4 +1,5 @@
 """B2 launcher and synthetic OpenAI-compatible stream; no real provider."""
+import importlib.util
 import io
 import json
 import os
@@ -6,8 +7,14 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
+from zipfile import ZipFile
 
 import agent
+
+_BUILDER_PATH = Path(__file__).resolve().parents[1] / 'windows_app' / 'tests' / 'build_b2_test_archive.py'
+_BUILDER_SPEC = importlib.util.spec_from_file_location('b2_source_builder_test', _BUILDER_PATH)
+B2_ARCHIVE_BUILDER = importlib.util.module_from_spec(_BUILDER_SPEC)
+_BUILDER_SPEC.loader.exec_module(B2_ARCHIVE_BUILDER)
 import b2_launch
 import web_app
 
@@ -26,6 +33,29 @@ def sse(*objects):
 
 
 class B2LocalTests(unittest.TestCase):
+    def test_b2_source_archive_keeps_desktop_and_excludes_retired_entrypoints(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive_path = Path(tmp) / 'B2_DESKTOP_TEST.zip'
+            _, files = B2_ARCHIVE_BUILDER.build_archive(archive_path)
+            shipped = set(files)
+            self.assertTrue({
+                'B2_START.bat', 'b2_launch.py', 'web_app.py', 'agent.py', 'pick_model.py',
+                'runtime_paths.py', 'windows_app/frontend/index.html',
+                'windows_app/frontend/app.js', 'windows_app/backend/adapter.py',
+                'windows_app/backend/model_lifecycle.py', 'windows_app/backend/arena_provider.py',
+                'windows_app/backend/credential_store.py',
+            } <= shipped)
+            retired = {
+                '2_START_AGENT.bat', '3_ONE_CLICK_ALL.bat', '4_START_ARENA.bat', 'START_AI.bat',
+                'one_click.py', 'arena_launch.py', 'launcher_common.py', 'web_ui.html',
+                'web/static/app.js', 'web/static/app.css',
+                'windows_app/frontend/live.html', 'windows_app/frontend/live.js', 'windows_app/frontend/live.css',
+            }
+            self.assertTrue(retired.isdisjoint(shipped), sorted(retired & shipped))
+            self.assertFalse(any(name.startswith('web/') for name in shipped))
+            with ZipFile(archive_path) as archive:
+                self.assertIsNone(archive.testzip())
+
     def test_launcher_forces_local_provider_and_isolated_data(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = b2_launch.b2_environment(Path(tmp), {'LLM_BASE_URL':'https://paid.example/v1',

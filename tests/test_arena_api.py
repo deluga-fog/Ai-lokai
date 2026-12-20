@@ -6,7 +6,6 @@ import urllib.error
 from unittest import mock
 
 import agent
-import arena_launch
 import web_app
 
 
@@ -61,23 +60,6 @@ class ArenaTests(unittest.TestCase):
         self.assertIn('blender', content)
         self.assertIn('versions', content)
         self.assertEqual(reasoning, 'thinking')
-
-    def test_launch_passes_key_via_environment_and_no_local_secret(self):
-        fake_env = {'ARENA_API_KEY': 'test-secret', 'LLM_API_KEY': 'other'}
-        with mock.patch.dict(os.environ, fake_env, clear=True), \
-             mock.patch('builtins.input', side_effect=['y', '1', '']), \
-             mock.patch.object(arena_launch, 'list_models', return_value=['arena-auto']), \
-             mock.patch.object(arena_launch.subprocess, 'Popen') as process:
-            process.return_value.wait.return_value = 0
-            self.assertEqual(arena_launch.main(), 0)
-        env = process.call_args.kwargs['env']
-        self.assertEqual(env['LLM_BASE_URL'], 'https://api.arena.ai/v1')
-        self.assertEqual(env['LLM_MODEL'], 'arena-auto')
-        self.assertNotIn('ARENA_API_KEY', env)
-        self.assertEqual(env['ARENA_KEY_STDIN'], '1')
-        process.return_value.stdin.write.assert_called_once_with(b'test-secret\n')
-        self.assertNotIn('LLM_API_KEY', env)
-        self.assertNotIn('test-secret', str(process.call_args.args))
 
     def test_arena_auth_error_is_clear_and_not_retried(self):
         err = urllib.error.HTTPError('https://api.arena.ai/v1/chat/completions', 401,

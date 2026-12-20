@@ -22,10 +22,12 @@ class B21SourceArchiveTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='b21-source-archive-')
         self.temp_root = Path(self.tmp.name)
-        self.archive_path = self.temp_root / 'B21_BUILD_SOURCE.zip'
+        archive_override = os.environ.get('B21_BUILD_ARCHIVE')
+        self.archive_path = Path(archive_override).resolve() if archive_override else self.temp_root / 'B21_BUILD_SOURCE.zip'
         self.extracted = self.temp_root / 'clean-extract'
         self.extracted.mkdir()
-        BUILDER.build_archive(self.archive_path)
+        if not archive_override:
+            BUILDER.build_archive(self.archive_path)
         with ZipFile(self.archive_path) as archive:
             archive.extractall(self.extracted)
 
@@ -45,12 +47,12 @@ class B21SourceArchiveTests(unittest.TestCase):
             shipped = set(archive.namelist())
         required = {
             'desktop_exe.py', 'desktop_data.py', 'desktop_modules.py', 'arena_ledger.py',
-            'b2_launch.py', 'web_app.py', 'web_ui.html',
+            'b2_launch.py', 'web_app.py',
             'windows_app/build/build_windows.ps1', 'windows_app/build/requirements.txt',
             'windows_app/backend/arena_provider.py', 'windows_app/backend/credential_store.py',
             'windows_app/tests/verify_fix4_011.py',
             'agent.py', 'runtime_paths.py', 'project_policy.py', 'arena_security.py',
-            'workspace_ops.py', 'workspace_metrics.py', 'pick_model.py', 'launcher_common.py',
+            'workspace_ops.py', 'workspace_metrics.py', 'pick_model.py',
             'blender_tools.py', 'blender_render.py', 'blender_inspect.py',
             'desktop_telemetry.py', 'windows_gpu_counters.py',
             'windows_app/backend/__init__.py', 'windows_app/backend/adapter.py',
@@ -59,9 +61,16 @@ class B21SourceArchiveTests(unittest.TestCase):
             'windows_app/frontend/index.html',
             'windows_app/frontend/app.js', 'windows_app/frontend/services/desktop-live.js',
             'windows_app/frontend/styles/main-live.css', 'windows_app/frontend/styles/dictionary.css',
-            'web/static/app.js', 'web/static/app.css',
         }
         self.assertTrue(required <= shipped, sorted(required - shipped))
+        retired = {
+            '2_START_AGENT.bat', '3_ONE_CLICK_ALL.bat', '4_START_ARENA.bat', 'START_AI.bat',
+            'one_click.py', 'arena_launch.py', 'launcher_common.py', 'web_ui.html',
+            'web/static/app.js', 'web/static/app.css',
+            'windows_app/frontend/live.html', 'windows_app/frontend/live.js', 'windows_app/frontend/live.css',
+        }
+        self.assertTrue(retired.isdisjoint(shipped), sorted(retired & shipped))
+        self.assertFalse(any(name.startswith('web/') for name in shipped))
 
         roots = (
             'desktop_exe', 'b2_launch', 'web_app', 'agent', 'pick_model',
@@ -135,7 +144,7 @@ os.environ['AI_RESOURCE_MONITOR'] = '0'
 sys.path.insert(0, str(root))
 modules = ('desktop_exe', 'desktop_data', 'b2_launch', 'web_app', 'agent', 'runtime_paths',
            'project_policy', 'arena_security', 'workspace_ops', 'workspace_metrics',
-           'pick_model', 'launcher_common', 'desktop_telemetry', 'windows_gpu_counters',
+           'pick_model', 'desktop_telemetry', 'windows_gpu_counters',
            'windows_app.backend.adapter', 'windows_app.backend.model_lifecycle',
            'windows_app.backend.blender_lifecycle', 'windows_app.backend.optional_dictionary', 'blender_tools')
 loaded = {name: importlib.import_module(name) for name in modules}

@@ -119,7 +119,6 @@ class BackendAdapter:
                     cursor = self._manager.hub.sequence
                 return _ok(session_id=str(self._manager.session.get('id', '')), cursor=cursor,
                            active=({'session_id': active[0], 'request_id': active[1]} if active else None),
-                           translation_busy=bool(getattr(self._manager, 'translation_busy', False)),
                            voice_busy=bool(getattr(self._manager, 'voice_busy', False)),
                            blender_busy=bool(getattr(self._manager, 'blender_busy', False)))
         return _call(read)
@@ -154,7 +153,7 @@ class BackendAdapter:
                 trigger = float(agent.COMPACT_TRIGGER)
                 runtime = session.get('_b1_runtime')
                 runtime = runtime if isinstance(runtime, dict) else {}
-                busy = bool(self._manager.busy or self._manager.translation_busy
+                busy = bool(self._manager.busy
                             or getattr(self._manager, 'voice_busy', False)
                             or getattr(self._manager, 'blender_busy', False))
                 context = {
@@ -184,7 +183,7 @@ class BackendAdapter:
                 current_id = str(session.get('id', ''))
                 if not isinstance(session_id, str) or not session_id or session_id != current_id:
                     return _error('session_mismatch', 'Сначала выберите нужный чат.')
-                if (self._manager.busy or self._manager.translation_busy
+                if (self._manager.busy
                         or getattr(self._manager, 'voice_busy', False)
                         or getattr(self._manager, 'blender_busy', False)):
                     raise RuntimeError('compaction is unavailable during an active operation')
@@ -268,8 +267,7 @@ class BackendAdapter:
 
     def _require_desktop_idle(self):
         with self._manager.lock:
-            if (self._manager.busy or getattr(self._manager, "translation_busy", False)
-                    or getattr(self._manager, "voice_busy", False)
+            if (self._manager.busy or getattr(self._manager, "voice_busy", False)
                     or getattr(self._manager, "blender_busy", False)):
                 raise RuntimeError("Дождитесь завершения текущей операции.")
 
@@ -407,7 +405,7 @@ class BackendAdapter:
 
     def _require_dictionary_idle(self):
         with self._manager.lock:
-            if (self._manager.busy or self._manager.translation_busy
+            if (self._manager.busy
                     or getattr(self._manager, "voice_busy", False)
                     or getattr(self._manager, "blender_busy", False)):
                 raise RuntimeError("Дождитесь завершения текущей операции.")
@@ -477,7 +475,7 @@ class BackendAdapter:
                 current_id = str(self._manager.session.get('id', ''))
                 if not isinstance(session_id, str) or not session_id or session_id != current_id:
                     return _error('session_mismatch', 'Сначала выберите нужный чат.')
-                if (self._manager.busy or self._manager.translation_busy
+                if (self._manager.busy
                         or getattr(self._manager, 'voice_busy', False)
                         or getattr(self._manager, 'blender_busy', False)):
                     raise RuntimeError('Дождитесь завершения текущей операции.')
@@ -498,7 +496,7 @@ class BackendAdapter:
                         return _error('component_disabled', 'Blender отключён для этого чата политикой сессии или проекта.')
                 if not agent._blender_component_present():
                     return _error('component_not_installed', 'Поддержка Blender отсутствует в этой поставке Desktop.')
-                if (self._manager.busy or self._manager.translation_busy
+                if (self._manager.busy
                         or getattr(self._manager, 'voice_busy', False)
                         or getattr(self._manager, 'blender_busy', False)):
                     raise RuntimeError('Дождитесь завершения текущей операции.')
@@ -523,7 +521,7 @@ class BackendAdapter:
                 current_id = str(self._manager.session.get('id', ''))
                 if not isinstance(session_id, str) or not session_id or session_id != current_id:
                     return _error('session_mismatch', 'Сначала выберите нужный чат.')
-                if (self._manager.busy or self._manager.translation_busy
+                if (self._manager.busy
                         or getattr(self._manager, 'voice_busy', False)
                         or getattr(self._manager, 'blender_busy', False)):
                     raise RuntimeError('Дождитесь завершения текущей операции.')
@@ -793,7 +791,7 @@ class BackendAdapter:
             if result.get('state') == 'running_owned' and result.get('model_name'):
                 target = f"http://127.0.0.1:{result['port']}/v1"
                 with self._manager.lock:
-                    if (not self._manager.busy and not getattr(self._manager, 'translation_busy', False)
+                    if (not self._manager.busy
                             and not getattr(self._manager, 'voice_busy', False)
                             and not getattr(self._manager, 'blender_busy', False)
                             and (self._manager.base_url != target or self._manager.model != result['model_name'])):
@@ -809,10 +807,10 @@ class BackendAdapter:
             if not self._safe_local_gguf_name(name) or Path(name).name != name:
                 raise ValueError('Выберите модель из безопасного каталога GGUF.')
             with self._manager.lock:
-                if (self._manager.busy or getattr(self._manager, 'translation_busy', False)
+                if (self._manager.busy
                         or getattr(self._manager, 'voice_busy', False)
                         or getattr(self._manager, 'blender_busy', False)):
-                    raise RuntimeError('Дождитесь завершения чата, перевода, голоса или Blender.')
+                    raise RuntimeError('Дождитесь завершения чата, голоса или Blender.')
                 inventory = self._local_model_inventory()
                 if not any(item['name'] == name for item in inventory['models']):
                     raise ValueError('Модель не найдена в выбранной папке; обновите каталог.')
@@ -824,10 +822,10 @@ class BackendAdapter:
     def stop_local_model(self):
         def stop():
             with self._manager.lock:
-                if (self._manager.busy or getattr(self._manager, 'translation_busy', False)
+                if (self._manager.busy
                         or getattr(self._manager, 'voice_busy', False)
                         or getattr(self._manager, 'blender_busy', False)):
-                    raise RuntimeError('Дождитесь завершения чата, перевода, голоса или Blender.')
+                    raise RuntimeError('Дождитесь завершения чата, голоса или Blender.')
                 return _ok(**self._model_lifecycle().stop())
         return _model_call(stop)
 
@@ -917,7 +915,7 @@ class BackendAdapter:
         def update():
             import agent
             with self._manager.lock:
-                if (self._manager.busy or self._manager.translation_busy
+                if (self._manager.busy
                         or getattr(self._manager, "voice_busy", False)
                         or getattr(self._manager, "blender_busy", False)):
                     raise RuntimeError("permission policy cannot change during an active operation")

@@ -44,7 +44,7 @@ class PathsTests(unittest.TestCase):
             env = dict(os.environ, AI_DATA_DIR=str(data), PYTHONDONTWRITEBYTECODE='1', AI_WORK_MODE='chat')
             env.pop('AI_CHAT_DIR', None)
             env.pop('AGENT_WORKSPACE_DIR', None)
-            code = "import json,agent,pick_model; print(json.dumps([str(agent.chat_dir()),str(agent.AGENT_WORKSPACE_DIR),str(agent.MODELS_DIR),str(agent.SKILLS_DIR),str(pick_model.MODELS),str(pick_model.SERVER_LOG_DIR)]))"
+            code = "import json,agent,pick_model; print(json.dumps([str(agent.chat_dir()),str(agent.AGENT_WORKSPACE_DIR),str(agent.MODELS_DIR),str(agent.SKILLS_DIR),str(pick_model.MODELS),str(agent.RUNTIME_PATHS.logs)]))"
             result = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, check=True)
             paths = json.loads(result.stdout)
             self.assertEqual(paths, [str(data / 'chats'), str(data / 'agent_workspace'), str(data / 'models'), str(data / 'skills'), str(data / 'models'), str(data / 'server_logs')])
@@ -55,10 +55,10 @@ class PathsTests(unittest.TestCase):
             data = Path(tmp) / 'separate data'
             env = dict(os.environ, AI_DATA_DIR=str(data), PYTHONDONTWRITEBYTECODE='1', AI_WORK_MODE='chat')
             env.pop('AI_PERMISSIONS', None)
-            code = """import json,agent,pick_model,one_click,web_app
+            code = """import json,agent,pick_model
 print(json.dumps({
- 'pid':[str(agent.AGENT_PID_FILE),str(pick_model.AGENT_PID_FILE),str(one_click.AGENT_PID)],
- 'primary':[str(agent.PRIMARY_SERVER_STATE_FILE),str(pick_model.PRIMARY_STATE_FILE),str(agent.RUNTIME_PATHS.legacy_file('primary_server.conf'))],
+ 'pid':[str(agent.AGENT_PID_FILE)],
+ 'primary':[str(agent.PRIMARY_SERVER_STATE_FILE),str(agent.RUNTIME_PATHS.legacy_file('primary_server.conf'))],
  'vision':[str(agent.VISION_MODE_FILE),str(pick_model.VISION_FILE)],
  'permission':str(agent.PERMISSIONS_FILE), 'program':str(agent.AGENT_DIR),
  'snapshot':str(agent.SNAP_DIR)

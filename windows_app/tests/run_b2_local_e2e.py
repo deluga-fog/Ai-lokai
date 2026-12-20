@@ -72,13 +72,12 @@ def main():
                 with zipfile.ZipFile(os.environ['B2_TEST_ARCHIVE']) as archive:
                     archive.extractall(copy)
             else:
-                for name in ('b2_launch.py','agent.py','web_app.py','web_ui.html','workspace_ops.py',
+                for name in ('b2_launch.py','agent.py','web_app.py','workspace_ops.py',
                              'workspace_metrics.py','arena_security.py','project_policy.py','runtime_paths.py',
-                             'desktop_modules.py','arena_ledger.py','pick_model.py','launcher_common.py'):
+                             'desktop_modules.py','arena_ledger.py','pick_model.py'):
                     shutil.copy2(ROOT/name, copy/name)
                 shutil.copytree(ROOT/'windows_app/frontend',copy/'windows_app/frontend')
                 shutil.copytree(ROOT/'windows_app/backend',copy/'windows_app/backend', ignore=shutil.ignore_patterns('__pycache__'))
-                shutil.copytree(ROOT/'web',copy/'web')
             env = dict(os.environ, AI_WEB_NO_BROWSER='1', LLM_BASE_URL='https://must-not-be-used.invalid/v1')
             # B2 strips AI_WEB_NO_BROWSER too; prevent a real browser from opening in this test.
             env['BROWSER'] = 'true'
@@ -90,7 +89,7 @@ def main():
                 def reader():
                     for line in proc.stdout:
                         output.append(line)
-                        if 'Локальный браузерный чат запущен' in line: found.set()
+                        if 'Локальный Desktop HTTP runtime запущен' in line: found.set()
                 threading.Thread(target=reader,daemon=True).start()
                 if not found.wait(15): raise RuntimeError('launcher failed: '+''.join(output))
                 subprocess.run(['node',str(ROOT/'windows_app/tests/b2_local_browser.cjs')],env=env,check=True,timeout=45)

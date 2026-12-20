@@ -293,7 +293,6 @@ class LocalImageToolTests(unittest.TestCase):
             "ui_details": [],
         }
         manager.busy = False
-        manager.translation_busy = False
         manager.closed = False
         manager.shutdown_requested = False
         manager.model_readiness = lambda: {"ready": True, "message": "ready"}
@@ -321,37 +320,6 @@ class LocalImageToolTests(unittest.TestCase):
         self.assertNotIn(encoded, visible[0]["content"])
         saved_content = manager.session["messages"][-1]["content"]
         self.assertEqual(base64.b64decode(saved_content[1]["image_url"]["url"].split(",", 1)[1]), PNG_BYTES)
-
-    def test_cli_image_command_still_dispatches_a_multimodal_message(self):
-        image = self.workspace / "cli-photo.png"
-        image.write_bytes(PNG_BYTES)
-        session = {"id": "cli-image-test", "messages": [{"role": "system", "content": "system"}]}
-        observed = []
-
-        def fake_turn(_base_url, _model, messages, _yolo, **_kwargs):
-            observed.append(copy.deepcopy(messages))
-
-        with mock.patch("sys.argv", ["agent.py", "--new"]), \
-             mock.patch.object(agent, "ensure_agent_workspace"), \
-             mock.patch.object(agent, "ensure_skill_files"), \
-             mock.patch.object(agent, "_claim_agent_instance", return_value=True), \
-             mock.patch.object(agent, "_restart_requested", return_value=False), \
-             mock.patch.object(agent, "_status_line", return_value="status"), \
-             mock.patch.object(agent, "list_sessions", return_value=[]), \
-             mock.patch.object(agent, "_new_session", return_value=session), \
-             mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace), \
-             mock.patch.object(agent, "_set_agent_activity"), \
-             mock.patch.object(agent, "read_prompt", side_effect=[f"/image {image} Describe it", "/exit"]), \
-             mock.patch.object(agent, "chat_turn", side_effect=fake_turn), \
-             mock.patch.object(agent, "save_session", return_value=True), \
-             mock.patch.object(agent, "_idle_compact_start"), \
-             mock.patch.object(agent, "_idle_join"):
-            agent.main()
-
-        self.assertEqual(len(observed), 1)
-        content = observed[0][-1]["content"]
-        self.assertEqual(content[0]["text"], "Describe it")
-        self.assertEqual(base64.b64decode(content[1]["image_url"]["url"].split(",", 1)[1]), PNG_BYTES)
 
     def test_read_image_tool_parsing_supports_text_native_and_function_forms(self):
         samples = [

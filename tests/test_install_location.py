@@ -22,7 +22,7 @@ class InstallLocationTests(unittest.TestCase):
 
     def test_entry_points_import_in_isolated_python_from_another_directory(self):
         # -I mimics embeddable Python's isolated path: no project directory or PYTHONPATH.
-        for name in ('one_click.py', 'pick_model.py', 'web_app.py', 'agent.py'):
+        for name in ('b2_launch.py', 'pick_model.py', 'web_app.py', 'agent.py'):
             with self.subTest(entry_point=name), tempfile.TemporaryDirectory() as tmp:
                 result = subprocess.run(
                     [sys.executable, '-I', '-c',
@@ -35,15 +35,16 @@ class InstallLocationTests(unittest.TestCase):
     def test_installer_checks_required_runtime_and_keeps_blender_optional(self):
         import ast
         text = (ROOT / '0_INSTALL_ALL.bat').read_text(encoding='utf-8')
-        mandatory = {'agent.py', 'web_app.py', 'one_click.py', 'pick_model.py',
+        mandatory = {'agent.py', 'web_app.py', 'b2_launch.py', 'B2_START.bat', 'pick_model.py',
                      'runtime_paths.py', 'project_policy.py', 'arena_security.py',
-                     'workspace_ops.py', 'workspace_metrics.py', 'launcher_common.py',
-                     'web_ui.html', r'web\static\app.js', r'web\static\app.css'}
+                     'workspace_ops.py', 'workspace_metrics.py', 'desktop_modules.py', 'arena_ledger.py'}
         for name in mandatory:
             with self.subTest(file=name):
                 self.assertIn(f'if not exist {name} goto AGENTFAIL', text)
         desktop = [
-            'backend/__init__.py', 'backend/adapter.py', 'frontend/index.html', 'frontend/app.js',
+            'backend/__init__.py', 'backend/adapter.py', 'backend/model_lifecycle.py',
+            'backend/blender_lifecycle.py', 'backend/arena_provider.py', 'backend/credential_store.py',
+            'frontend/index.html', 'frontend/app.js',
             'frontend/components/layout.js', 'frontend/components/ui.js', 'frontend/components/wizard.js',
             'frontend/components/work-panel.js', 'frontend/pages/chat.js', 'frontend/pages/sections.js',
             'frontend/services/demo-data.js', 'frontend/services/modules-demo.js',
@@ -59,9 +60,9 @@ class InstallLocationTests(unittest.TestCase):
             self.assertNotIn(f'if not exist {name} goto AGENTFAIL', text)
         # Detect newly introduced project-local top-level imports without freezing
         # the standard-library list; Blender is imported lazily, not at module top.
-        for entry in ('agent.py', 'web_app.py', 'one_click.py', 'pick_model.py',
+        for entry in ('agent.py', 'web_app.py', 'b2_launch.py', 'pick_model.py',
                       'runtime_paths.py', 'project_policy.py', 'workspace_ops.py',
-                      'workspace_metrics.py', 'arena_security.py', 'launcher_common.py'):
+                      'workspace_metrics.py', 'arena_security.py'):
             tree = ast.parse((ROOT / entry).read_text(encoding='utf-8'))
             for node in tree.body:
                 modules = ([a.name.split('.')[0] for a in node.names] if isinstance(node, ast.Import)
@@ -76,7 +77,26 @@ class InstallLocationTests(unittest.TestCase):
         self.assertNotIn(b'\n', data.replace(b'\r\n', b''))
         text = data.decode('utf-8')
         self.assertIn('set /p "INSTALL_DIR=', text)
-        self.assertIn('if not defined INSTALL_DIR set "INSTALL_DIR=D:\\AI"', text)
+        self.assertIn('if not defined INSTALL_DIR set "INSTALL_DIR=D:\\AI_B2"', text)
+        self.assertIn('for %%I in ("%INSTALL_DIR%") do set "INSTALL_DIR_ABS=%%~fI"', text)
+        preflight = text.index('for %%I in ("%INSTALL_DIR%")')
+        create_folder = text.index('mkdir "%INSTALL_DIR%"')
+        self.assertLess(preflight, create_folder, 'protected D:\\AI path must be rejected before mkdir')
+        self.assertLess(text.index('if /I "%INSTALL_DIR_ABS%"=="D:\\AI"'), create_folder)
+        self.assertLess(text.index('if /I "%INSTALL_DIR_ABS:~0,6%"=="D:\\AI\\"'), create_folder)
+        self.assertIn('if /I "%CD%"=="D:\\AI" goto UNSUPPORTEDDIR', text)
+        self.assertIn('if /I "%CD:~0,6%"=="D:\\AI\\" goto UNSUPPORTEDDIR', text)
+        retired = (
+            '3_ONE_CLICK_ALL.bat', '2_START_AGENT.bat', 'START_AI.bat', '4_START_ARENA.bat',
+            'one_click.py', 'arena_launch.py', 'launcher_common.py', 'web_ui.html',
+            'web/static/app.js', 'web/static/app.css',
+            'windows_app/frontend/live.html', 'windows_app/frontend/live.js', 'windows_app/frontend/live.css',
+        )
+        for name in retired:
+            with self.subTest(retired=name):
+                self.assertNotIn(name, text)
+                self.assertFalse((ROOT / name).exists())
+        self.assertFalse((ROOT / 'web').exists())
         self.assertIn('rd /s /q "%AI_INSTALL_TMP%"', text)
         self.assertIn("installer_import_check", text)
         lines = []

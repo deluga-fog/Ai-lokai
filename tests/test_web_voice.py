@@ -2,17 +2,14 @@ import base64
 import json
 import os
 import struct
-import tempfile
 import threading
 import unittest
 import urllib.request
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from unittest.mock import patch
 
 import web_app
-import pick_model
 
 
 def _manager(base_url="http://127.0.0.1:5001/v1"):
@@ -20,7 +17,6 @@ def _manager(base_url="http://127.0.0.1:5001/v1"):
     manager.lock = threading.RLock()
     manager.base_url = base_url
     manager.busy = False
-    manager.translation_busy = False
     manager.voice_busy = False
     manager.closed = False
     manager.shutdown_requested = False
@@ -259,8 +255,8 @@ class WebVoiceProxyTests(unittest.TestCase):
         self.assertEqual(observed, [True])
         self.assertFalse(manager.voice_busy)
 
-    def test_voice_claim_rejects_concurrent_chat_translation_or_voice_work(self):
-        for field in ("busy", "translation_busy", "voice_busy"):
+    def test_voice_claim_rejects_concurrent_chat_or_voice_work(self):
+        for field in ("busy", "voice_busy"):
             manager = _manager()
             setattr(manager, field, True)
             with self.subTest(field=field), self.assertRaisesRegex(RuntimeError, "текущего запроса"):
@@ -322,85 +318,41 @@ class VoiceHTTPRouteTests(unittest.TestCase):
         thread.start()
         origin = f"http://127.0.0.1:{server.server_port}"
         try:
-            with urllib.request.urlopen(origin + "/", timeout=3) as response:
-                page = response.read().decode("utf-8")
-                self.assertIn('id="voiceBtn"', page)
-                self.assertIn('id="voiceStatus"', page)
-                self.assertIn('<meta name="csrf-token" content="test-csrf-token">', page)
-                self.assertIn("script-src 'self';", response.headers['Content-Security-Policy'])
-                self.assertNotIn("'unsafe-inline'", response.headers['Content-Security-Policy'])
-                self.assertNotIn("__CSRF__", page)
-            for path, expected_type in (("/static/app.js", "application/javascript"), ("/static/app.css", "text/css")):
-                with urllib.request.urlopen(origin + path, timeout=3) as response:
-                    self.assertTrue(response.headers["Content-Type"].startswith(expected_type))
-                    self.assertTrue(response.read())
-            with urllib.request.urlopen(origin + "/api/voice/status", timeout=3) as response:
-                self.assertTrue(json.loads(response.read().decode())["ready"])
+            with patch.dict(os.environ, {"AI_DESKTOP_B1": "1"}):
+                with urllib.request.urlopen(origin + "/desktop/", timeout=3) as response:
+                    page = response.read().decode("utf-8")
+                    self.assertIn("Ai-lokai Desktop", page)
+                    self.assertIn('name="b1-csrf" content="test-csrf-token"', page)
+                    self.assertIn("script-src 'self';", response.headers['Content-Security-Policy'])
+                    self.assertNotIn("'unsafe-inline'", response.headers['Content-Security-Policy'])
+                for path, expected_type in (("/desktop/app.js", "application/javascript"),
+                                            ("/desktop/styles/base.css", "text/css")):
+                    with urllib.request.urlopen(origin + path, timeout=3) as response:
+                        self.assertTrue(response.headers["Content-Type"].startswith(expected_type))
+                        self.assertTrue(response.read())
+                with urllib.request.urlopen(origin + "/api/voice/status", timeout=3) as response:
+                    self.assertTrue(json.loads(response.read().decode())["ready"])
 
-            def post_json(path, payload):
-                request = urllib.request.Request(
-                    origin + path,
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json", "X-CSRF-Token": server.csrf_token},
-                    method="POST",
-                )
-                return urllib.request.urlopen(request, timeout=3)
+                def post_json(path, payload):
+                    request = urllib.request.Request(
+                        origin + path,
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "X-CSRF-Token": server.csrf_token},
+                        method="POST",
+                    )
+                    return urllib.request.urlopen(request, timeout=3)
 
-            with post_json("/api/voice/transcribe", {"audio_data": "d2F2"}) as response:
-                self.assertEqual(json.loads(response.read().decode())["text"], "распознано")
-            with post_json("/api/voice/speech", {"text": "тест", "voice": "stub"}) as response:
-                self.assertEqual(response.headers.get_content_type(), "audio/wav")
-                self.assertTrue(response.read().startswith(b"RIFF"))
-            self.assertEqual(server.manager.audio_data, "d2F2")
-            self.assertEqual(server.manager.tts_request, ("тест", "stub"))
+                with post_json("/api/voice/transcribe", {"audio_data": "d2F2"}) as response:
+                    self.assertEqual(json.loads(response.read().decode())["text"], "распознано")
+                with post_json("/api/voice/speech", {"text": "тест", "voice": "stub"}) as response:
+                    self.assertEqual(response.headers.get_content_type(), "audio/wav")
+                    self.assertTrue(response.read().startswith(b"RIFF"))
+                self.assertEqual(server.manager.audio_data, "d2F2")
+                self.assertEqual(server.manager.tts_request, ("тест", "stub"))
         finally:
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
-
-
-class VoiceModelArgumentTests(unittest.TestCase):
-    def test_tts_options_are_skipped_when_installed_help_does_not_support_them(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            models = root / "models" / "voice"
-            models.mkdir(parents=True)
-            for name in ("whisper-small-q5_1.bin", "Qwen3-TTS-0.6B-Q8_0.gguf",
-                         "wavtokenizer-q8_0.gguf"):
-                (models / name).write_bytes(b"stub")
-
-            with (patch.object(pick_model, "VOICE_MODELS_DIR", models),
-                  patch.object(pick_model, "VOICE_MODEL_CONFIG_FILE", root / "voice_models.conf"),
-                  patch.object(pick_model, "_KOBOLD_HELP_TEXT", "--transcribemodel")):
-                args, notes = pick_model.voice_model_args(port=pick_model.PRIMARY_PORT)
-
-        self.assertIn("--transcribemodel", args)
-        self.assertNotIn("--ttsmodel", args)
-        self.assertNotIn("--ttswavtokenizer", args)
-        self.assertTrue(any("не подтвердил поддержку --ttsmodel" in note for note in notes))
-
-    def test_optional_models_are_added_to_primary_port_and_auto_tokenizer_is_found(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            models = root / "models" / "voice"
-            models.mkdir(parents=True)
-            whisper = models / "whisper-small-q5_1.bin"
-            tts = models / "Qwen3-TTS-0.6B-Q8_0.gguf"
-            tokenizer = models / "wavtokenizer-q8_0.gguf"
-            for path in (whisper, tts, tokenizer):
-                path.write_bytes(b"stub")
-
-            with (patch.object(pick_model, "VOICE_MODELS_DIR", models),
-                  patch.object(pick_model, "VOICE_MODEL_CONFIG_FILE", root / "voice_models.conf"),
-                  patch.object(pick_model, "_KOBOLD_HELP_TEXT", "--transcribemodel --ttsmodel --ttswavtokenizer")):
-                args, notes = pick_model.voice_model_args(port=pick_model.PRIMARY_PORT)
-                with self.assertRaises(ValueError):
-                    pick_model.voice_model_args(port=5002)
-
-        self.assertEqual(args[args.index("--transcribemodel") + 1], str(whisper))
-        self.assertEqual(args[args.index("--ttsmodel") + 1], str(tts))
-        self.assertEqual(args[args.index("--ttswavtokenizer") + 1], str(tokenizer))
-        self.assertTrue(any("без --ttsgpu" in note for note in notes))
 
 
 if __name__ == "__main__":

@@ -125,6 +125,11 @@ export function sectionPage(page) {
     )}<button class="button-quiet section-action" data-action="unavailable">Запустить диагностику</button>`;
   return `<section class="page section-screen"><div class="page-heading"><div><span class="page-kicker">${kicker}</span><h1>${title}</h1><p class="lead">${description}</p></div><span class="state-badge">Демонстрация · этап A</span></div><div class="page-divider"></div>${body}</section>`;
 }
+
+export function liveMemoryPage() {
+  return `<section class="section-screen live-memory"><h1>Память и контекст</h1><p>Показывает оценку контекста текущего чата. Автоматический порог и правила сжатия задаются существующим Python-ядром и здесь не меняются.</p><section class="settings-card"><h2>Текущий чат</h2><div id="live-context-data" role="status" aria-live="polite">Загрузка оценки контекста…</div><div class="live-memory-actions"><button type="button" id="live-context-refresh">Обновить оценку</button> <button type="button" id="live-context-compact">Сжать контекст через ядро</button></div><p id="live-context-status" role="status" aria-live="polite"></p></section><section class="settings-card"><h2>Что именно считается памятью</h2><p>Здесь отображаются сообщения и compaction текущего чата. Оценка использует существующие функции ядра <code>_est_tokens</code>, usage-калибровку и <code>_ctx_used</code>, поэтому это ориентир, а не точный tokenizer-подсчёт.</p><p>Ручное сжатие вызывает тот же <code>_auto_compact</code>/<code>/compact</code>, сохраняет историю и не меняет автоматический порог. Оно отправит историю текущего чата на настроенный локальный OpenAI-совместимый endpoint; если endpoint проксирует внешний платный сервис, возможны передача данных и расходы. При неопределённом результате автоповтора нет.</p><p>Пользовательские <code>MY_NOTES.md</code> сейчас не загружаются в контекст; эта страница не читает и не редактирует их.</p></section></section>`;
+}
+
 export function titleFor(page) {
   return metadata[page]?.[0] || "Чат";
 }

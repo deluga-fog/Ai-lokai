@@ -5,23 +5,33 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[2]
 FILES = (
     'B2_START.bat', 'B2_README_RU.md', 'b2_launch.py', 'agent.py', 'web_app.py',
-    'web_ui.html', 'workspace_ops.py', 'workspace_metrics.py', 'arena_security.py',
+    'workspace_ops.py', 'workspace_metrics.py', 'arena_security.py',
     'desktop_modules.py', 'arena_ledger.py', 'project_policy.py', 'runtime_paths.py',
-    'pick_model.py', 'launcher_common.py', 'LICENSE',
+    'pick_model.py', 'LICENSE',
 )
-DIRECTORIES = ('web', 'windows_app/backend', 'windows_app/frontend', 'windows_app/vendor-licenses')
+DIRECTORIES = ('windows_app/backend', 'windows_app/frontend', 'windows_app/vendor-licenses')
 
 
-def main():
+def build_archive(destination: Path) -> tuple[Path, tuple[str, ...]]:
+    """Build the exact B2 preview payload at a caller-selected temporary path."""
+    destination = Path(destination).resolve()
     files = set(FILES)
     for directory in DIRECTORIES:
         for path in (ROOT / directory).rglob('*'):
-            if path.is_file() and '__pycache__' not in path.parts and path.suffix != '.pyc':
+            if path.is_file() and not path.is_symlink() and '__pycache__' not in path.parts and path.suffix != '.pyc':
                 files.add(path.relative_to(ROOT).as_posix())
-    destination = ROOT / 'B2_DESKTOP_TEST.zip'
+    missing = sorted(name for name in files if not (ROOT / name).is_file())
+    if missing:
+        raise FileNotFoundError('Missing B2 source inputs: ' + ', '.join(missing))
+    destination.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(destination, 'w', ZIP_DEFLATED, compresslevel=9) as archive:
         for name in sorted(files):
             archive.write(ROOT / name, name)
+    return destination, tuple(sorted(files))
+
+
+def main():
+    destination, files = build_archive(ROOT / 'B2_DESKTOP_TEST.zip')
     print(f'{destination}: {len(files)} files')
 
 

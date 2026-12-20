@@ -4,7 +4,7 @@
 
 ## Состав и исключения
 
-Включены Desktop frontend/backend, локальный Web UI/core, Windows build script и зависимости сборки, исходные Blender integration scripts, vendor licenses и инструкция. Добавлен `FIX4_SOURCE_MANIFEST.json` с относительными путями, размерами и SHA-256 каждого файла payload; builder `windows_app/tests/build_fix4_source.py` также генерирует sidecar SHA-256 рядом с ZIP.
+Включены текущие Desktop frontend/backend, shared `web_app.py` runtime/API, Windows build script и зависимости сборки, исходные Blender integration scripts, vendor licenses и инструкция. Удалённые standalone launchers, экспериментальный `/desktop-b1/` UI и legacy `web_ui.html`/`web/` assets в архив не попадают. Добавлен `FIX4_SOURCE_MANIFEST.json` с относительными путями, размерами и SHA-256 каждого файла payload; builder `windows_app/tests/build_fix4_source.py` также генерирует sidecar SHA-256 рядом с ZIP.
 
 В архив намеренно не входят Git-метаданные, runtime/user data, история и рабочие папки, настройки/ключи/ledger, requirements archive, EXE/DLL, Python окружения, модели/GGUF/mmproj/safetensors, Blender application, KoboldCpp, локальный словарь данных и результаты тестов/скриншоты. Код опционального словаря присутствует; словарь не устанавливается автоматически. Внешние API и платные вызовы не выполнялись.
 

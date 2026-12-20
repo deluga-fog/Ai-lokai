@@ -1,34 +1,9 @@
 #!/usr/bin/env python3
+"""Shared agent runtime used by the Desktop WebManager.
+
+This module contains model interaction, tools, session persistence, permissions
+and workspace operations. It is not a standalone terminal-chat entry point.
 """
-Лёгкий агент для локальной работы. Версия 0.34 (локальные изображения, безопасные файловые операции и маркеры размера чата).
-Работает поверх ЛЮБОГО OpenAI-совместимого локального сервера:
-  - KoboldCpp   http://127.0.0.1:5001/v1   (по умолчанию)
-  - llama.cpp   http://127.0.0.1:8080/v1   (--base-url ...)
-
-Зависимостей нет: только стандартная библиотека Python 3.10+.
-
-Возможности:
-  - web_search(query)   поиск в интернете (6 движков с автоперебором, без ключей)
-  - web_fetch(url)      скачать и прочитать страницу
-  - run_command(cmd)    выполнить команду; простые записи в рабочую папку обрабатываются без shell
-  - write_file / download_file  безопасная запись текста или публичная HTTP(S)-загрузка в папку чата
-  - режимы:             обычный чат, Blender или текстовые промты Animagine (выбор в pick_model.py)
-  - картинки:           /image ПУТЬ вопрос по картинке
-  - сессии:             чаты автосохраняются в папку chats рядом с agent.py;
-                          без ключей - меню чатов, -r продолжить последний,
-                          -n сразу новый чат
-
-Вызовы инструментов: нативные OpenAI-совместимые функции, если сервер их поддерживает;
-иначе текстовый протокол <tool>{...}</tool>. Парсер также принимает распространённые
-варианты разметки вызовов, которые возвращают некоторые локальные серверы.
-
-Запуск:
-  python agent.py
-  python agent.py -r
-  python agent.py --base-url http://127.0.0.1:8080/v1
-  python agent.py --yolo          # ОПАСНО: команды без подтверждения
-"""
-import argparse
 import ast
 import atexit
 import base64
@@ -206,7 +181,7 @@ AGENT_RESTART_FILE = RUNTIME_PATHS.legacy_file("agent_restart.request")
 AGENT_RESTART_ACK_FILE = RUNTIME_PATHS.legacy_file("agent_restart.ack")
 _AGENT_OWNED_PID = None
 
-# Optional browser UI hooks. The normal terminal client leaves these disabled.
+# WebManager hooks; the Desktop runtime configures them when it owns the agent.
 WEB_MODE = False
 WEB_EVENT_HOOK = None
 WEB_PERMISSION_HANDLER = None
@@ -232,7 +207,7 @@ def web_request_scope(identity):
 
 
 def configure_web_ui(event_hook=None, permission_handler=None):
-    """Enables browser mode without changing the default terminal client."""
+    """Attach the Desktop WebManager event and permission adapters."""
     global WEB_MODE, WEB_EVENT_HOOK, WEB_PERMISSION_HANDLER
     WEB_MODE = True
     WEB_EVENT_HOOK = event_hook
@@ -254,7 +229,7 @@ def _ui_event(event_type: str, **payload) -> None:
 
 
 def request_web_stop(reason: str = "user") -> None:
-    """Stops the current model stream or terminal command from the browser UI."""
+    """Stop the active Desktop model stream or command."""
     reason = "restart" if reason == "restart" or _restart_requested() else "user"
     WEB_CANCEL_EVENT.set()
     if "_INTERRUPTED" in globals():
@@ -332,7 +307,7 @@ def _agent_pid_alive(pid: int) -> bool:
 
 
 def _claim_agent_instance() -> bool:
-    """Не даёт второму запуску 3_ONE_CLICK_ALL открыть дубликат чата."""
+    """Ensure one Desktop WebManager owns the shared agent runtime."""
     global _AGENT_OWNED_PID
     pid = os.getpid()
     for _ in range(2):
@@ -777,30 +752,6 @@ def _print_web_status(name: str, result: str, elapsed: float) -> None:
             print(_paint(line, "32"), flush=True)
 
 
-def blocks_menu() -> None:
-    """/b в приглашении: панель блоков. Стрелки, Enter раскрыть, Esc или q выход."""
-    if not BLOCKS:
-        print("Блоков пока нет: они появляются после ответа модели с размышлением или командой.")
-        return
-    if not sys.stdin.isatty():
-        for block in BLOCKS:
-            _print_collapsed(block)
-        return
-    if os.name == "nt":
-        os.system("")
-    PANEL.open_panel()
-    with _raw_mode():
-        while PANEL.is_open():
-            k = _read_key()
-            if k == "up":
-                PANEL.move(-1)
-            elif k == "down":
-                PANEL.move(1)
-            elif k == "enter":
-                PANEL.enter()
-            elif k in ("esc", "ctrl_c", "q"):
-                PANEL.finish_leave_visible()
-    print()
 
 
 # ---------------------------------------------------------------- система
@@ -2881,7 +2832,7 @@ def _call_model_plain(base_url: str, model: str, messages: list, timeout: int = 
         except urllib.error.URLError as e:
             arena_error = "connection_error"
             raise ModelError(f"Не могу подключиться к серверу модели ({base_url}): {e}. "
-                             f"Проверь, что сервер запущен (START_AI.bat).")
+                             "Проверь, что выбранный сервер модели запущен.")
         except OSError as e:
             arena_error = "connection_error"
             if WEB_MODE and (WEB_CANCEL_EVENT.is_set() or _restart_requested()):
@@ -6693,21 +6644,6 @@ def tool_run_tests(path: str = "", yolo: bool = False,
 
 
 # ---------------------------------------------------------------- картинки
-def image_message(path: str, question: str) -> dict:
-    p = Path(path).expanduser()
-    if not p.is_file():
-        raise FileNotFoundError(f"Файл изображения не найден: {p}")
-    p = p.resolve()
-    mime = mimetypes.guess_type(p.name)[0] or "image/jpeg"
-    b64 = base64.b64encode(p.read_bytes()).decode("ascii")
-    prompt = question or "Что на этой картинке? Опиши подробно."
-    return {
-        "role": "user",
-        "content": [
-            {"type": "text", "text": prompt},
-            {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
-        ],
-    }
 
 
 LOCAL_IMAGE_CONTEXT_PREFIX = "[СЛУЖЕБНЫЕ ДАННЫЕ read_image] "
@@ -7207,16 +7143,6 @@ def delete_session(session_id: str) -> None:
         pass
 
 
-def _print_resume_recap(sess: dict) -> None:
-    msgs = sess.get("messages", [])
-    count = sum(1 for m in msgs if m.get("role") != "system")
-    print(f"[продолжаю чат от {_fmt_date(sess.get('updated', ''))} · {count} сообщений]")
-    last_q = _session_preview(msgs, limit=120)
-    if last_q != "(без запросов)":
-        print(f"Последний запрос: {last_q}")
-    last_a = _last_assistant_text(msgs)
-    if last_a:
-        print(f"Последний ответ:  {last_a}")
 
 
 # ---------------------------------------------------------------- меню выбора чата
@@ -7314,112 +7240,12 @@ def _read_key(timeout: float | None = None) -> str | None:
     return _read_key_win(timeout) if os.name == "nt" else _read_key_posix(timeout)
 
 
-def _menu_entry_line(idx: int, meta: dict) -> str:
-    return f"{idx}. {_fmt_date(meta['updated'])} · {meta['count']} сообщ. · {meta['preview']}"
 
 
-def _choose_session_raw(metas: list):
-    """Меню со стрелками. Возвращает ("new"|"load"|"quit", id|None)."""
-    sel = 0          # 0 - новый чат, 1..len(metas) - сохранённые
-    typed = ""       # набранный цифрами номер
-    confirm = False  # ждём подтверждение удаления
-    page = 12
-
-    def draw():
-        total = len(metas) + 1
-        start = max(0, min(sel - page + 1, total - page)) if total > page else 0
-        lines = [_paint("Сохранённые чаты", "1"), ""]
-        for i in range(start, min(total, start + page)):
-            text = "0. + Новый чат" if i == 0 else _menu_entry_line(i, metas[i - 1])
-            line = ("> " if i == sel else "  ") + text
-            lines.append(_paint(line, "7") if i == sel else line)
-        lines.append("")
-        if confirm:
-            lines.append(_paint(f"Удалить «{metas[sel - 1]['preview']}»? [y/N]", "31"))
-        elif typed:
-            lines.append(f"Номер: {typed}_")
-        else:
-            lines.append("↑/↓ выбор · Enter открыть · цифры+Enter по номеру · d удалить · q выход")
-        sys.stdout.write("\033[2J\033[H" + "\r\n".join(lines))
-        sys.stdout.flush()
-
-    with _raw_mode():
-        sys.stdout.write("\033[?1049h")  # отдельный экран, чтобы не мусорить в терминале
-        sys.stdout.flush()
-        try:
-            while True:
-                draw()
-                try:
-                    key = _read_key()
-                except KeyboardInterrupt:
-                    return ("quit", None)
-                if confirm:
-                    if key in ("y", "Y", "д", "Д"):
-                        delete_session(metas[sel - 1]["id"])
-                        del metas[sel - 1]
-                        sel = min(sel, len(metas))
-                    confirm = False
-                    continue
-                if key in ("ctrl_c", "esc") or (key in ("q", "Q") and not typed):
-                    return ("quit", None)
-                if key == "up":
-                    sel, typed = max(0, sel - 1), ""
-                elif key == "down":
-                    sel, typed = min(len(metas), sel + 1), ""
-                elif key == "backspace":
-                    typed = typed[:-1]
-                elif key == "enter":
-                    if typed:
-                        n = int(typed)
-                        if n == 0:
-                            return ("new", None)
-                        if 1 <= n <= len(metas):
-                            return ("load", metas[n - 1]["id"])
-                        typed = ""
-                    elif sel == 0:
-                        return ("new", None)
-                    else:
-                        return ("load", metas[sel - 1]["id"])
-                elif key in ("d", "D") and sel >= 1 and not typed:
-                    confirm = True
-                elif len(key) == 1 and key.isdigit():
-                    typed = (typed + key)[:4]
-        finally:
-            sys.stdout.write("\033[?1049l")
-            sys.stdout.flush()
 
 
-def _choose_session_fallback(metas: list):
-    """Простой вариант меню без стрелок (нет TTY или raw-режим недоступен)."""
-    print("\nСохранённые чаты:")
-    print("  0. + Новый чат")
-    for i, meta in enumerate(metas, 1):
-        print("  " + _menu_entry_line(i, meta))
-    while True:
-        try:
-            ans = read_prompt("Номер чата (0 — новый, q — выход): ").strip()
-        except _AgentRestartRequested:
-            raise
-        except (EOFError, KeyboardInterrupt):
-            return ("quit", None)
-        if ans.lower() in ("q", "quit", "exit"):
-            return ("quit", None)
-        if ans in ("", "0"):
-            return ("new", None)
-        if ans.isdigit() and 1 <= int(ans) <= len(metas):
-            return ("load", metas[int(ans) - 1]["id"])
-        print("Нет чата с таким номером, попробуй ещё раз.")
 
 
-def choose_session_menu(metas: list):
-    if sys.stdin.isatty() and sys.stdout.isatty():
-        try:
-            return _choose_session_raw(metas)
-        except _AgentRestartRequested:
-            raise
-        except Exception:  # noqa: BLE001 - любой сбой меню не должен ломать запуск
-            pass
-    return _choose_session_fallback(metas)
 
 
 # ---------------------------------------------------------------- главный цикл
@@ -8037,274 +7863,19 @@ def _chat_turn_impl(base_url, model, messages, yolo, workspace_dir: Path | str |
 
 
 # ---------------------------------------------------------------- команды и подсказки
-COMMANDS = [
-    ("/help", "список команд"),
-    ("/context", "сколько контекста занято"),
-    ("/compact", "сжать историю (можно указания после команды)"),
-    ("/undo", "откатить последнее изменение файлов"),
-    ("/undo list", "показать снимки для отката"),
-    ("/new", "сохранить текущий чат и начать новый с чистым контекстом"),
-    ("/n", "короткий вариант /new"),
-    ("/reset", "то же, совместимый старый вариант /new"),
-    ("/image", "/image ПУТЬ вопрос - вопрос по картинке"),
-    ("/b", "панель блоков: рассуждения и терминал"),
-    ("/perms", "права на команды"),
-    ("/exit", "выйти из агента"),
-]
 
 
-def _matching_commands(buf: str) -> list:
-    if not buf.startswith("/") or " " in buf:
-        return []
-    return [(c, d) for c, d in COMMANDS if c.startswith(buf)]
 
 
-def _print_commands() -> None:
-    print(_paint("Команды:", "1"))
-    for c, d in COMMANDS:
-        print(f"  {c:<12} {d}")
-    print("  Во время ответа: Esc или Ctrl+C - остановить; Enter - перебить и написать дальше")
 
 
-def _read_prompt_windows(prompt: str) -> str:
-    """Минимальный ввод для cmd, который замечает запрос безопасного перезапуска."""
-    import msvcrt
-    out = sys.stdout
-    buf = []
-    out.write(prompt)
-    out.flush()
-    while True:
-        if _restart_requested():
-            out.write("\r\n")
-            out.flush()
-            raise _AgentRestartRequested
-        if not msvcrt.kbhit():
-            time.sleep(0.05)
-            continue
-        ch = msvcrt.getwch()
-        if ch in ("\x00", "\xe0"):
-            # Служебные клавиши (стрелки/F-клавиши) не входят в строку.
-            if msvcrt.kbhit():
-                msvcrt.getwch()
-            continue
-        if ch in ("\r", "\n"):
-            out.write("\r\n")
-            out.flush()
-            return "".join(buf)
-        if ch == "\x03":
-            out.write("^C\r\n")
-            out.flush()
-            raise KeyboardInterrupt
-        if ch == "\x04" and not buf:
-            out.write("\r\n")
-            out.flush()
-            raise EOFError
-        if ch in ("\x08", "\x7f"):
-            if buf:
-                buf.pop()
-                out.write("\b \b")
-                out.flush()
-            continue
-        if ch == "\t":
-            text = "".join(buf)
-            names = [name for name, _ in _matching_commands(text)]
-            if names:
-                common = os.path.commonprefix(names)
-                if len(common) > len(text):
-                    suffix = common[len(text):]
-                    buf.extend(suffix)
-                    out.write(suffix)
-                    out.flush()
-            continue
-        if ch and ord(ch[0]) >= 0x20:
-            buf.append(ch)
-            out.write(ch)
-            out.flush()
 
 
-def _finish_agent_restart(sess: dict, already_saved: bool = False) -> bool:
-    """Сначала надёжно сохраняет историю, затем подтверждает безопасный выход picker-у."""
-    token = _read_restart_token()
-    if not token:
-        return False
-    idle_thread = IDLE.get("thread") if "IDLE" in globals() else None
-    if idle_thread is not None and idle_thread.is_alive():
-        IDLE["stop"] = True
-        idle_thread.join(timeout=120)
-        if idle_thread.is_alive():
-            _set_agent_activity("busy")
-            try:
-                _atomic_agent_text(AGENT_RESTART_ACK_FILE, "error:" + token + "\n")
-                AGENT_RESTART_FILE.unlink(missing_ok=True)
-            except OSError:
-                pass
-            print("[фоновое сжатие истории ещё работает; не останавливаю сервер, чтобы не потерять чат]")
-            return False
-        IDLE["thread"] = None
-    saved = True if already_saved else save_session(sess)
-    if not saved:
-        _set_agent_activity("idle")
-        try:
-            _atomic_agent_text(AGENT_RESTART_ACK_FILE, "error:" + token + "\n")
-            AGENT_RESTART_FILE.unlink(missing_ok=True)
-        except OSError:
-            pass
-        print("[ошибка сохранения чата: не подтверждаю остановку агента]")
-        return False
-    _set_agent_activity("restarting")
-    try:
-        _atomic_agent_text(AGENT_RESTART_ACK_FILE, token + "\n")
-    except OSError as exc:
-        _set_agent_activity("idle")
-        print(f"[не удалось подтвердить перезапуск: {exc}]")
-        return False
-    print("[чат сохранён; агент завершает работу для безопасного переключения моделей]")
-    return True
 
 
-def read_prompt(prompt: str) -> str:
-    """Строка ввода. В терминале показывает подсказки команд, когда набрано «/».
-    Tab дописывает команду. Не терминал (пайп, тест) - обычный input()."""
-    if not (sys.stdin and sys.stdin.isatty()):
-        return input(prompt)
-    if os.name == "nt":
-        return _read_prompt_windows(prompt)
-    try:
-        import termios
-        import tty
-        fd = sys.stdin.fileno()
-        saved = termios.tcgetattr(fd)
-    except Exception:  # noqa: BLE001
-        return input(prompt)
-    out = sys.stdout
-    buf = bytearray()
-
-    def text() -> str:
-        return bytes(buf).decode("utf-8", "replace")
-
-    row = {"n": 0}  # на какой строке ввода сейчас курсор (0 = первая строка ввода)
-
-    def draw() -> None:
-        s = text().replace("\n", " ⏎ ")
-        cols = max(20, shutil.get_terminal_size((80, 20)).columns)
-        if row["n"]:
-            out.write("\x1b[%dA" % row["n"])  # подняться на первую строку ввода (длинный запрос переносится)
-        out.write("\r\x1b[J" + prompt + s)    # стереть всё ниже и напечатать заново
-        pos = len(prompt) + len(s)              # ширина ввода в колонках (кириллица = 1 колонка)
-        if pos and pos % cols == 0:             # курсор в конце полной строки
-            cur_row, cur_col = pos // cols - 1, cols
-        else:
-            cur_row, cur_col = pos // cols, pos % cols + 1
-        row["n"] = cur_row
-        hints = _matching_commands(s)
-        if hints:
-            width = max(20, cols - 2)
-            if len(hints) == 1:
-                line = f"  {hints[0][0]} — {hints[0][1]}"
-            else:
-                line = "  " + "   ".join(c for c, _ in hints)
-            out.write("\n\r\x1b[2K" + _paint(line[:width], "90") + "\x1b[1A")
-            out.write("\x1b[%dG" % cur_col)    # вернуть курсор в конец ввода
-        out.flush()
-
-    def finish() -> None:
-        out.write("\x1b[J\r\n")
-        out.flush()
-
-    try:
-        tty.setcbreak(fd)  # Ctrl+C остаётся сигналом, эха нет - эхо рисуем сами
-        out.write(prompt)
-        draw()
-        after_cr = False
-        while True:
-            import select
-            ready, _, _ = select.select([fd], [], [], 0.1)
-            if not ready:
-                if _restart_requested():
-                    finish()
-                    raise _AgentRestartRequested
-                continue
-            ch = os.read(fd, 1)
-            if not ch:
-                finish()
-                raise EOFError
-            was_after_cr, after_cr = after_cr, False
-            if ch in (b"\r", b"\n"):
-                if ch == b"\n" and was_after_cr:  # вторая половина \r\n
-                    continue
-                after_cr = ch == b"\r"
-                if _more_input(fd):  # вставка текста: перенос строки внутри, не отправка
-                    buf.extend(b"\n")
-                    draw()
-                    continue
-                finish()
-                return text()
-            if ch == b"\x00":  # Ctrl+Пробел - все блоки целиком
-                _print_all_blocks()
-                row["n"] = 0
-                draw()
-                continue
-            if ch == b"\x04":  # Ctrl+D
-                if not buf:
-                    finish()
-                    raise EOFError
-                continue
-            if ch == b"\t":  # Tab - дописать общую часть команд
-                s = text()
-                names = [c for c, _ in _matching_commands(s)]
-                if names:
-                    common = os.path.commonprefix(names)
-                    if len(common) > len(s):
-                        buf = bytearray(common.encode("utf-8"))
-                draw()
-                continue
-            if ch == b"\x1b":  # стрелки и прочие escape-клавиши; F2 - все блоки целиком
-                if _read_escape_tail(fd) == "Q":
-                    _print_all_blocks()
-                    row["n"] = 0
-                    draw()
-                continue
-            if ch in (b"\x7f", b"\x08"):
-                if buf:
-                    i = len(buf) - 1
-                    while i > 0 and (buf[i] & 0xC0) == 0x80:
-                        i -= 1
-                    del buf[i:]
-                draw()
-                continue
-            if ch[0] < 0x20:
-                continue
-            buf.extend(ch)
-            draw()
-    except KeyboardInterrupt:
-        out.write("\x1b[J\r\n")
-        out.flush()
-        raise
-    finally:
-        try:
-            termios.tcsetattr(fd, termios.TCSADRAIN, saved)
-        except Exception:  # noqa: BLE001
-            pass
 
 
 # ---------------------------------------------------------------- строка статуса в шапке
-def _server_ok(base_url: str) -> bool:
-    if _is_arena_api(base_url):
-        try:
-            request = urllib.request.Request(base_url.rstrip("/") + "/models", headers=_auth_headers(base_url))
-            with _open_model_url(request, timeout=10):
-                return True
-        except Exception:  # noqa: BLE001
-            return False
-    root = base_url.rstrip("/")
-    if root.endswith("/v1"):
-        root = root[:-3]
-    try:
-        request = urllib.request.Request(root + "/health")
-        with _open_model_url(request, timeout=3):
-            return True
-    except Exception:  # noqa: BLE001
-        return False
 
 
 def _note_ctx(messages) -> None:
@@ -8312,18 +7883,8 @@ def _note_ctx(messages) -> None:
     CTX_NOW.update({"n": len(messages), "real": LAST_STATS.get("prompt_tokens", 0)})
 
 
-def _ctx_now(messages) -> int:
-    """Сколько токенов занято сейчас: сервер + оценка того, что добавилось после его ответа."""
-    if not messages:
-        return 0
-    n, real = CTX_NOW["n"], CTX_NOW["real"]
-    if real <= 0 or n > len(messages):
-        return _est_tokens(messages)
-    return real + _est_tokens(messages[n:])
 
 
-def _ctx_line(messages) -> str:
-    return _ctx_fmt(_ctx_now(messages))
 
 
 def _ctx_fmt(used: int) -> str:
@@ -8332,186 +7893,6 @@ def _ctx_fmt(used: int) -> str:
     return f"контекст {used} из {limit} ток, свободно {free_pct}%"
 
 
-def _status_line(base_url: str, model: str, messages=None) -> str:
-    """Одна строка: модель · контекст (занято / лимит, свободно в процентах) · сервер."""
-    name = " ".join(str(model).split())
-    if len(name) > 48:
-        name = name[:47] + "…"
-    ctx_txt = _ctx_line(messages)
-    server = "работает" if _server_ok(base_url) else "не отвечает"
-    return f"Модель: {name} · {ctx_txt} · сервер: {server}"
-
-
-def main():
-    try:
-        ensure_agent_workspace()
-    except OSError as e:
-        print(f"Не удалось создать рабочую папку агента {AGENT_WORKSPACE_DIR}: {e}", file=sys.stderr)
-        return 2
-    ensure_skill_files()
-    ap = argparse.ArgumentParser(description="Лёгкий локальный ИИ-агент (интернет + терминал + картинки)")
-    ap.add_argument("--base-url", default=os.environ.get("LLM_BASE_URL", "http://127.0.0.1:5001/v1"))
-    ap.add_argument("--model", default=os.environ.get("LLM_MODEL", "local-model"))
-    ap.add_argument("--yolo", action="store_true", help="ОПАСНО: пропускать обычные подтверждения; внешние записи всё равно спрашиваются")
-    ap.add_argument("-r", "--resume", action="store_true", help="продолжить последний диалог без меню")
-    ap.add_argument("-n", "--new", action="store_true", help="сразу начать новый чат без меню")
-    args = ap.parse_args()
-    if not _claim_agent_instance():
-        return 2
-
-    print("=" * 60)
-    RUNTIME.update({"base_url": args.base_url, "model": args.model, "yolo": args.yolo})
-    print(f"Агент v{AGENT_VERSION} · сервер:", args.base_url)
-    print(_status_line(args.base_url, args.model))
-    if PROMPT_MODE:
-        print("Режим: только текстовые промты Animagine XL 4.0 Opt; генерация изображений отключена.")
-    elif BLENDER_MODE:
-        print("Режим: Blender.")
-    else:
-        print("Режим: Agent.")
-    print("Команды: /help · /new (/n) новый чат · /b · /context · /compact · /undo · /perms · /exit · Esc стоп")
-    print("Сессии: -r — последний чат · без ключей — меню · чаты:", chat_dir())
-    if args.yolo:
-        print("!!! YOLO: обычные подтверждения пропускаются; внешние/непрозрачные записи всё равно требуют разового подтверждения !!!")
-    print("=" * 60)
-
-    if _restart_requested():
-        if _finish_agent_restart(_new_session(interaction_mode="Agent")):
-            return
-
-    # --- выбор сессии: -r = последняя, без ключей = меню, -n = новая ---
-    metas = list_sessions()
-    sess = None
-    resumed = False
-    if args.resume:
-        if metas:
-            sess = load_session(metas[0]["id"])
-            resumed = True
-        else:
-            print("[сохранённых чатов нет — начинаю новый]")
-    elif not args.new and metas:
-        try:
-            action, sid = choose_session_menu(metas)
-        except _AgentRestartRequested:
-            if _finish_agent_restart(_new_session(interaction_mode="Agent")):
-                return
-            action, sid = ("quit", None)
-        if action == "quit":
-            print("Пока!")
-            return
-        if action == "load":
-            sess = load_session(sid)
-            resumed = True
-    if sess is None:
-        sess = _new_session(interaction_mode="Agent")
-    else:
-        sess["interaction_mode"] = "Agent"
-    workspace_dir = _prepare_session_workspace(sess)
-    print(f"Рабочая папка этого чата: {workspace_dir}")
-    messages = sess["messages"]
-    CTX_NOW.update({"n": 0, "real": 0})
-    if resumed:
-        _print_resume_recap(sess)
-        print(_status_line(args.base_url, args.model, messages))
-    _set_agent_activity("idle")
-    while True:
-        try:
-            user_text = read_prompt("Ты: ").strip()
-            _idle_join()
-        except _AgentRestartRequested:
-            if _finish_agent_restart(sess):
-                return
-            continue
-        except KeyboardInterrupt:
-            # Ctrl+C в приглашении - только сбросить строку. Агент и сервер модели не закрываем.
-            print("^C")
-            continue
-        except EOFError:  # Ctrl+D - выход
-            print("\nПока!")
-            return
-        if _restart_requested():
-            if _finish_agent_restart(sess):
-                return
-        if not user_text:
-            continue
-        if user_text in ("/help", "/?", "/справка", "/"):
-            _print_commands()
-            continue
-        if user_text in ("/exit", "/quit"):
-            return
-        if user_text in ("/perms", "/permissions", "/права"):
-            pol = _load_policy()
-            print(_perm_summary())
-            print("  allow:", ", ".join(pol["allow"]) or "—")
-            print("  ask:  ", ", ".join(pol["ask"]) or "—")
-            print("  deny: ", ", ".join(pol["deny"] + [r for r in DEFAULT_DENY]) or "—")
-            print("  правила можно править руками в файле выше; действуют сразу, без перезапуска")
-            continue
-        if user_text in ("/b", "/блоки"):
-            blocks_menu()
-            continue
-        if user_text == "/context" or user_text == "/контекст":
-            print(_context_report(messages))
-            continue
-        if user_text.startswith(("/compact", "/сжать")):
-            instructions = user_text.split(maxsplit=1)[1] if " " in user_text else ""
-            CTX_CAL["real"] = LAST_STATS.get("prompt_tokens", 0)
-            try:
-                with turn_runtime_scope(sess):
-                    status = _auto_compact(messages, args.base_url, args.model, instructions=instructions, force=True, manual=True)
-                print(status or "[сжимать нечего: истории мало]")
-            except ModelError as exc:
-                print(_paint(f"[ОШИБКА] {exc}", "31"), flush=True)
-            continue
-        if user_text == "/undo" or user_text.startswith("/undo "):
-            arg = user_text[len("/undo"):].strip().lower()
-            print(snapshots_text(workspace_dir) if arg in ("list", "список") else undo_last(workspace_dir))
-            continue
-        if user_text in ("/new", "/n", "/reset"):
-            sess = _start_new_chat(sess, interaction_mode="Agent")
-            workspace_dir = _prepare_session_workspace(sess)
-            messages = sess["messages"]
-            print("[текущий чат сохранён; начат новый чат с чистым контекстом]")
-            print(f"Рабочая папка нового чата: {workspace_dir}")
-            continue
-        if user_text.startswith("/image "):
-            with session_tool_scope(sess):
-                if _component_disabled("vision"):
-                    print("[ОШИБКА] Vision отключён политикой чата или проекта; изображение не отправлено.")
-                    continue
-            rest = user_text[len("/image "):].strip()
-            parts = rest.split(maxsplit=1)
-            try:
-                messages.append(image_message(parts[0], parts[1] if len(parts) > 1 else ""))
-            except FileNotFoundError as e:
-                print(f"[ОШИБКА] {e}")
-                continue
-        else:
-            messages.append({"role": "user", "content": user_text})
-        try:
-            _set_agent_activity("busy")
-            workspace_dir = _prepare_session_workspace(sess)
-            chat_turn(args.base_url, args.model, messages, args.yolo, workspace_dir=workspace_dir,
-                      session_context=sess)
-            while INJECT["queue"]:  # набрано, пока ответ уже заканчивался
-                for text in INJECT["queue"]:
-                    messages.append({"role": "user", "content": text})
-                INJECT["queue"].clear()
-                if _restart_requested():
-                    break
-                workspace_dir = _prepare_session_workspace(sess)
-                chat_turn(args.base_url, args.model, messages, args.yolo, workspace_dir=workspace_dir,
-                      session_context=sess)
-        finally:
-            if _restart_requested():
-                if _finish_agent_restart(sess):
-                    return
-            else:
-                save_session(sess)
-            _set_agent_activity("idle")
-            if not _restart_requested():
-                _idle_compact_start(messages, args.base_url, args.model, session_context=sess)
-
-
 if __name__ == "__main__":
-    raise SystemExit(main())
+    print("Standalone CLI is retired; start the Desktop application instead.", file=sys.stderr)
+    raise SystemExit(2)

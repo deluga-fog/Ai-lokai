@@ -111,14 +111,13 @@ def main():
         with tempfile.TemporaryDirectory(prefix='desktop-migration-e2e-') as tmp:
             root = Path(tmp) / 'app'
             root.mkdir()
-            for name in ('b2_launch.py', 'agent.py', 'web_app.py', 'web_ui.html', 'workspace_ops.py',
+            for name in ('b2_launch.py', 'agent.py', 'web_app.py', 'workspace_ops.py',
                          'workspace_metrics.py', 'arena_security.py', 'project_policy.py', 'runtime_paths.py',
-                         'desktop_modules.py', 'arena_ledger.py', 'pick_model.py', 'launcher_common.py', 'blender_tools.py',
+                         'desktop_modules.py', 'arena_ledger.py', 'pick_model.py', 'blender_tools.py',
                          'blender_render.py', 'blender_inspect.py'):
                 shutil.copy2(ROOT / name, root / name)
             shutil.copytree(ROOT / 'windows_app/frontend', root / 'windows_app/frontend')
             shutil.copytree(ROOT / 'windows_app/backend', root / 'windows_app/backend', ignore=shutil.ignore_patterns('__pycache__'))
-            shutil.copytree(ROOT / 'web', root / 'web')
             # b2_launch sets AI_DATA_DIR to root/B2_DATA; RuntimePaths.skills is data/skills.
             skills_root = root / 'B2_DATA' / 'skills'
             note = skills_root / 'run_command' / 'MY_NOTES.md'
@@ -192,7 +191,7 @@ def main():
                 def read():
                     for line in proc.stdout:
                         lines.append(line)
-                        if 'Локальный браузерный чат запущен' in line:
+                        if 'Локальный Desktop HTTP runtime запущен' in line:
                             ready.set()
                 threading.Thread(target=read, daemon=True).start()
                 try:

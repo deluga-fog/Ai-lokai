@@ -26,7 +26,7 @@ class DesktopSettingsTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as directory:
                 manager = WebManager.__new__(WebManager)
                 manager.lock = threading.Lock()
-                manager.busy = manager.translation_busy = False
+                manager.busy = False
                 manager.generation_limit_file = Path(directory) / 'generation.json'
                 manager.connection_file = Path(directory) / 'connection.json'
                 manager.generation_options = {'max_tokens': None, 'temperature': 0.3, 'top_p': 0.9,
@@ -114,7 +114,7 @@ class DesktopDataAndWorkspaceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             manager = WebManager.__new__(WebManager)
-            manager.lock=threading.RLock(); manager.busy=manager.translation_busy=manager.voice_busy=False
+            manager.lock=threading.RLock(); manager.busy=manager.voice_busy=False
             manager.workspace_settings_file = root/'settings.json'
             selected = root/'selected'; selected.mkdir()
             self.assertEqual(manager.set_default_workspace_root(str(selected)), str(selected))

@@ -40,11 +40,10 @@ def main():
     try:
         with tempfile.TemporaryDirectory() as tmp:
             copy=Path(tmp)/'app'; copy.mkdir()
-            for name in ('b2_launch.py','agent.py','web_app.py','web_ui.html','workspace_ops.py','workspace_metrics.py','arena_security.py','project_policy.py','runtime_paths.py','desktop_modules.py','arena_ledger.py','pick_model.py','launcher_common.py'):
+            for name in ('b2_launch.py','agent.py','web_app.py','workspace_ops.py','workspace_metrics.py','arena_security.py','project_policy.py','runtime_paths.py','desktop_modules.py','arena_ledger.py','pick_model.py'):
                 shutil.copy2(ROOT/name, copy/name)
             shutil.copytree(ROOT/'windows_app/frontend',copy/'windows_app/frontend')
             shutil.copytree(ROOT/'windows_app/backend',copy/'windows_app/backend',ignore=shutil.ignore_patterns('__pycache__'))
-            shutil.copytree(ROOT/'web',copy/'web')
             workspace = Path(tmp)/'chosen-workspace'; workspace.mkdir()
             env=dict(os.environ, BROWSER='true', B21_PROFILE=str(Path(tmp)/'browser'), B21_WORKSPACE=str(workspace))
             for phase in ('first','second'):
@@ -53,7 +52,7 @@ def main():
                 def read():
                     for line in proc.stdout:
                         lines.append(line)
-                        if 'Локальный браузерный чат запущен' in line: ready.set()
+                        if 'Локальный Desktop HTTP runtime запущен' in line: ready.set()
                 threading.Thread(target=read,daemon=True).start()
                 try:
                     if not ready.wait(15): raise RuntimeError('launcher failed: '+''.join(lines))
