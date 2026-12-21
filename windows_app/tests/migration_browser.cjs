@@ -527,13 +527,21 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal(reasoningEventSent, true, 'provider reasoning text must arrive through the current-turn event stream');
    assert.equal(await page.locator('#b1-reasoning-text').textContent(), 'provider returned this exact synthetic reasoning');
    await page.locator('#b1-activity-status').getByText('Проверка выполняется', {exact:true}).waitFor();
-   const activeMotion = await page.evaluate(() => ({
-    spinner:getComputedStyle(document.querySelector('#b1-activity-spinner')).animationName,
-    shine:getComputedStyle(document.querySelector('#b1-activity-status')).animationName,
-    cursor:getComputedStyle(document.querySelector('#b1-history .b1-message-streaming .message-text'),'::after').animationName,
-   }));
+   const activeMotion = await page.evaluate(() => {
+    const indicator = document.querySelector('#b1-thought');
+    const rect = indicator.getBoundingClientRect();
+    return {
+     spinner:getComputedStyle(document.querySelector('#b1-activity-spinner')).animationName,
+     indicator:{width:rect.width,height:rect.height,border:getComputedStyle(indicator).borderWidth},
+     statusPosition:getComputedStyle(document.querySelector('#b1-activity-status')).position,
+     cursor:getComputedStyle(document.querySelector('#b1-history .b1-message-streaming .message-text'),'::after').animationName,
+    };
+   });
    assert.match(activeMotion.spinner, /b1-activity-spin/);
-   assert.match(activeMotion.shine, /b1-activity-shine/);
+   assert.equal(activeMotion.indicator.width, 20, 'activity is reduced to a 20px indicator instead of a full-width strip');
+   assert.equal(activeMotion.indicator.height, 20);
+   assert.equal(activeMotion.indicator.border, '0px');
+   assert.equal(activeMotion.statusPosition, 'absolute', 'status stays available to assistive technology but is visually hidden');
    assert.match(activeMotion.cursor, /b1-activity-cursor/);
    await page.locator('#b1-thought > summary').click();
    const activity = page.locator('#b1-thought .b1-activity-items');
@@ -569,10 +577,9 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await page.emulateMedia({reducedMotion:'reduce'});
    const reducedMotion = await page.evaluate(() => ({
     spinner:getComputedStyle(document.querySelector('#b1-activity-spinner')).animationName,
-    shine:getComputedStyle(document.querySelector('#b1-activity-status')).animationName,
     cursor:getComputedStyle(document.querySelector('#b1-history .b1-message-streaming .message-text'),'::after').animationName,
    }));
-   assert.deepEqual(reducedMotion, {spinner:'none',shine:'none',cursor:'none'}, 'reduced-motion must stop all activity animations');
+   assert.deepEqual(reducedMotion, {spinner:'none',cursor:'none'}, 'reduced-motion must stop all activity animations');
    await nav('modules');
    const taskDock = page.locator('#b1-task-dock');
    await taskDock.waitFor({state:'visible'});

@@ -565,12 +565,14 @@ export function liveChatPage() {
             <span id="b1-activity-marker" aria-hidden="true"></span>
             <span id="b1-activity-spinner" aria-hidden="true"></span>
           </summary>
-          <p class="b1-activity-disclaimer">Здесь показан только текст reasoning, фактически полученный от провайдера в текущем ходе.</p>
-          <section class="b1-reasoning-block" id="b1-reasoning-block" hidden aria-label="Текст reasoning от провайдера">
-            <h3>Текст reasoning от провайдера</h3>
-            <pre class="b1-live-pre" id="b1-reasoning-text"></pre>
-          </section>
-          <div class="b1-activity-items"></div>
+          <div class="b1-thought-content">
+            <p class="b1-activity-disclaimer">Здесь показан только текст reasoning, фактически полученный от провайдера в текущем ходе.</p>
+            <section class="b1-reasoning-block" id="b1-reasoning-block" hidden aria-label="Текст reasoning от провайдера">
+              <h3>Текст reasoning от провайдера</h3>
+              <pre class="b1-live-pre" id="b1-reasoning-text"></pre>
+            </section>
+            <div class="b1-activity-items"></div>
+          </div>
         </details>
         <section class="b1-live-permission" id="b1-permission" hidden aria-live="assertive" aria-labelledby="b1-permission-title">
           <h2 id="b1-permission-title">Требуется подтверждение действия</h2><p id="b1-why"></p><pre id="b1-command"></pre><pre id="b1-risk"></pre>

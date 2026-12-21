@@ -189,13 +189,18 @@ html.ui-compact-height .is-live #b1-chat .composer-note { margin-top:4px; }
 .is-live .chat-resource-details .panel-row { padding:6px 0; }
 .is-live #live-chat-path-status { min-height:1.2em; color:#b8d9c0; }
 
-/* Event-driven chat activity: animations exist only while the core reports work. */
-.is-live .b1-private-thinking { margin:10px 0 0; padding:10px 12px; border:1px solid #34483a; border-radius:7px; background:#151d18; color:#c8d6cc; }
-.is-live .b1-private-thinking > summary { display:flex; align-items:center; gap:9px; min-height:28px; list-style:none; cursor:pointer; font-size:14px; }
+/* The activity strip is reduced to a tiny, expandable indicator at the left. */
+.is-live .b1-private-thinking { position:relative; z-index:4; display:block; width:20px; margin:10px 0 0; padding:0; border:0; border-radius:50%; background:transparent; color:#c8d6cc; }
+.is-live .b1-private-thinking[hidden] { display:none !important; }
+.is-live .b1-private-thinking > summary { position:relative; display:grid; place-items:center; box-sizing:border-box; width:20px; height:20px; min-height:20px; padding:0; border:0; border-radius:50%; background:transparent; list-style:none; cursor:pointer; font-size:0; }
 .is-live .b1-private-thinking > summary::-webkit-details-marker { display:none; }
-.is-live .b1-private-thinking > summary > svg { width:20px; height:20px; flex:none; color:#9fcaae; shape-rendering:geometricPrecision; }
-.is-live #b1-activity-status { margin-left:auto; color:#aabbb0; font-size:12px; }
-.is-live #b1-activity-marker { color:#aabbb0; font-size:16px; font-weight:700; }
+.is-live .b1-private-thinking > summary:hover { background:#302E2B; }
+.is-live .b1-private-thinking > summary > svg { display:none; }
+.is-live .b1-private-thinking > summary > span:first-of-type,
+.is-live #b1-activity-status { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; border:0; }
+.is-live #b1-activity-status { color:#aabbb0; }
+.is-live #b1-activity-marker { display:none; color:#aabbb0; font-size:8px; font-weight:700; }
+.is-live #b1-activity-marker:not(:empty) { display:grid; place-items:center; box-sizing:border-box; width:15px; height:15px; border:1px solid currentColor; border-radius:50%; }
 .is-live .b1-private-thinking.is-success #b1-activity-marker { color:#82d2a0; }
 .is-live .b1-private-thinking.is-error #b1-activity-marker,
 .is-live .b1-private-thinking.is-error #b1-activity-status { color:#e6948c; }
@@ -204,9 +209,12 @@ html.ui-compact-height .is-live #b1-chat .composer-note { margin-top:4px; }
 .is-live .b1-private-thinking.is-incomplete #b1-activity-status,
 .is-live .b1-private-thinking.is-incomplete #b1-activity-marker,
 .is-live .b1-private-thinking.is-waiting #b1-activity-status { color:#e0c58e; }
-.is-live .b1-private-thinking.is-active #b1-activity-status { background:linear-gradient(105deg,#a6c0af 35%,#f0fff4 50%,#a6c0af 65%); background-size:250% 100%; background-position:100% 0; background-clip:text; color:transparent; animation:b1-activity-shine 2.1s linear infinite; }
-.is-live #b1-activity-spinner { width:14px; height:14px; flex:none; border:2px solid #405348; border-top-color:#b6e5d0; border-right-color:#88c3a3; border-radius:50%; animation:b1-activity-spin .9s linear infinite; }
+.is-live .b1-private-thinking.is-waiting #b1-activity-marker:empty { display:block; box-sizing:border-box; width:12px; height:12px; border:2px solid currentColor; border-radius:50%; }
+.is-live #b1-activity-spinner { width:14px; height:14px; flex:none; border:2px solid #405348; border-top-color:#b6e5d0; border-right-color:#88c3a3; border-radius:50%; }
+.is-live .b1-private-thinking.is-active #b1-activity-spinner { animation:b1-activity-spin .9s linear infinite; }
 .is-live #b1-activity-spinner[hidden] { display:none; }
+.is-live .b1-private-thinking[open] { width:min(100%,760px); border-radius:8px; }
+.is-live .b1-thought-content { margin-top:8px; padding:10px 12px; border:1px solid #524C47; border-radius:8px; background:#2E2C29; color:#E1DBD4; box-shadow:0 6px 24px #0006; }
 .is-live .b1-activity-disclaimer { margin:8px 0; color:#aebcb1; font-size:12px; }
 .is-live .b1-reasoning-block { margin:8px 0 10px; }
 .is-live .b1-reasoning-block h3 { margin:0 0 5px; color:#cbd9ce; font-size:13px; }
@@ -231,14 +239,11 @@ html.ui-compact-height .is-live #b1-chat .composer-note { margin-top:4px; }
 .is-live .b1-activity-stopped { color:#c4b895; }
 .is-live .b1-message-streaming .message-text::after { content:"▏"; display:inline-block; margin-left:2px; color:#9ee0bb; animation:b1-activity-cursor .85s steps(2,end) infinite; }
 @keyframes b1-activity-spin { to { transform:rotate(1turn); } }
-@keyframes b1-activity-shine { from { background-position:100% 0; } to { background-position:0 0; } }
 @keyframes b1-activity-cursor { 50% { opacity:0; } }
 @media (prefers-reduced-motion:reduce) {
   .is-live #b1-activity-spinner,
   .is-live .b1-activity-result--running::before,
-  .is-live .b1-private-thinking.is-active #b1-activity-status,
   .is-live .b1-message-streaming .message-text::after { animation:none !important; }
-  .is-live .b1-private-thinking.is-active #b1-activity-status { color:#c4dfcd; background:none; }
   .is-live .b1-message-streaming .message-text::after { opacity:1; }
 }
 .is-live .module-inventory-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:10px; margin-top:12px; }
@@ -367,7 +372,8 @@ html.ui-compact-height .is-live #b1-chat .composer-note { margin-top:4px; }
 .is-live .chat-resource-details { border-color:var(--border); }
 .is-live .chat-resource-details > summary { color:var(--text); }
 .is-live .chat-workspace-path { background:#292825; border-color:#524C47; color:#F4F0EB; }
-.is-live .b1-private-thinking, .is-live .b1-activity-tool, .is-live .b1-activity-group {
+.is-live .b1-private-thinking[open] > .b1-thought-content,
+.is-live .b1-activity-tool, .is-live .b1-activity-group {
   background:#2E2C29; border-color:#524C47; color:#E1DBD4;
 }
 .is-live .b1-private-thinking > summary, .is-live .b1-activity-tool > summary,
