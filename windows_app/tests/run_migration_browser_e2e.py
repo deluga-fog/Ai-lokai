@@ -251,7 +251,7 @@ def main():
             assert {path.name for path in manual_models.iterdir()} == {
                 'manual-Q4.gguf'}, 'manual path application wrote into the selected models folder'
             assert not (models / external_model.name).exists(), 'selecting an existing model copied it into Desktop data'
-            print('Migration browser tests: archived run_agent/Reviewer history migrated and rendered without re-execution; Agent schema excludes run_agent; no synthetic child/Reviewer request; external GGUF folder read-only; Blender status/versions; voice, dictionary opt-in state, invalid-catalog rejection, mocked planner UI, vision, policy, usage, persistence and workspace retention OK')
+            print('Migration browser tests: archived run_agent/Reviewer history migrated without re-execution; Agent schema excludes run_agent; no synthetic child/Reviewer request; external GGUF folder read-only; Blender status/versions; synthetic voice UI/API flow only (target-device operation unverified); dictionary opt-in, invalid-catalog rejection, mocked planner UI, vision, policy, usage, persistence and workspace retention OK')
     finally:
         provider.shutdown()
         reviewer.shutdown()

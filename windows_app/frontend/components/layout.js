@@ -8,7 +8,7 @@ const items = [
   ["memory", "history", "Память и контекст"],
   ["projects", "folder", "Проекты"],
   ["local", "chip", "Локальные модели"],
-  ["voice", "activity", "Голос"],
+  ["voice", "activity", "Голос · экспериментально"],
   ["cloud", "cloud", "Облачные модели"],
   ["blender", "cube", "Blender"],
   ["cost", "chart", "Расходы"],
@@ -37,7 +37,7 @@ export function shell() {
         <summary class="nav-item">${icon("menu")}<span>Другие функции</span></summary>
         <div class="desktop-nav-more-links">
           <button data-page="memory" class="nav-item">${icon("history")}<span>Память и контекст</span></button>
-          <button data-page="voice" class="nav-item">${icon("activity")}<span>Голос</span></button>
+          <button data-page="voice" class="nav-item">${icon("activity")}<span>Голос · экспериментально</span></button>
           <button data-page="cost" class="nav-item">${icon("chart")}<span>Расходы и использование</span></button>
           <button data-page="blender" class="nav-item" hidden>${icon("cube")}<span>Blender</span></button>
         </div>

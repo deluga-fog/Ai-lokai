@@ -826,7 +826,9 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await page.unroute('**/api/b1');
    const beforeVoiceMessages = (await api('snapshot')).state.messages;
    await nav('voice');
-   await page.locator('#live-voice-capability-status').getByText('Локальное распознавание и озвучка готовы.', {exact:true}).waitFor();
+   await page.locator('#live-voice-capability-status').getByText('Ответ локального API получен; реальная работа не проверена.', {exact:true}).waitFor();
+   await page.locator('.voice-experimental-note').getByText('Экспериментальная функция · работа пока не подтверждена.', {exact:true}).waitFor();
+   assert.match(await page.locator('#live-voice-capability-detail').textContent(), /заявлено сервером/);
    await page.locator('#live-voice-speaker').selectOption('synthetic-voice');
    await page.locator('#live-voice-text').fill('Synthetic local speech.');
    await page.locator('#live-voice-transcript').fill('Older editable draft');
@@ -849,7 +851,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
                     beforeVoiceMessages.map(({role,content}) => ({role,content})),
                     'recognized text must enter only the draft and must not be sent to chat automatically');
    await nav('voice');
-   await page.locator('#live-voice-capability-status').getByText('Локальное распознавание и озвучка готовы.', {exact:true}).waitFor();
+   await page.locator('#live-voice-capability-status').getByText('Ответ локального API получен; реальная работа не проверена.', {exact:true}).waitFor();
    assert.equal(await page.locator('#live-voice-speaker').inputValue(), 'synthetic-voice', 'speaker selection was lost before TTS');
    await page.locator('#live-voice-text').fill('Synthetic local speech.');
    await page.locator('#live-voice-speak').click();
@@ -1135,7 +1137,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    const state = await page.evaluate(() => JSON.parse(localStorage.getItem('migration-e2e-fixture')));
    assert.ok(state);
    await nav('voice');
-   await page.locator('#live-voice-capability-status').getByText('Локальное распознавание и озвучка готовы.', {exact:true}).waitFor();
+   await page.locator('#live-voice-capability-status').getByText('Ответ локального API получен; реальная работа не проверена.', {exact:true}).waitFor();
    assert.equal(await page.locator('#live-voice-speaker').inputValue(), 'synthetic-voice', 'selected speaker did not survive the browser/backend restart');
    await nav('chat');
    const restartedSession = await api('snapshot');
