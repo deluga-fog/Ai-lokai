@@ -3,7 +3,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
-FILES = ('B21_BUILD_RU.md', 'B2_1_STATUS_RU.md', 'desktop_exe.py', 'desktop_data.py', 'desktop_telemetry.py',
+FILES = ('docs/guides/B21_BUILD_RU.md', 'docs/reports/B2_1_STATUS_RU.md', 'desktop_exe.py', 'desktop_data.py', 'desktop_telemetry.py',
          'windows_gpu_counters.py', 'b2_launch.py', 'agent.py', 'web_app.py',
          'desktop_modules.py', 'arena_ledger.py',
          'windows_app/tests/verify_fix4_011.py',
@@ -46,7 +46,7 @@ def build_archive(destination: Path) -> tuple[Path, tuple[str, ...]]:
 
 
 def main():
-    destination, files = build_archive(ROOT / 'B21_BUILD_SOURCE.zip')
+    destination, files = build_archive(ROOT / 'artifacts' / 'archives' / 'B21_BUILD_SOURCE.zip')
     print(f'{destination}: {len(files)} files')
 
 

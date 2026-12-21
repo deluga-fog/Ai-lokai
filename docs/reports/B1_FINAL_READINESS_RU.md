@@ -1,6 +1,6 @@
 # B1: историческая итоговая оценка объёма и передача
 
-> Архивный handoff раннего B1/Fix4 snapshot. Его статусы, CLI/legacy UI references, test names/counts and planned next steps are not the current workspace inventory. Later work added B2 preview, Windows-build source archives, Desktop Arena, and removed standalone CLI/picker, `/desktop-b1/` and legacy root web UI. For current guidance see [README_RU.md](README_RU.md), [B2_README_RU.md](B2_README_RU.md), [B21_BUILD_RU.md](B21_BUILD_RU.md) and [B1_WINDOWS_CHECK_RU.md](windows_app/B1_WINDOWS_CHECK_RU.md).
+> Архивный handoff раннего B1/Fix4 snapshot. Его статусы, CLI/legacy UI references, test names/counts and planned next steps are not the current workspace inventory. Later work added B2 preview, Windows-build source archives, Desktop Arena, and removed standalone CLI/picker, `/desktop-b1/` and legacy root web UI. For current guidance see [README_RU.md](../../README_RU.md), [B2_README_RU.md](../guides/B2_README_RU.md), [B21_BUILD_RU.md](../guides/B21_BUILD_RU.md) and [B1_WINDOWS_CHECK_RU.md](../../windows_app/B1_WINDOWS_CHECK_RU.md).
 
 ## Решение
 

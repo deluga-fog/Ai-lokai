@@ -1,6 +1,6 @@
 # Журнал восстановления Desktop
 
-> Исторический журнал прежних этапов миграции. Упоминания старых интерфейсов, `/api/upload` и результатов тестов относятся к датированным состояниям на момент записи; позднее cleanup удалил standalone CLI/picker и legacy web UI, сохранив Desktop B1 API, uploads, локальные voice endpoints и Arena provider. После отдельного аудита также удалены невызываемый LLM-переводчик `WebManager.translate`, его prompt/limits и `translation_busy` plumbing; нынешний перевод — только opt-in offline dictionary. Исторические записи ниже о LLM-переводчике не описывают текущий runtime. Для текущего запуска см. [README_RU.md](README_RU.md), [B2_README_RU.md](B2_README_RU.md) и [WEB_CHAT_README_RU.md](WEB_CHAT_README_RU.md).
+> Исторический журнал прежних этапов миграции. Упоминания старых интерфейсов, `/api/upload` и результатов тестов относятся к датированным состояниям на момент записи; позднее cleanup удалил standalone CLI/picker и legacy web UI, сохранив Desktop B1 API, uploads, локальные voice endpoints и Arena provider. После отдельного аудита также удалены невызываемый LLM-переводчик `WebManager.translate`, его prompt/limits и `translation_busy` plumbing; нынешний перевод — только opt-in offline dictionary. Исторические записи ниже о LLM-переводчике не описывают текущий runtime. Для текущего запуска см. [README_RU.md](../../README_RU.md), [B2_README_RU.md](../guides/B2_README_RU.md) и [WEB_CHAT_README_RU.md](../guides/WEB_CHAT_README_RU.md).
 
 ## Основа и подтверждения
 

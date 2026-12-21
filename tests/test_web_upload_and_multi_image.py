@@ -242,8 +242,7 @@ class WebUploadAndMultiImageTests(unittest.TestCase):
             def start(self):
                 pass
 
-        with mock.patch.object(agent, "PROMPT_MODE", False), \
-             mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace), \
+        with mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace), \
              mock.patch.object(agent, "save_session", return_value=True), \
              mock.patch.object(agent, "_set_agent_activity"), \
              mock.patch.object(web_app.threading, "Thread", DummyThread):
@@ -283,8 +282,7 @@ class WebUploadAndMultiImageTests(unittest.TestCase):
         inside = self.workspace / "inside.png"
         inside.write_bytes(PNG_A)
         base = {"name": "inside.png", "type": "image/png", "data": encoded}
-        with mock.patch.object(agent, "PROMPT_MODE", False), \
-             mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace):
+        with mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace):
             with self.assertRaisesRegex(ValueError, "каждого прикреплённого"):
                 manager.send("Review", images=[{**base, "full_path": str(inside.resolve())}, base])
             with self.assertRaisesRegex(ValueError, "рабочей папке активного чата"):
@@ -307,8 +305,7 @@ class WebUploadAndMultiImageTests(unittest.TestCase):
             def start(self):
                 pass
 
-        with mock.patch.object(agent, "PROMPT_MODE", False), \
-             mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace), \
+        with mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace), \
              mock.patch.object(agent, "save_session", return_value=True), \
              mock.patch.object(agent, "_set_agent_activity"), \
              mock.patch.object(web_app.threading, "Thread", DummyThread):

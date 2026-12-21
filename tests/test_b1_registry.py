@@ -21,8 +21,7 @@ class RegistryTests(unittest.TestCase):
             self.assertTrue(tool.instructions)
 
     def test_report_uses_same_policy_as_schemas_and_is_a_copy(self):
-        with mock.patch.object(agent, 'PROMPT_MODE', False), \
-             agent.session_tool_scope({'disabled_components': ['coding']}):
+        with agent.session_tool_scope({'disabled_components': ['coding']}):
             report = {item['id']: item for item in agent.capability_report()}
             self.assertEqual(report['run_command']['unavailable_reason'], 'disabled_for_session')
             self.assertFalse(report['run_command']['available'])
@@ -32,8 +31,7 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(agent.TOOL_REGISTRY['run_command'].schema['function']['name'], 'run_command')
 
     def test_blender_disabled_is_absent_and_denied_before_handler(self):
-        with mock.patch.object(agent, 'PROMPT_MODE', False), \
-             mock.patch.object(agent, 'BLENDER_MODE', False), \
+        with mock.patch.object(agent, 'BLENDER_MODE', False), \
              mock.patch.object(agent, 'tool_blender') as handler:
             self.assertNotIn('blender', [s['function']['name'] for s in agent._tools_schema_for_mode()])
             result = agent.run_tool({'name':'blender', 'args':{'action':'versions'}}, False)
@@ -41,8 +39,7 @@ class RegistryTests(unittest.TestCase):
             handler.assert_not_called()
 
     def test_uninstalled_blender_is_absent_and_denied(self):
-        with mock.patch.object(agent, 'PROMPT_MODE', False), \
-             mock.patch.object(agent, 'BLENDER_MODE', True), \
+        with mock.patch.object(agent, 'BLENDER_MODE', True), \
              mock.patch.object(agent, '_blender_component_present', return_value=False), \
              mock.patch.object(agent, 'tool_blender') as handler:
             self.assertNotIn('blender', [s['function']['name'] for s in agent._tools_schema_for_mode()])
@@ -58,8 +55,7 @@ class RegistryTests(unittest.TestCase):
         self.assertNotIn('run_agent', agent.TOOL_REGISTRY)
 
     def test_disabled_coding_is_not_in_prompt_schema_or_executed(self):
-        with mock.patch.object(agent, 'PROMPT_MODE', False), \
-             mock.patch.object(agent, 'BLENDER_MODE', False), \
+        with mock.patch.object(agent, 'BLENDER_MODE', False), \
              mock.patch.object(agent, 'tool_run_command') as handler, \
              agent.session_tool_scope({'disabled_components':['coding']}):
             prompt = agent.system_prompt_for_workspace(Path('/tmp'))
@@ -73,8 +69,7 @@ class RegistryTests(unittest.TestCase):
             handler.assert_not_called()
 
     def test_unavailable_vision_filtered_in_prompt_schema_skills_and_dispatch(self):
-        with mock.patch.object(agent, 'PROMPT_MODE', False), \
-             mock.patch.object(agent, 'BLENDER_MODE', True), \
+        with mock.patch.object(agent, 'BLENDER_MODE', True), \
              mock.patch.object(agent, '_blender_component_present', return_value=True), \
              mock.patch.object(agent, 'is_vision_enabled', return_value=False), \
              mock.patch.object(agent, 'tool_read_image') as handler:
@@ -87,18 +82,24 @@ class RegistryTests(unittest.TestCase):
             handler.assert_not_called()
 
     def test_available_vision_appears_in_prompt_schema_and_skills(self):
-        with mock.patch.object(agent, 'PROMPT_MODE', False), \
-             mock.patch.object(agent, 'is_vision_enabled', return_value=True):
+        with mock.patch.object(agent, 'is_vision_enabled', return_value=True):
             self.assertIn('read_image', [x['function']['name'] for x in agent._tools_schema_for_mode()])
             self.assertIn('read_image/SKILL.md', agent.system_prompt_for_workspace(Path('/tmp')))
 
-    def test_prompt_mode_is_restricted_in_both_schema_and_dispatch(self):
-        with mock.patch.object(agent, 'PROMPT_MODE', True), \
-             mock.patch.object(agent, 'tool_run_command') as handler:
-            self.assertEqual({s['function']['name'] for s in agent._tools_schema_for_mode()}, {'web_search','web_fetch'})
-            result = agent.run_tool({'name':'run_command','args':{'command':'echo test'}}, False)
-            self.assertIn('разрешены только web_search', result)
-            handler.assert_not_called()
+    def test_image_generation_and_yolo_autolabel_are_removed(self):
+        self.assertFalse(hasattr(agent, 'PROMPT_MODE'))
+        self.assertNotIn('make_image', agent.TOOL_REGISTRY)
+        self.assertNotIn('yolo_autolabel', agent.TOOL_REGISTRY)
+        root = Path(agent.__file__).resolve().parent
+        for filename in ('gen_anime.bat', 'gen_anime_chain_fixed.bat', 'gen_anime_img2img.bat',
+                         'gen_anime_sequence.bat', 'yolo_autolabel.py', 'yolo_autolabel.bat'):
+            self.assertFalse((root / filename).exists(), filename)
+        demo_catalog = (root / 'windows_app/frontend/services/modules-demo.js').read_text(encoding='utf-8')
+        self.assertNotIn('Генерация изображений', demo_catalog)
+        self.assertNotIn('id: "images"', demo_catalog)
+        for removed_mode in ('animagine_prompt', 'prompt', '2'):
+            with mock.patch.dict(agent.os.environ, {'AI_WORK_MODE': removed_mode}):
+                self.assertEqual(agent._load_work_mode(), 'chat')
 
 
 if __name__ == '__main__': unittest.main()

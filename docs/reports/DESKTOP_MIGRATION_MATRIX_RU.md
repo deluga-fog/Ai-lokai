@@ -1,6 +1,6 @@
 # Матрица переноса Ai-lokai в Desktop
 
-Это исторический срез B1/Fix4 до cleanup standalone launchers и legacy web UI; он сохраняет прежнюю матрицу аудита, но не является точным перечнем текущих маршрутов или файлов сборки. Cleanup удалил CLI/picker launchers и legacy web endpoints/assets, сохранив Desktop B1, model lifecycle, voice endpoints и Desktop Arena. Текущий запуск и build/archive состав см. в [README_RU.md](README_RU.md), [B2_README_RU.md](B2_README_RU.md), [WEB_CHAT_README_RU.md](WEB_CHAT_README_RU.md) и проверках `tests/test_b21_source_archive.py`/`tests/test_fix4_source_archive.py`. Единица аудита — прежние 28 направлений; исторические результаты не заменяют актуальные тесты.
+Это исторический срез B1/Fix4 до cleanup standalone launchers и legacy web UI; он сохраняет прежнюю матрицу аудита, но не является точным перечнем текущих маршрутов или файлов сборки. Cleanup удалил CLI/picker launchers и legacy web endpoints/assets, сохранив Desktop B1, model lifecycle, voice endpoints и Desktop Arena. Текущий запуск и build/archive состав см. в [README_RU.md](../../README_RU.md), [B2_README_RU.md](../guides/B2_README_RU.md), [WEB_CHAT_README_RU.md](../guides/WEB_CHAT_README_RU.md) и проверках `tests/test_b21_source_archive.py`/`tests/test_fix4_source_archive.py`. Единица аудита — прежние 28 направлений; исторические результаты не заменяют актуальные тесты.
 
 ## Правила статусов и количественный срез
 

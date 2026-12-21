@@ -1,7 +1,7 @@
 /* Synthetic Chromium DPI/zoom matrix for the live Desktop shell; not a Windows/WebView2 substitute. */
 const assert = require('node:assert/strict');
 const {chromium} = require('playwright-core');
-const {attachBrowserDiagnostics} = require('./browser_diagnostics.cjs');
+const {attachBrowserDiagnostics, waitForCspCompatibleFunction} = require('./browser_diagnostics.cjs');
 
 function contrastRatio(foreground, background) {
   const luminance = color => {
@@ -45,7 +45,7 @@ function contrastRatio(foreground, background) {
           await page.goto(`${process.env.B1_TEST_URL}/desktop/`, {waitUntil:'load'});
           await page.locator('.desktop-shell.is-live').waitFor();
           await page.locator('#b1-prompt').waitFor();
-          await page.waitForFunction(() => document.querySelector('#b1-new')?.disabled === false, null, {timeout:10000});
+          await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-new')?.disabled === false, null, {timeout:10000});
           await page.evaluate(() => {
             const message = document.createElement('article');
             message.className = 'message user';
@@ -75,7 +75,7 @@ function contrastRatio(foreground, background) {
               anchorOffset:anchor.getBoundingClientRect().top - conversation.getBoundingClientRect().top};
           });
           assert(readerStart.maximum > 100 && readerStart.top > 0, 'long chat fixture must create an internal scroll range');
-          await page.waitForFunction(expected => {
+          await waitForCspCompatibleFunction(page, expected => {
             const conversation = document.querySelector('#b1-conversation-scroll');
             return Math.abs(conversation.scrollTop - expected) <= 1
               && Math.abs(conversation._b1LastScrollTop - expected) <= 1;
@@ -92,7 +92,7 @@ function contrastRatio(foreground, background) {
                 })
               : null;
             await page.setViewportSize(viewport);
-            await page.waitForFunction(({compact,veryCompact,effectiveHeight}) => {
+            await waitForCspCompatibleFunction(page, ({compact,veryCompact,effectiveHeight}) => {
               const root = document.documentElement;
               const actualHeight = parseFloat(getComputedStyle(root).getPropertyValue('--ui-effective-height'));
               return root.classList.contains('ui-compact-height') === compact

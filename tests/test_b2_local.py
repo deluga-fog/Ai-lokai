@@ -39,7 +39,7 @@ class B2LocalTests(unittest.TestCase):
             _, files = B2_ARCHIVE_BUILDER.build_archive(archive_path)
             shipped = set(files)
             self.assertTrue({
-                'B2_START.bat', 'b2_launch.py', 'web_app.py', 'agent.py', 'pick_model.py',
+                'B2_START.bat', 'docs/guides/B2_README_RU.md', 'b2_launch.py', 'web_app.py', 'agent.py', 'pick_model.py',
                 'runtime_paths.py', 'windows_app/frontend/index.html',
                 'windows_app/frontend/app.js', 'windows_app/backend/adapter.py',
                 'windows_app/backend/model_lifecycle.py', 'windows_app/backend/arena_provider.py',

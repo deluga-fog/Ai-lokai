@@ -74,7 +74,7 @@ class Fix4SourceArchiveTests(unittest.TestCase):
                 self.assertFalse(BUILDER._is_excluded(path), name)
                 self.assertNotIn(path.suffix.lower(), BUILDER.EXCLUDED_SUFFIXES, name)
             required = {
-                "FIX4_BUILD_RU.md", "FIX4_SOURCE_MANIFEST.json", "desktop_exe.py", "desktop_data.py",
+                "docs/reports/FIX4_BUILD_RU.md", "FIX4_SOURCE_MANIFEST.json", "desktop_exe.py", "desktop_data.py",
                 "desktop_modules.py", "arena_ledger.py", "b2_launch.py", "web_app.py",
                 "agent.py", "arena_security.py", "project_policy.py", "runtime_paths.py",
                 "pick_model.py", "workspace_ops.py", "workspace_metrics.py",
@@ -93,6 +93,9 @@ class Fix4SourceArchiveTests(unittest.TestCase):
                 "one_click.py", "arena_launch.py", "launcher_common.py", "web_ui.html",
                 "web/static/app.js", "web/static/app.css",
                 "windows_app/frontend/live.html", "windows_app/frontend/live.js", "windows_app/frontend/live.css",
+                "gen_anime.bat", "gen_anime_chain_fixed.bat", "gen_anime_img2img.bat",
+                "gen_anime_sequence.bat", "yolo_autolabel.py", "yolo_autolabel.bat",
+                "skills/images/SKILL.md",
             }
             self.assertTrue(retired.isdisjoint(shipped), sorted(retired & shipped))
             self.assertFalse(any(name.startswith("web/") for name in shipped))

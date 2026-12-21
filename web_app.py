@@ -473,8 +473,9 @@ def _history_for_ui(session: dict) -> list[dict]:
         matching = details_by_answer.get(answer_hash)
         if matching:
             record = matching.popleft()
-            # Provider-private reasoning remains in the legacy data record for compatibility,
-            # but is deliberately excluded from every B1 Desktop response.
+            # Keep the legacy session record compatible; the history serializer below
+            # excludes this field. B1 exposes only this turn's bounded provider events
+            # through its separate active-request channel.
             recorded_tools = record.get("tools") if isinstance(record.get("tools"), list) else []
             if recorded_tools:
                 details["tools"] = _merge_tools(details.get("tools", []), recorded_tools)
@@ -855,21 +856,32 @@ class WebManager:
                         details["live_answer_truncated"] = True
                     details["live_answer"] = current[-1000000:]
                 now = time.monotonic()
-                if kind == "reasoning_delta":
-                    chunk = str(event.get("text", ""))
-                    details["reasoning"] = (details.get("reasoning", "") + chunk)[:24000]
-                    _update_activity_thought(details, chunk, now)
-                elif kind == "reasoning_full":
-                    full_text = str(event.get("text", ""))
-                    existing = str(details.get("reasoning", ""))
-                    existing_trim, full_trim = existing.strip(), full_text.strip()
-                    if full_text:
-                        if not existing or full_text.startswith(existing) or full_trim.startswith(existing_trim):
-                            details["reasoning"] = full_text[-24000:]
-                        elif not (existing.rstrip().endswith(full_trim) or existing.endswith(full_text)):
-                            separator = "\n\n--- следующий ответ модели ---\n\n" if existing else ""
-                            details["reasoning"] = (existing + separator + full_text)[-24000:]
-                        _update_activity_thought(details, full_text.strip(), now, full=True)
+                if kind in {"reasoning_delta", "reasoning_full"}:
+                    provider_text = event.get("text")
+                    if not isinstance(provider_text, str) or not provider_text:
+                        return  # Never stringify metadata or synthesize reasoning text.
+                    visible = details.get("reasoning_text", "")
+                    visible = visible if isinstance(visible, str) else ""
+                    remaining = max(0, 24000 - len(visible))
+                    chunk = provider_text[:remaining]
+                    if not chunk:
+                        return
+                    details["reasoning_text"] = visible + chunk
+                    # B1 publishes only the actual, bounded text from this request.
+                    event = {"type": kind, "text": chunk}
+                    if kind == "reasoning_delta":
+                        details["reasoning"] = (str(details.get("reasoning", "")) + chunk)[:24000]
+                        _update_activity_thought(details, chunk, now)
+                    else:
+                        existing = str(details.get("reasoning", ""))
+                        existing_trim, full_trim = existing.strip(), chunk.strip()
+                        if chunk:
+                            if not existing or chunk.startswith(existing) or full_trim.startswith(existing_trim):
+                                details["reasoning"] = chunk[-24000:]
+                            elif not (existing.rstrip().endswith(full_trim) or existing.endswith(chunk)):
+                                separator = "\n\n--- следующий ответ модели ---\n\n" if existing else ""
+                                details["reasoning"] = (existing + separator + chunk)[-24000:]
+                            _update_activity_thought(details, chunk.strip(), now, full=True)
                 elif kind == "tool_start":
                     _close_activity_thought(details, now)
                     details["_phase_started"] = None
@@ -1564,8 +1576,6 @@ class WebManager:
             with self.lock, agent_core.session_tool_scope(self.session):
                 if agent_core._component_disabled("vision"):
                     raise ValueError("Vision отключён политикой чата или проекта; изображение не отправлено.")
-        if image_items and agent_core.PROMPT_MODE:
-            raise ValueError("В режиме Animagine prompt-only доступны только текстовые промты; прикрепление изображений отключено.")
         if len(image_items) > MAX_CHAT_IMAGES:
             raise ValueError(f"За одно сообщение можно отправить не более {MAX_CHAT_IMAGES} изображений.")
 
@@ -1735,7 +1745,7 @@ class WebManager:
             self.turn_prefix_digest = _history_prefix_digest(messages, old_len)
             self.turn_details = {
                 "interaction_mode": request_mode,
-                "reasoning": "", "tools": [], "activity": [],
+                "reasoning": "", "reasoning_text": "", "tools": [], "activity": [],
                 "_phase_started": time.monotonic(), "_turn_started": time.monotonic(),
                 "_active_thought_id": None, "_activity_counter": 0, "_activity_segment": 0,
             }
@@ -1749,6 +1759,9 @@ class WebManager:
                 del messages[old_len:]
                 self.turn_details = None
                 raise OSError("Не удалось сохранить сообщение; проверь доступ к папке chats.")
+            # A new request starts a fresh turn; never let the previous turn's
+            # reasoning appear in its checkpoint while this request is active.
+            self.last_b1_terminal = None
             self.busy = True
             session_id = str(self.session.get("id", ""))
             request_id = secrets.token_urlsafe(18)
@@ -2018,13 +2031,18 @@ class WebManager:
                             history_recovery = True
                     except Exception:
                         history_recovery = True
+                    terminal_reasoning = self.turn_details.get("reasoning_text", "") if isinstance(self.turn_details, dict) else ""
+                    terminal_reasoning = terminal_reasoning[:24000] if isinstance(terminal_reasoning, str) else ""
                     terminal = dict(session_id=session_id, request_id=self.active_request[1] if self.active_request else "",
                                     turn_messages=turn_messages, history_recovery=history_recovery,
+                                    reasoning_available=bool(terminal_reasoning.strip()),
                                     status="cancelled" if cancelled else "failed" if error or model_error or not saved or finish_reason == "connection_error" else "incomplete" if finish_reason == "length" else "completed",
                                     finish_reason="cancelled" if cancelled else finish_reason,
                                     message=("Ответ остановлен." if cancelled else
                                              "Ход завершился с ошибкой." if error or model_error or not saved or finish_reason == "connection_error" else
                                              "Достигнут лимит генерации; ответ может быть неполным." if finish_reason == "length" else "Готово"))
+                    if terminal_reasoning.strip():
+                        terminal["reasoning"] = terminal_reasoning
                     self.last_b1_terminal = terminal
                     self._publish("turn_done", **terminal)
                 finally:
@@ -2223,6 +2241,34 @@ class WebManager:
                 raise OSError("Не удалось сохранить название.")
         return self.state_payload()
 
+    def set_session_archived(self, session_id: str, archived: bool):
+        if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id):
+            raise ValueError("Чат не найден.")
+        if not isinstance(archived, bool):
+            raise ValueError("Некорректный статус архива.")
+        with self.lock:
+            if self._operation_busy():
+                raise RuntimeError("Дождитесь завершения операции.")
+            current = session_id == str(self.session.get("id", ""))
+            if not current and session_id not in {str(meta.get("id")) for meta in agent_core.list_sessions()}:
+                raise ValueError("Чат не найден.")
+            session = self.session if current else agent_core.load_session(session_id)
+            had_value = "archived" in session
+            old_value = session.get("archived")
+            was_archived = old_value is True
+            if was_archived != archived:
+                if archived:
+                    session["archived"] = True
+                else:
+                    session.pop("archived", None)
+                if not agent_core.save_session(session):
+                    if had_value:
+                        session["archived"] = old_value
+                    else:
+                        session.pop("archived", None)
+                    raise OSError("Не удалось сохранить статус архива чата.")
+        return self.state_payload()
+
     def delete_history_session(self, session_id: str):
         if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id):
             raise ValueError("Чат не найден.")
@@ -2277,9 +2323,14 @@ class WebManager:
             details = self.turn_details or {}
             if active and self.active_session is self.session:
                 session["messages"] = session["messages"][:self.turn_start_index]
+            reasoning_text = details.get("reasoning_text", "")
+            reasoning_text = reasoning_text[:24000] if isinstance(reasoning_text, str) else ""
+            reasoning_available = bool(reasoning_text.strip())
             active_snapshot = ({"session_id": active[0], "request_id": active[1],
                                 "answer": str(details.get("live_answer", "")),
                                 "answer_truncated": bool(details.get("live_answer_truncated")),
+                                "reasoning": reasoning_text,
+                                "reasoning_available": reasoning_available,
                                 "model_error": str(details.get("model_error", ""))[:1000],
                                 "interrupted": bool(agent_core.WEB_CANCEL_EVENT.is_set()),
                                 "tools": copy.deepcopy(details.get("tools", [])),
@@ -2288,6 +2339,11 @@ class WebManager:
                                 "live_metrics": copy.deepcopy(details.get("live_metrics", {})),
                                 "elapsed_seconds": max(0.0, time.monotonic() - details.get("_turn_started", time.monotonic()))} if active else None)
             terminal = copy.deepcopy(getattr(self, "last_b1_terminal", None))
+            if terminal and terminal.get("session_id") != str(session.get("id", "")):
+                # Keep terminal task metadata for the tray, but never send one
+                # chat's reasoning text while another chat is selected.
+                terminal.pop("reasoning", None)
+                terminal["reasoning_available"] = False
             with self.permission_condition:
                 pending = next((copy.deepcopy(item.get("payload")) for item in self.pending_permissions.values()
                                 if active and item.get("request") == active and item.get("choice") is None
@@ -2327,6 +2383,7 @@ class WebManager:
                 "updated": str(session.get("updated", "")),
                 "count": sum(1 for m in session.get("messages", []) if isinstance(m, dict) and m.get("role") != "system"),
                 "preview": agent_core._session_preview(session.get("messages", [])),
+                "archived": session.get("archived") is True,
             })
         session_list.sort(key=lambda x: str(x.get("updated", "")), reverse=True)
         active_base = self.base_url
@@ -2348,7 +2405,7 @@ class WebManager:
                     model_label = (agent_core.RUNTIME_PATHS.legacy_file("last_model.txt")).read_text(encoding="utf-8", errors="replace").strip() or model_label
                 except OSError:
                     pass
-        mode = "Animagine · только промты" if agent_core.PROMPT_MODE else ("Blender" if agent_core.BLENDER_MODE else "обычный чат")
+        mode = "Blender" if agent_core.BLENDER_MODE else "обычный чат"
         workspace_dir = str(session.get("cwd", ""))
         workspace_size = self._workspace_size_cached(workspace_dir)
         desktop_modules_state = None
@@ -2397,7 +2454,7 @@ class WebManager:
             "default_interaction_mode": getattr(self, "default_interaction_mode", agent_core.default_chat_mode()),
             "agent_migration": session.get("agent_migration", {}),
             "mode": mode,
-            "allow_images": not agent_core.PROMPT_MODE,
+            "allow_images": True,
         }
 
     def log_payload(self, port: int) -> dict:
@@ -2436,51 +2493,65 @@ class WebManager:
             server.shutdown()
         threading.Thread(target=stop_server, name="web-server-shutdown", daemon=True).start()
 
-    def close(self):
+    def close(self, *, stop_local_model: bool = True) -> bool:
+        """Release Desktop resources and optionally stop its owned local model process."""
         with self.lock:
             self.closed = True
             busy = self.busy
             thread = self.turn_thread
             restart_exit = self.restart_exit
-        blender_lifecycle = getattr(self, 'desktop_blender_lifecycle', None)
-        if blender_lifecycle is not None:
-            try:
-                blender_lifecycle.close()  # cancel and join only this manager's Blender job
-            except Exception as exc:
-                print(f"Предупреждение: не удалось корректно завершить задачу Blender ({type(exc).__name__}).", flush=True)
-        if getattr(self, "resource_sampler", None) is not None:
-            self.resource_sampler.close()
-        if busy:
-            self.request_stop()
-        with self.permission_condition:
-            for item in self.pending_permissions.values():
-                item["choice"] = "n"
-                item["event"].set()
-        if thread is not None and thread.is_alive():
-            thread.join(timeout=120)
-            if thread.is_alive():
-                print("Предупреждение: генерация ещё выполняется; жду её завершения, чтобы сохранить чат.", flush=True)
-                thread.join()
-        with self.lock:
-            agent_core.save_session(self.session)
         lifecycle = getattr(self, 'local_model_lifecycle', None)
-        if lifecycle is not None:
-            try:
-                lifecycle.close()  # terminates only its still-owned direct Popen child
-            except Exception:
-                pass
-        if not restart_exit:
-            agent_core._set_agent_activity("idle")
-        global _CORE_OWNER
-        with _CORE_OWNER_LOCK:
-            if _CORE_OWNER is self:
-                agent_core.WEB_MODE, agent_core.WEB_EVENT_HOOK, agent_core.WEB_PERMISSION_HANDLER = self._previous_hooks
-                if hasattr(self, "_previous_desktop_hooks"):
-                    (agent_core.DESKTOP_COMPONENT_DISABLED, agent_core.DESKTOP_ARENA_KEY_PROVIDER,
-                     agent_core.DESKTOP_ARENA_REQUEST_GUARD, agent_core.DESKTOP_ARENA_FINISH_HOOK) = self._previous_desktop_hooks
-                if hasattr(self, "_previous_generation"):
-                    agent_core.DESKTOP_GENERATION_OPTIONS, agent_core.STREAM, agent_core.MAX_ANSWER_TOKENS = self._previous_generation
-                _CORE_OWNER = None
+        self.local_model_shutdown_error = None
+        model_stopped = True
+        try:
+            blender_lifecycle = getattr(self, 'desktop_blender_lifecycle', None)
+            if blender_lifecycle is not None:
+                try:
+                    blender_lifecycle.close()  # cancel and join only this manager's Blender job
+                except Exception as exc:
+                    print(f"Предупреждение: не удалось корректно завершить задачу Blender ({type(exc).__name__}).", flush=True)
+            if getattr(self, "resource_sampler", None) is not None:
+                self.resource_sampler.close()
+            if busy:
+                self.request_stop()
+            with self.permission_condition:
+                for item in self.pending_permissions.values():
+                    item["choice"] = "n"
+                    item["event"].set()
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=120)
+                if thread.is_alive():
+                    print("Предупреждение: генерация ещё выполняется; жду её завершения, чтобы сохранить чат.", flush=True)
+                    thread.join()
+            with self.lock:
+                agent_core.save_session(self.session)
+            if not restart_exit:
+                agent_core._set_agent_activity("idle")
+            global _CORE_OWNER
+            with _CORE_OWNER_LOCK:
+                if _CORE_OWNER is self:
+                    agent_core.WEB_MODE, agent_core.WEB_EVENT_HOOK, agent_core.WEB_PERMISSION_HANDLER = self._previous_hooks
+                    if hasattr(self, "_previous_desktop_hooks"):
+                        (agent_core.DESKTOP_COMPONENT_DISABLED, agent_core.DESKTOP_ARENA_KEY_PROVIDER,
+                         agent_core.DESKTOP_ARENA_REQUEST_GUARD, agent_core.DESKTOP_ARENA_FINISH_HOOK) = self._previous_desktop_hooks
+                    if hasattr(self, "_previous_generation"):
+                        agent_core.DESKTOP_GENERATION_OPTIONS, agent_core.STREAM, agent_core.MAX_ANSWER_TOKENS = self._previous_generation
+                    _CORE_OWNER = None
+        finally:
+            if lifecycle is not None:
+                try:
+                    model_stopped = lifecycle.close(stop_process=stop_local_model) is not False
+                    if stop_local_model and not model_stopped:
+                        detail = getattr(lifecycle, '_last_failure', '')
+                        if not isinstance(detail, str) or not detail:
+                            detail = 'Не удалось подтвердить остановку локального сервера модели за отведённый таймаут; он может продолжить работу.'
+                        self.local_model_shutdown_error = detail
+                except Exception as exc:
+                    model_stopped = False
+                    self.local_model_shutdown_error = (
+                        f'Не удалось остановить принадлежащий Ai-lokai сервер модели ({type(exc).__name__}); '
+                        'он может продолжить работу.')
+        return model_stopped
 
 
 class LocalHTTPServer(ThreadingHTTPServer):
@@ -2798,6 +2869,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                     result = adapter.sessions()
                 elif action == "rename":
                     result = adapter.rename_session(data.get("session_id", ""), data.get("title"))
+                elif action == "archive":
+                    result = adapter.set_session_archived(data.get("session_id", ""), True)
+                elif action == "unarchive":
+                    result = adapter.set_session_archived(data.get("session_id", ""), False)
                 elif action == "delete":
                     result = adapter.delete_session(data.get("session_id", ""))
                 elif action == "create":

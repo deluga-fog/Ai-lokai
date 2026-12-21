@@ -46,6 +46,7 @@ class B21SourceArchiveTests(unittest.TestCase):
         with ZipFile(self.archive_path) as archive:
             shipped = set(archive.namelist())
         required = {
+            'docs/guides/B21_BUILD_RU.md', 'docs/reports/B2_1_STATUS_RU.md',
             'desktop_exe.py', 'desktop_data.py', 'desktop_modules.py', 'arena_ledger.py',
             'b2_launch.py', 'web_app.py',
             'windows_app/build/build_windows.ps1', 'windows_app/build/requirements.txt',

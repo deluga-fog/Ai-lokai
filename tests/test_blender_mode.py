@@ -69,9 +69,9 @@ class BlenderModeTests(unittest.TestCase):
         self.assertEqual(agent._tool_event_status('run_command', 'Действие не выполнено: подтверждение отклонено.'), 'blocked')
 
     def test_tool_is_visible_only_in_blender_mode(self):
-        with mock.patch.object(agent, 'PROMPT_MODE', False), mock.patch.object(agent, 'BLENDER_MODE', True):
+        with mock.patch.object(agent, 'BLENDER_MODE', True):
             self.assertIn('blender', [(x['function']['name']) for x in agent._tools_schema_for_mode()])
-        with mock.patch.object(agent, 'PROMPT_MODE', False), mock.patch.object(agent, 'BLENDER_MODE', False):
+        with mock.patch.object(agent, 'BLENDER_MODE', False):
             self.assertNotIn('blender', [(x['function']['name']) for x in agent._tools_schema_for_mode()])
             self.assertIn('только в режиме Blender', agent.tool_blender({'action': 'python'}, self.root))
 

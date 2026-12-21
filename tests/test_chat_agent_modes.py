@@ -91,7 +91,7 @@ class ChatAgentModePayloadTests(unittest.TestCase):
                             workspace_dir=workspace, session_context=session)
         return session
 
-    def test_chat_payload_is_conversation_only_and_returned_tool_call_is_blocked(self):
+    def test_chat_payload_uses_fixed_chat_prompt_and_returned_tool_call_is_blocked(self):
         png = base64.b64encode(b"\x89PNG\r\n\x1a\nsynthetic-image").decode("ascii")
         messages = [
             {"role": "system", "content": "SECRET AGENT INSTRUCTIONS; run_command; embedded Skills"},
@@ -120,7 +120,10 @@ class ChatAgentModePayloadTests(unittest.TestCase):
             payload = provider.requests[0]
         self.assertNotIn("tools", payload)
         self.assertNotIn("tool_choice", payload)
-        self.assertEqual([item["role"] for item in payload["messages"]], ["user", "assistant", "user"])
+        self.assertEqual([item["role"] for item in payload["messages"]],
+                         ["system", "user", "assistant", "user"])
+        self.assertEqual(payload["messages"][0]["content"], agent.CHAT_SYSTEM_PROMPT)
+        self.assertIn("переключить режим с «Чат» на «Агент»", payload["messages"][0]["content"])
         flattened = json.dumps(payload["messages"], ensure_ascii=False)
         for secret in ("SECRET AGENT INSTRUCTIONS", "run_command", "Skills", "orphan trace", "synthetic output"):
             self.assertNotIn(secret, flattened)
@@ -163,7 +166,9 @@ class ChatAgentModePayloadTests(unittest.TestCase):
             payload = provider.requests[0]
         self.assertNotIn("tools", payload)
         self.assertNotIn("tool_choice", payload)
-        self.assertEqual([message["role"] for message in payload["messages"]], ["user"])
+        self.assertEqual([message["role"] for message in payload["messages"]], ["system", "user"])
+        self.assertEqual(payload["messages"][0]["content"], agent.CHAT_SYSTEM_PROMPT)
+        self.assertNotIn("must be dropped", json.dumps(payload["messages"], ensure_ascii=False))
         self.assertIn("Инструменты и фоновые задачи отключены в режиме Chat", result)
 
     def test_agent_payload_has_only_active_permitted_tools_and_agent_prompt(self):
@@ -356,7 +361,8 @@ class ChatAgentModePayloadTests(unittest.TestCase):
                 payload = provider.requests[0]
                 persisted = json.loads((chats / f"{session['id']}.json").read_text(encoding="utf-8"))
             self.assertNotIn("tools", payload)
-            self.assertEqual([message["role"] for message in payload["messages"]], ["user"])
+            self.assertEqual([message["role"] for message in payload["messages"]], ["system", "user"])
+            self.assertEqual(payload["messages"][0]["content"], agent.CHAT_SYSTEM_PROMPT)
             self.assertEqual(manager.session["interaction_mode"], "Agent")
             self.assertEqual(persisted["interaction_mode"], "Agent")
             self.assertEqual(persisted["ui_details"][-1]["interaction_mode"], "Chat")

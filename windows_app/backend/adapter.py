@@ -134,7 +134,8 @@ class BackendAdapter:
                 sessions.insert(0, {'id': sid, 'title': current.get('title', ''),
                                     'created': current.get('created', ''), 'updated': current.get('updated', ''),
                                     'preview': agent._session_preview(current.get('messages', [])),
-                                    'count': max(0, len(current.get('messages', [])) - 1)})
+                                    'count': max(0, len(current.get('messages', [])) - 1),
+                                    'archived': current.get('archived') is True})
             return _ok(sessions=sessions, session_id=sid)
         return _call(read)
 
@@ -975,6 +976,9 @@ class BackendAdapter:
     def rename_session(self, session_id: str, title: str):
         return _call(lambda: _ok(state=self._manager.rename_session(session_id, title)))
 
+    def set_session_archived(self, session_id: str, archived: bool):
+        return _call(lambda: _ok(state=self._manager.set_session_archived(session_id, archived)))
+
     def delete_session(self, session_id: str):
         return _call(lambda: _ok(state=self._manager.delete_history_session(session_id)))
 
@@ -1022,8 +1026,13 @@ class BackendAdapter:
                     if seq <= after or event.get('session_id') != session_id or event.get('request_id') != request_id:
                         continue
                     if event.get('type') in {'reasoning_delta', 'reasoning_full'}:
-                        # Private model reasoning stays inside the core; Desktop receives
-                        # answer text, tool state, and provider-supplied usage only.
+                        # Only request-scoped provider text is exposed; discard all
+                        # provider-specific metadata and non-text values.
+                        text = event.get('text')
+                        if isinstance(text, str) and text:
+                            selected.append({'sequence': seq, 'type': event['type'],
+                                             'session_id': session_id, 'request_id': request_id,
+                                             'text': text[:24000]})
                         continue
                     clean = dict(event)
                     if clean.get('type') in ('turn_error', 'model_error'):

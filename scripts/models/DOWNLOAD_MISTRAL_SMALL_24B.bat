@@ -1,6 +1,6 @@
 @echo off
 setlocal
-cd /d "%~dp0"
+cd /d "%~dp0..\.."
 title Download Mistral Small 3.2 24B
 if not exist models mkdir models
 set "FILE=models\Mistral-Small-3.2-24B-Instruct-2506-Q4_K_M.gguf"

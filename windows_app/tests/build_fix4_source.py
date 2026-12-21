@@ -9,7 +9,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_NAME = "FIX4_SOURCE_MANIFEST.json"
 FILES = (
-    "FIX4_BUILD_RU.md",
+    "docs/reports/FIX4_BUILD_RU.md",
     "desktop_exe.py", "desktop_data.py", "desktop_telemetry.py", "windows_gpu_counters.py",
     "b2_launch.py", "agent.py", "web_app.py", "desktop_modules.py", "arena_ledger.py",
     "windows_app/tests/verify_fix4_011.py",
@@ -106,7 +106,7 @@ def build_archive(destination: Path) -> tuple[Path, tuple[str, ...]]:
 
 
 def main() -> None:
-    destination, files = build_archive(ROOT / "FIX4_BUILD_SOURCE.zip")
+    destination, files = build_archive(ROOT / "artifacts" / "archives" / "FIX4_BUILD_SOURCE.zip")
     print(f"{destination}: {len(files)} files")
 
 

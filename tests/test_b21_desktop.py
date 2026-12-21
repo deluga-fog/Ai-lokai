@@ -241,11 +241,139 @@ class B21Tests(unittest.TestCase):
         manager, server = backend.manager, backend.server
         backend.close()
         manager.begin_shutdown.assert_called_once_with(server)
-        manager.close.assert_called_once()
+        manager.close.assert_called_once_with(stop_local_model=True)
         server.server_close.assert_called_once()
         web.agent_core._release_agent_instance.assert_called_once()
         backend.close()
         web.agent_core._release_agent_instance.assert_called_once()
+
+    def test_close_confirmation_is_skipped_without_a_live_owned_server(self):
+        backend = desktop_exe.DesktopBackend(mock.Mock())
+        with mock.patch.object(desktop_exe, '_confirm_stop_local_model_server') as prompt:
+            self.assertTrue(desktop_exe._confirm_close_if_owned_server_running(backend))
+            prompt.assert_not_called()
+
+        backend.manager = mock.Mock()
+        backend.manager.local_model_lifecycle = mock.Mock()
+        backend.manager.local_model_lifecycle.is_owned_process_running.return_value = False
+        with mock.patch.object(desktop_exe, '_confirm_stop_local_model_server') as prompt:
+            self.assertTrue(desktop_exe._confirm_close_if_owned_server_running(backend))
+            prompt.assert_not_called()
+
+        backend.manager.local_model_lifecycle.is_owned_process_running.return_value = True
+        with mock.patch.object(desktop_exe, '_confirm_stop_local_model_server', return_value=False) as prompt:
+            self.assertFalse(desktop_exe._confirm_close_if_owned_server_running(backend))
+            prompt.assert_called_once_with()
+
+    def test_close_can_leave_model_server_running_while_desktop_backend_stops(self):
+        web = mock.Mock()
+        backend = desktop_exe.DesktopBackend(web)
+        backend.manager = mock.Mock()
+        backend.server = mock.Mock()
+        backend.thread = mock.Mock()
+        manager, server = backend.manager, backend.server
+        backend.close(stop_local_model=False)
+        manager.begin_shutdown.assert_called_once_with(server)
+        manager.close.assert_called_once_with(stop_local_model=False)
+        server.server_close.assert_called_once()
+
+    def test_close_exposes_model_server_shutdown_failure_for_user_warning(self):
+        web = mock.Mock()
+        backend = desktop_exe.DesktopBackend(web)
+        backend.manager = mock.Mock()
+        manager = backend.manager
+        manager.close.return_value = False
+        manager.local_model_shutdown_error = 'KoboldCpp не остановился за 8 секунд.'
+        backend.server = mock.Mock()
+        self.assertFalse(backend.close(stop_local_model=True))
+        self.assertEqual(backend.close_error, 'KoboldCpp не остановился за 8 секунд.')
+        manager.close.assert_called_once_with(stop_local_model=True)
+
+    def test_web_manager_passes_the_close_choice_to_its_model_lifecycle(self):
+        for stop_local_model in (True, False):
+            with self.subTest(stop_local_model=stop_local_model):
+                manager = object.__new__(web_app.WebManager)
+                manager.lock = threading.RLock()
+                manager.closed = False
+                manager.busy = False
+                manager.turn_thread = None
+                manager.restart_exit = False
+                manager.permission_condition = threading.Condition()
+                manager.pending_permissions = {}
+                manager.session = {}
+                manager.local_model_lifecycle = mock.Mock()
+                manager.local_model_lifecycle.close.return_value = not stop_local_model
+                with mock.patch.object(web_app.agent_core, 'save_session'):
+                    with mock.patch.object(web_app.agent_core, '_set_agent_activity'):
+                        with mock.patch.object(web_app, '_CORE_OWNER', None):
+                            result = manager.close(stop_local_model=stop_local_model)
+                manager.local_model_lifecycle.close.assert_called_once_with(
+                    stop_process=stop_local_model)
+                self.assertEqual(result, not stop_local_model)
+                if stop_local_model:
+                    self.assertIn('таймаут', manager.local_model_shutdown_error)
+
+    def test_close_prompt_defaults_to_yes_and_arrows_switch_current_choice(self):
+        self.assertEqual(desktop_exe._IDYES, 6)
+        self.assertEqual(desktop_exe._arrow_confirmation_target(
+            desktop_exe._IDYES, desktop_exe._VK_RIGHT), desktop_exe._IDNO)
+        self.assertEqual(desktop_exe._arrow_confirmation_target(
+            desktop_exe._IDYES, desktop_exe._VK_DOWN), desktop_exe._IDNO)
+        self.assertEqual(desktop_exe._arrow_confirmation_target(
+            desktop_exe._IDNO, desktop_exe._VK_LEFT), desktop_exe._IDYES)
+        self.assertEqual(desktop_exe._arrow_confirmation_target(
+            desktop_exe._IDNO, desktop_exe._VK_UP), desktop_exe._IDYES)
+        self.assertIsNone(desktop_exe._arrow_confirmation_target(
+            desktop_exe._IDNO, 0x0D), 'Enter is handled by the button currently marked default')
+
+        focus_api = mock.Mock()
+        focus_api.GetDlgItem.side_effect = lambda _dialog, button: {
+            desktop_exe._IDYES: 101, desktop_exe._IDNO: 102}[button]
+        focus_api.GetFocus.return_value = 101
+        self.assertTrue(desktop_exe._move_confirmation_focus(
+            focus_api, 100, desktop_exe._VK_RIGHT))
+        focus_api.SendMessageW.assert_called_once_with(
+            100, desktop_exe._DM_SETDEFID, desktop_exe._IDNO, 0)
+        focus_api.SetFocus.assert_called_once_with(102)
+        focus_api.reset_mock()
+        focus_api.GetFocus.return_value = 102
+        self.assertTrue(desktop_exe._move_confirmation_focus(
+            focus_api, 100, desktop_exe._VK_LEFT))
+        focus_api.SendMessageW.assert_called_once_with(
+            100, desktop_exe._DM_SETDEFID, desktop_exe._IDYES, 0)
+        focus_api.SetFocus.assert_called_once_with(101)
+        focus_api.reset_mock()
+        self.assertFalse(desktop_exe._move_confirmation_focus(
+            focus_api, 100, 0x0D), 'Enter confirms the currently selected default button')
+        focus_api.SendMessageW.assert_not_called()
+
+        user32, kernel32 = mock.Mock(), mock.Mock()
+        user32.SetWindowsHookExW.return_value = None
+        user32.MessageBoxW.return_value = desktop_exe._IDNO
+        result = desktop_exe._native_yes_no_dialog(
+            'prompt', 'title', user32=user32, kernel32=kernel32)
+        self.assertEqual(result, desktop_exe._IDNO)
+        flags = user32.MessageBoxW.call_args.args[3]
+        self.assertTrue(flags & desktop_exe._MB_YESNO)
+        self.assertTrue(flags & desktop_exe._MB_ICONQUESTION)
+        self.assertEqual(flags & 0x0003, desktop_exe._MB_DEFBUTTON1)
+        self.assertEqual(user32.SetWindowsHookExW.call_args.args[0], desktop_exe._WH_MSGFILTER)
+
+    def test_close_confirmation_preserves_only_explicit_no(self):
+        with mock.patch.object(desktop_exe.os, 'name', 'nt'):
+            with mock.patch.object(desktop_exe, '_native_yes_no_dialog',
+                                   return_value=desktop_exe._IDNO) as dialog:
+                self.assertFalse(desktop_exe._confirm_stop_local_model_server())
+                self.assertIn('Нет — закрыть окно', dialog.call_args.args[0])
+        with mock.patch.object(desktop_exe.os, 'name', 'nt'):
+            with mock.patch.object(desktop_exe, '_native_yes_no_dialog',
+                                   return_value=desktop_exe._IDYES):
+                self.assertTrue(desktop_exe._confirm_stop_local_model_server())
+        with mock.patch.object(desktop_exe.os, 'name', 'nt'):
+            with mock.patch.object(desktop_exe, '_native_yes_no_dialog',
+                                   side_effect=OSError('dialog')):
+                with mock.patch.object(desktop_exe, '_message'):
+                    self.assertTrue(desktop_exe._confirm_stop_local_model_server())
 
     def test_duplicate_windows_mutex_is_rejected_and_handle_closed(self):
         kernel = mock.Mock()

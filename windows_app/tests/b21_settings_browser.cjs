@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { attachBrowserDiagnostics } = require('./browser_diagnostics.cjs');
+const { attachBrowserDiagnostics, waitForCspCompatibleFunction } = require('./browser_diagnostics.cjs');
 const { chromium } = require('playwright-core');
 (async () => {
  const browser = await chromium.launchPersistentContext(process.env.B21_PROFILE, {executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox'],headless:true});
@@ -48,14 +48,14 @@ const { chromium } = require('playwright-core');
    await page.locator('#live-workspace [name=root]').fill(process.env.B21_WORKSPACE);
    let workForm = await page.locator('#live-workspace').elementHandle();
    await page.locator('#live-workspace [type=submit]').click();
-   await page.waitForFunction(el => !el.isConnected, workForm);
+   await waitForCspCompatibleFunction(page, el => !el.isConnected, workForm);
    await page.locator('[data-settings-tab=connection]').click();
    await page.locator('#live-connection [name=model]').fill('synthetic-other-model');
    let oldForm = await page.locator('#live-connection').elementHandle();
    let localModelConsent = '';
    page.once('dialog', async dialog => { localModelConsent=dialog.message(); await dialog.accept(); });
    await page.locator('#live-connection [type=submit]').click();
-   await page.waitForFunction(el => !el.isConnected, oldForm);
+   await waitForCspCompatibleFunction(page, el => !el.isConnected, oldForm);
    assert(localModelConsent.includes('не загружает, не останавливает и не перезапускает KoboldCpp'));
    await page.locator('[data-settings-tab=generation]').click();
    assert.equal(await page.locator('#live-generation [name=temperature]').inputValue(), '0.3');
@@ -74,12 +74,12 @@ const { chromium } = require('playwright-core');
    await page.locator('#live-generation [name=stream]').uncheck();
    oldForm = await page.locator('#live-generation').elementHandle();
    await page.locator('#live-generation button').click();
-   await page.waitForFunction(el => !el.isConnected, oldForm);
+   await waitForCspCompatibleFunction(page, el => !el.isConnected, oldForm);
    await page.locator('[data-settings-tab=workspace]').click();
    await page.locator('#live-components [name=web]').uncheck();
    oldForm = await page.locator('#live-components').elementHandle();
    await page.locator('#live-components button').click();
-   await page.waitForFunction(el => !el.isConnected, oldForm);
+   await waitForCspCompatibleFunction(page, el => !el.isConnected, oldForm);
    assert.equal(await page.locator('#live-components [name=web]').isChecked(),false);
   } else {
    assert.equal(await page.locator('[data-setting=scale]').inputValue(),'115');
@@ -99,7 +99,7 @@ const { chromium } = require('playwright-core');
   }
   await page.locator('[data-page=chat]').click();
   await page.locator('#b1-interaction-mode').selectOption('Agent');
-  await page.waitForFunction(() => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
     && document.querySelector('#b1-interaction-mode')?.disabled === false);
   if (process.env.B21_PHASE !== 'first') await page.getByText('settings synthetic response', {exact:false}).last().waitFor();
   const normalDraft = 'settings '+process.env.B21_PHASE;
@@ -109,7 +109,7 @@ const { chromium } = require('playwright-core');
     'Shift+Enter inserts a newline in the normal ChatBar editor');
   await page.locator('#b1-prompt').press('Enter');
   await page.getByText('settings synthetic response', {exact:false}).last().waitFor();
-  await page.waitForFunction(() => !document.querySelector('#b1-send').disabled);
+  await waitForCspCompatibleFunction(page, () => !document.querySelector('#b1-send').disabled);
   if (process.env.B21_PHASE !== 'first') {
    await page.locator('[data-page=settings]').click();
    await page.locator('[data-settings-tab=generation]').click();
@@ -118,14 +118,14 @@ const { chromium } = require('playwright-core');
    await page.locator('#live-generation [name=stream]').check();
    const oldForm = await page.locator('#live-generation').elementHandle();
    await page.locator('#live-generation button').click();
-   await page.waitForFunction(el => !el.isConnected, oldForm);
+   await waitForCspCompatibleFunction(page, el => !el.isConnected, oldForm);
    await page.locator('[data-page=chat]').click();
    await page.locator('#b1-prompt').fill('settings stream');
    await page.locator('#b1-prompt').press('Control+Enter');
    await page.getByText('stream synthetic response', {exact:false}).last().waitFor();
-   await page.waitForFunction(() => !document.querySelector('#b1-new').disabled);
+   await waitForCspCompatibleFunction(page, () => !document.querySelector('#b1-new').disabled);
    await page.locator('#b1-new').click();
-   await page.waitForFunction(async root => {
+   await waitForCspCompatibleFunction(page, async root => {
      const csrf = document.querySelector('meta[name=b1-csrf]').content;
      const response = await fetch('/api/b1',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({action:'state'})});
      const data = await response.json(); return data?.state?.workspace_dir?.startsWith(root + '/');
@@ -136,13 +136,13 @@ const { chromium } = require('playwright-core');
    assert.equal(await page.locator('#b1-new').isDisabled(), true);
    await page.locator('#b1-prompt').fill('attachment synthetic');
    await page.locator('#b1-prompt').press('Control+Enter');
-   await page.waitForFunction(() => !document.querySelector('#b1-send').disabled);
+   await waitForCspCompatibleFunction(page, () => !document.querySelector('#b1-send').disabled);
    await page.locator('#b1-saved-files').locator('text=notes.txt').waitFor({state:'attached'});
    let calls = 0;
    await page.route('**/api/b1-upload', async route => { calls++; await route.fetch(); await route.abort(); });
    await page.locator('#b1-file').setInputFiles({name:'uncertain.txt', mimeType:'text/plain', buffer:Buffer.from('unknown outcome')});
    await page.locator('#b1-ack').waitFor();
-   await page.waitForFunction(() => !document.querySelector('#b1-ack').disabled);
+   await waitForCspCompatibleFunction(page, () => !document.querySelector('#b1-ack').disabled);
    assert.equal(calls, 1);
    await page.locator('#b1-ack').click();
    await page.unroute('**/api/b1-upload');

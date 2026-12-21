@@ -21,14 +21,9 @@ export const modules = [
     description: "Сцены, анализ и рендер",
   },
   {
-    id: "images",
-    name: "Генерация изображений",
-    description: "Управление моделями изображений · возможный будущий модуль",
-  },
-  {
     id: "vision",
-    name: "Компьютерное зрение",
-    description: "Распознавание и разметка · возможный будущий модуль",
+    name: "Анализ изображений",
+    description: "Передача входных изображений совместимой vision-модели",
   },
   {
     id: "voice",
@@ -45,8 +40,7 @@ export const profiles = {
   ordinary: { label: "Обычный пользователь", ids: ["cloud"] },
   local: { label: "Локальный ИИ", ids: ["local", "vision"] },
   coding: { label: "Программист", ids: ["coding"] },
-  artist: { label: "3D-художник", ids: ["blender", "images", "vision"] },
-  images: { label: "Генерация изображений", ids: ["images"] },
+  artist: { label: "3D-художник", ids: ["blender", "vision"] },
   full: { label: "Полная установка", ids: modules.map((m) => m.id) },
   custom: { label: "Выборочная установка", ids: null },
 };

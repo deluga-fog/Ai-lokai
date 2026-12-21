@@ -399,7 +399,7 @@ class WorkspaceAutoActionTests(unittest.TestCase):
         xml = '<tool_call><function=write_file><parameter=path>x</parameter><parameter=content>  a\n</parameter></function></tool_call>'
         self.assertEqual(agent.parse_tool_call(xml)["args"]["content"], "  a\n")
 
-    def test_web_tool_emits_file_change_and_prompt_only_mode_blocks_it(self):
+    def test_web_tool_emits_file_change(self):
         events = []
         with mock.patch.object(agent, "WEB_MODE", True), \
              mock.patch.object(agent, "WEB_EVENT_HOOK", side_effect=lambda event: events.append(event)), \
@@ -411,11 +411,6 @@ class WorkspaceAutoActionTests(unittest.TestCase):
         changes = [x for x in events if x.get("type") == "file_changes"]
         self.assertTrue(changes)
         self.assertEqual(changes[0]["files"][0]["path"], "web.txt")
-        with mock.patch.object(agent, "PROMPT_MODE", True):
-            result = agent.run_tool({"name": "write_file", "args": {"path": "blocked.txt", "content": "x"}},
-                                    False, self.workspace)
-        self.assertIn("отключены", result)
-        self.assertFalse((self.workspace / "blocked.txt").exists())
 
     def test_bad_arguments_do_not_create_files(self):
         calls = [

@@ -810,21 +810,59 @@ async function mountLiveProjects() {
   } catch (_) { if (target?.isConnected) target.textContent = 'Не удалось загрузить политики.'; }
 }
 function liveHistoryPage() {
-  return `<section class="section-screen live-history"><h1>История чатов</h1><p>Полный архив. Поиск по названию и краткому описанию; удаление записи не удаляет файлы рабочей папки.</p><div class="section-toolbar"><input id="live-history-search" placeholder="Поиск в истории" aria-label="Поиск в истории"></div><div id="live-history-list" role="status">Загрузка истории…</div></section>`;
+  return `<section class="section-screen live-history">
+    <h1>История чатов</h1>
+    <p>Поиск по названию и описанию. Архивированные чаты хранят полную историю; удаление записи не удаляет файлы рабочей папки.</p>
+    <div class="section-toolbar"><input id="live-history-search" placeholder="Поиск в истории" aria-label="Поиск в истории"></div>
+    <section aria-labelledby="live-history-heading"><h2 id="live-history-heading">Чаты</h2>
+      <div id="live-history-list" role="status">Загрузка истории…</div>
+    </section>
+    <section class="live-history-archive" aria-labelledby="live-history-archive-heading">
+      <h2 id="live-history-archive-heading">Архив чатов</h2>
+      <div id="live-history-archive" role="status">Загрузка архива…</div>
+    </section>
+  </section>`;
 }
 async function mountLiveHistory() {
   const target = document.getElementById('live-history-list');
+  const archiveTarget = document.getElementById('live-history-archive');
   try {
     const {sessions, session_id} = await listLiveSessions();
-    if (!target?.isConnected) return;
+    if (!target?.isConnected || !archiveTarget?.isConnected) return;
     const search = document.getElementById('live-history-search');
+    const entry = (session, archived) => {
+      const title = session.title || session.preview || 'Новый чат';
+      const action = archived ? 'unarchive' : 'archive';
+      const actionLabel = archived ? 'Вернуть в чаты' : 'Архивировать';
+      const current = String(session.id) === String(session_id) ? ' · текущий' : '';
+      return `<section class="settings-card history-entry" data-archived="${archived}">
+        <div><h3>${escapeHtml(title)}</h3><p>${escapeHtml(session.preview || '')}</p>
+          <small>${escapeHtml(session.updated || session.created || '')} · ${escapeHtml(session.count || 0)} сообщ.${current}</small></div>
+        <div class="history-actions">
+          <button type="button" data-history-action="open" data-session-id="${escapeHtml(session.id)}">Открыть</button>
+          <button type="button" data-history-action="rename" data-session-id="${escapeHtml(session.id)}" data-title="${escapeHtml(session.title || '')}">Переименовать</button>
+          <button type="button" data-history-action="${action}" data-session-id="${escapeHtml(session.id)}">${actionLabel}</button>
+          <button type="button" data-history-action="delete" data-session-id="${escapeHtml(session.id)}">Удалить запись</button>
+        </div>
+      </section>`;
+    };
     const paint = () => {
       const query = search.value.trim().toLocaleLowerCase();
-      const filtered = sessions.filter(s => [s.title,s.preview,s.id].some(v => String(v || '').toLocaleLowerCase().includes(query)));
-      target.innerHTML = filtered.map(s => `<section class="settings-card history-entry"><div><h2>${escapeHtml(s.title || s.preview || 'Новый чат')}</h2><p>${escapeHtml(s.preview || '')}</p><small>${escapeHtml(s.updated || s.created || '')} · ${escapeHtml(s.count || 0)} сообщ. ${s.id === session_id ? '· текущий' : ''}</small></div><div class="history-actions"><button type="button" data-history-action="open" data-session-id="${escapeHtml(s.id)}">Открыть</button><button type="button" data-history-action="rename" data-session-id="${escapeHtml(s.id)}" data-title="${escapeHtml(s.title || '')}">Переименовать</button><button type="button" data-history-action="delete" data-session-id="${escapeHtml(s.id)}">Удалить запись</button></div></section>`).join('') || '<p>Чаты не найдены.</p>';
+      const filtered = sessions.filter(session =>
+        [session.title, session.preview, session.id].some(value =>
+          String(value || '').toLocaleLowerCase().includes(query)));
+      const recent = filtered.filter(session => session.archived !== true);
+      const archived = filtered.filter(session => session.archived === true);
+      target.innerHTML = recent.map(session => entry(session, false)).join('') || '<p>Чаты не найдены.</p>';
+      archiveTarget.innerHTML = archived.map(session => entry(session, true)).join('') || '<p>Архив пуст.</p>';
     };
-    search.addEventListener('input', paint); paint();
-  } catch (_) { if (target?.isConnected) target.textContent = 'Не удалось получить историю. Проверьте связь с ядром и откройте раздел снова.'; }
+    search.addEventListener('input', paint);
+    paint();
+  } catch (_) {
+    const message = 'Не удалось получить историю. Проверьте связь с ядром и откройте раздел снова.';
+    if (target?.isConnected) target.textContent = message;
+    if (archiveTarget?.isConnected) archiveTarget.textContent = message;
+  }
 }
 function liveDictionaryCard() {
   const module = liveDictionaryStatus;

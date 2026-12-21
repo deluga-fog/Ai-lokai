@@ -23,6 +23,145 @@ def _message(text):
         print(text, file=sys.stderr)
 
 
+_IDYES = 6
+_IDNO = 7
+_MB_YESNO = 0x00000004
+_MB_ICONQUESTION = 0x00000020
+_MB_DEFBUTTON1 = 0x00000000
+_MB_SETFOREGROUND = 0x00010000
+_STOP_SERVER_DIALOG_TITLE = 'Ai-lokai'
+_STOP_SERVER_DIALOG_TEXT = (
+    'Завершить работу сервера?\n\n'
+    'Да — остановить сервер, запущенный этим экземпляром.\n'
+    'Нет — закрыть окно, оставив этот сервер работать.\n'
+    'Внешние и неидентифицированные серверы не завершаются.'
+)
+_WM_KEYDOWN = 0x0100
+_WM_USER = 0x0400
+_DM_SETDEFID = _WM_USER + 1
+_MSGF_DIALOGBOX = 0
+_WH_MSGFILTER = -1
+_GA_ROOT = 2
+_VK_LEFT, _VK_UP, _VK_RIGHT, _VK_DOWN = 0x25, 0x26, 0x27, 0x28
+_ARROW_KEYS = frozenset((_VK_LEFT, _VK_UP, _VK_RIGHT, _VK_DOWN))
+
+
+def _arrow_confirmation_target(current_button: int, key: int) -> int | None:
+    """Return the opposite Yes/No button for an arrow; other keys pass through."""
+    if key not in _ARROW_KEYS:
+        return None
+    return _IDNO if current_button != _IDNO else _IDYES
+
+
+def _move_confirmation_focus(user32, dialog, key: int) -> bool:
+    yes_button = user32.GetDlgItem(dialog, _IDYES)
+    no_button = user32.GetDlgItem(dialog, _IDNO)
+    if not yes_button or not no_button:
+        return False
+    current_id = _IDNO if user32.GetFocus() == no_button else _IDYES
+    target_id = _arrow_confirmation_target(current_id, key)
+    if target_id is None:
+        return False
+    target = no_button if target_id == _IDNO else yes_button
+    # Changing focus alone does not change a message box's Enter action.
+    user32.SendMessageW(dialog, _DM_SETDEFID, target_id, 0)
+    user32.SetFocus(target)
+    return True
+
+
+def _native_yes_no_dialog(message: str, title: str, *, user32=None, kernel32=None) -> int:
+    """Show a default-Yes Win32 message box; arrow keys move its default to the other choice."""
+    if user32 is None or kernel32 is None:
+        windll = ctypes.windll
+        user32 = windll.user32 if user32 is None else user32
+        kernel32 = windll.kernel32 if kernel32 is None else kernel32
+
+    hook_callback_type = getattr(ctypes, 'WINFUNCTYPE', ctypes.CFUNCTYPE)(
+        ctypes.c_ssize_t, ctypes.c_int, ctypes.c_size_t, ctypes.c_ssize_t)
+
+    class WinPoint(ctypes.Structure):
+        _fields_ = [('x', ctypes.c_long), ('y', ctypes.c_long)]
+
+    class WinMessage(ctypes.Structure):
+        _fields_ = [('hwnd', ctypes.c_void_p), ('message', ctypes.c_uint),
+                    ('wParam', ctypes.c_size_t), ('lParam', ctypes.c_ssize_t),
+                    ('time', ctypes.c_uint), ('pt', WinPoint)]
+
+    user32.MessageBoxW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p,
+                                   ctypes.c_wchar_p, ctypes.c_uint]
+    user32.MessageBoxW.restype = ctypes.c_int
+    user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+    user32.FindWindowW.restype = ctypes.c_void_p
+    user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    user32.GetAncestor.restype = ctypes.c_void_p
+    user32.GetDlgItem.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    user32.GetDlgItem.restype = ctypes.c_void_p
+    user32.GetFocus.argtypes = []
+    user32.GetFocus.restype = ctypes.c_void_p
+    user32.SetFocus.argtypes = [ctypes.c_void_p]
+    user32.SetFocus.restype = ctypes.c_void_p
+    user32.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint,
+                                    ctypes.c_size_t, ctypes.c_ssize_t]
+    user32.SendMessageW.restype = ctypes.c_ssize_t
+    user32.SetWindowsHookExW.argtypes = [ctypes.c_int, hook_callback_type,
+                                         ctypes.c_void_p, ctypes.c_uint]
+    user32.SetWindowsHookExW.restype = ctypes.c_void_p
+    user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int,
+                                      ctypes.c_size_t, ctypes.c_ssize_t]
+    user32.CallNextHookEx.restype = ctypes.c_ssize_t
+    user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+    user32.UnhookWindowsHookEx.restype = ctypes.c_int
+    kernel32.GetCurrentThreadId.argtypes = []
+    kernel32.GetCurrentThreadId.restype = ctypes.c_uint
+
+    hook_handle = None
+
+    @hook_callback_type
+    def filter_dialog_keys(code, message_kind, message_pointer):
+        if code >= 0 and message_kind == _MSGF_DIALOGBOX and message_pointer:
+            native_message = ctypes.cast(
+                ctypes.c_void_p(message_pointer), ctypes.POINTER(WinMessage)).contents
+            if (native_message.message == _WM_KEYDOWN
+                    and native_message.wParam in _ARROW_KEYS
+                    and not (native_message.lParam & (1 << 30))):
+                dialog = user32.FindWindowW(None, title)
+                root = user32.GetAncestor(native_message.hwnd, _GA_ROOT)
+                if dialog and root == dialog and _move_confirmation_focus(
+                        user32, dialog, native_message.wParam):
+                    return 1
+        return user32.CallNextHookEx(hook_handle, code, message_kind, message_pointer)
+
+    hook_handle = user32.SetWindowsHookExW(
+        _WH_MSGFILTER, filter_dialog_keys, None, kernel32.GetCurrentThreadId())
+    flags = _MB_YESNO | _MB_ICONQUESTION | _MB_DEFBUTTON1 | _MB_SETFOREGROUND
+    try:
+        return user32.MessageBoxW(None, message, title, flags)
+    finally:
+        if hook_handle:
+            user32.UnhookWindowsHookEx(hook_handle)
+
+
+def _confirm_stop_local_model_server() -> bool:
+    """Ask before closing; failed prompts fail safe to stopping our owned child."""
+    if os.name != 'nt':
+        return True
+    try:
+        result = _native_yes_no_dialog(_STOP_SERVER_DIALOG_TEXT, _STOP_SERVER_DIALOG_TITLE)
+    except Exception as exc:
+        _message(f'Не удалось показать подтверждение закрытия ({type(exc).__name__}); '
+                 'будет остановлен только сервер, запущенный этим экземпляром Ai-lokai.')
+        return True
+    # Only an explicit No preserves the server; errors/other results keep Yes as the safe default.
+    return result != _IDNO
+
+
+def _confirm_close_if_owned_server_running(backend) -> bool:
+    """Avoid prompting for external servers or when this Desktop owns no live child."""
+    if backend is None or not backend.has_running_owned_model_server():
+        return True
+    return _confirm_stop_local_model_server()
+
+
 def claim_mutex():
     kernel = ctypes.windll.kernel32
     kernel.CreateMutexW.restype = ctypes.c_void_p
@@ -118,6 +257,7 @@ class DesktopBackend:
         self.manager = None
         self.thread = None
         self.claimed = False
+        self.close_error = None
 
     def start(self):
         core = self.web.agent_core
@@ -145,23 +285,61 @@ class DesktopBackend:
             self.close()
             raise
 
-    def close(self):
-        if self.manager is not None:
+    def has_running_owned_model_server(self) -> bool:
+        manager = self.manager
+        lifecycle = getattr(manager, 'local_model_lifecycle', None) if manager is not None else None
+        if lifecycle is None:
+            return False
+        try:
+            return bool(lifecycle.is_owned_process_running())
+        except Exception:
+            # When ownership cannot be inspected, ask rather than silently stopping a possible child.
+            return True
+
+    def close(self, *, stop_local_model: bool = True) -> bool:
+        """Stop this Desktop's HTTP runtime and optionally its owned model server."""
+        manager = self.manager
+        if manager is not None:
             if self.server is not None:
-                self.manager.begin_shutdown(self.server)
+                try:
+                    manager.begin_shutdown(self.server)
+                except Exception:
+                    self.close_error = self.close_error or 'Не удалось штатно отправить сигнал закрытия HTTP runtime Desktop.'
                 if self.thread is not None:
-                    self.thread.join(timeout=5)
-            self.manager.close()
-            self.manager = None
+                    try:
+                        self.thread.join(timeout=5)
+                    except Exception:
+                        self.close_error = self.close_error or 'Не удалось дождаться потока HTTP runtime Desktop.'
+            try:
+                model_stopped = manager.close(stop_local_model=stop_local_model)
+                if stop_local_model and model_stopped is False:
+                    self.close_error = (getattr(manager, 'local_model_shutdown_error', None)
+                                        or 'Не удалось подтвердить остановку локального сервера модели; он может продолжить работу.')
+            except Exception as exc:
+                self.close_error = self.close_error or (
+                    f'Не удалось корректно закрыть backend Desktop ({type(exc).__name__}); '
+                    'локальный сервер модели может продолжить работу.')
+            finally:
+                self.manager = None
         if self.server is not None:
-            self.server.server_close()
+            try:
+                self.server.server_close()
+            except Exception:
+                self.close_error = self.close_error or 'Не удалось закрыть HTTP-сокет Desktop.'
             self.server = None
         if self.thread is not None:
-            self.thread.join(timeout=5)
+            try:
+                self.thread.join(timeout=5)
+            except Exception:
+                self.close_error = self.close_error or 'Не удалось дождаться потока HTTP runtime Desktop.'
             self.thread = None
         if self.claimed:
-            self.web.agent_core._release_agent_instance()
+            try:
+                self.web.agent_core._release_agent_instance()
+            except Exception:
+                self.close_error = self.close_error or 'Не удалось освободить блокировку ядра Ai-lokai.'
             self.claimed = False
+        return self.close_error is None
 
 
 def _geometry(path):
@@ -185,6 +363,7 @@ def main():
         return 1
     mutex = None
     backend = None
+    stop_local_model = True
     try:
         mutex = claim_mutex()
         root = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent
@@ -218,17 +397,26 @@ def main():
                 geometry.write_text(json.dumps({'x':window.x, 'y':window.y, 'width':window.width, 'height':window.height}), encoding='utf-8')
             except (OSError, TypeError, ValueError):
                 pass
-        window.events.closing += save_window
+        def confirm_close():
+            nonlocal stop_local_model
+            save_window()
+            stop_local_model = _confirm_close_if_owned_server_running(backend)
+            return True
+
+        window.events.closing += confirm_close
         webview.start(gui='edgechromium', private_mode=False, storage_path=str(data / 'webview'))
         return 0
     except Exception as exc:
         _message(f'Не удалось запустить Desktop: {exc}\nПроверьте WebView2, доступ к папке и порт 18765.')
         return 1
     finally:
-        if backend is not None:
-            backend.close()
-        if mutex:
-            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(mutex))
+        try:
+            if backend is not None and not backend.close(stop_local_model=stop_local_model):
+                _message(backend.close_error or
+                         'Не удалось подтвердить остановку принадлежащего Ai-lokai сервера; он может продолжить работу.')
+        finally:
+            if mutex:
+                ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(mutex))
 
 
 if __name__ == '__main__':

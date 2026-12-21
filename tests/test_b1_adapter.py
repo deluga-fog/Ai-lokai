@@ -89,6 +89,47 @@ class AdapterTests(unittest.TestCase):
         self.assertTrue(self.adapter.select_session(other)['ok'])
         self.assertEqual(agent.load_session(other)['title'], 'Второй')
 
+    def test_archiving_persists_metadata_and_keeps_the_full_chat_history(self):
+        session_id = self.adapter.state()['state']['session_id']
+        workspace = Path(self.manager.session['cwd'])
+        (workspace / 'archive-keeps-workspace.txt').write_text('keep', encoding='utf-8')
+        messages = [
+            {'role':'user','content':'first archived question'},
+            {'role':'assistant','content':'first archived answer'},
+            {'role':'user','content':'second archived question'},
+            {'role':'assistant','content':'second archived answer'},
+        ]
+        self.manager.session['title'] = 'Archive persistence fixture'
+        self.manager.session['messages'].extend(messages)
+        self.assertTrue(agent.save_session(self.manager.session))
+
+        archived = self.adapter.set_session_archived(session_id, True)
+        self.assertTrue(archived['ok'], archived)
+        metadata = next(item for item in self.adapter.sessions()['sessions'] if item['id'] == session_id)
+        self.assertTrue(metadata['archived'])
+        reloaded = agent.load_session(session_id)
+        self.assertTrue(reloaded['archived'], 'archive state must survive a fresh disk load')
+        self.assertEqual([message for message in reloaded['messages'] if message.get('role') != 'system'], messages,
+                         'archiving must preserve every user and assistant message in order')
+        self.assertEqual((workspace / 'archive-keeps-workspace.txt').read_text(encoding='utf-8'), 'keep',
+                         'archiving must not delete or move the chat workspace')
+        stored = json.loads((agent.chat_dir() / f'{session_id}.json').read_text(encoding='utf-8'))
+        self.assertIs(stored['archived'], True)
+
+        self.assertTrue(self.adapter.set_session_archived(session_id, False)['ok'])
+        metadata = next(item for item in self.adapter.sessions()['sessions'] if item['id'] == session_id)
+        self.assertFalse(metadata['archived'])
+        self.assertFalse(agent.load_session(session_id).get('archived', False))
+
+        empty_id = self.adapter.create_session()['state']['session_id']
+        empty_path = agent.chat_dir() / f'{empty_id}.json'
+        self.assertFalse(empty_path.exists(), 'a fresh empty chat is not persisted before archive')
+        self.assertTrue(self.adapter.set_session_archived(empty_id, True)['ok'])
+        self.assertTrue(empty_path.exists(), 'archiving an otherwise empty chat must persist its status')
+        self.assertTrue(agent.load_session(empty_id)['archived'])
+        next_id = self.adapter.create_session()['state']['session_id']
+        self.assertNotEqual(next_id, empty_id, 'a new empty chat must not recycle an archived empty chat')
+
     def test_workspace_browser_is_read_only_scoped_bounded_and_skips_sensitive_paths(self):
         sid = self.adapter.state()['state']['session_id']
         workspace = Path(self.manager.session['cwd'])
@@ -412,7 +453,6 @@ class AdapterTests(unittest.TestCase):
             observed.append((prompt, schemas, direct))
             return 'synthetic final answer'
         with mock.patch.object(agent, 'BLENDER_MODE', True), \
-             mock.patch.object(agent, 'PROMPT_MODE', False), \
              mock.patch.object(agent, '_blender_component_present', return_value=True), \
              mock.patch.object(agent, 'call_model', side_effect=model), \
              mock.patch.object(agent, '_load_blender_component') as loader:
@@ -438,7 +478,6 @@ class AdapterTests(unittest.TestCase):
 
     def test_invalid_session_restrictions_fail_closed_and_do_not_modify_globals(self):
         with mock.patch.object(agent, 'BLENDER_MODE', True), \
-             mock.patch.object(agent, 'PROMPT_MODE', False), \
              mock.patch.object(agent, '_blender_component_present', return_value=True):
             self.assertTrue(agent._tool_available('blender'))
             with agent.session_tool_scope({'disabled_components': 'invalid'}):
@@ -458,7 +497,6 @@ class AdapterTests(unittest.TestCase):
             except RuntimeError:
                 observed[name + '_after'] = agent._tool_available('blender')
         with mock.patch.object(agent, 'BLENDER_MODE', True), \
-             mock.patch.object(agent, 'PROMPT_MODE', False), \
              mock.patch.object(agent, '_blender_component_present', return_value=True):
             threads = [threading.Thread(target=worker, args=('enabled', [])),
                        threading.Thread(target=worker, args=('disabled', ['blender']))]
@@ -1054,6 +1092,7 @@ class AdapterTests(unittest.TestCase):
         entered, release = threading.Event(), threading.Event()
 
         def slow_success(*_args, **_kwargs):
+            agent._ui_event('reasoning_delta', text='source turn provider reasoning')
             agent._ui_event('tool_start', id='source-tool', name='read_file', args={'path':'source.txt'})
             agent._ui_event('tool_end', id='source-tool', name='read_file', result='source activity fixture',
                             elapsed=0.01, status='done')
@@ -1091,6 +1130,14 @@ class AdapterTests(unittest.TestCase):
         self.assertIsNone(snapshot['active'])
         self.assertEqual(snapshot['terminal']['session_id'], source_session)
         self.assertEqual(snapshot['terminal']['request_id'], sent['request_id'])
+        self.assertNotIn('reasoning', snapshot['terminal'],
+                         'a different selected chat must not receive terminal reasoning text')
+        source_events = self.adapter.events(source_session, sent['request_id'])['events']
+        self.assertEqual(''.join(event['text'] for event in source_events
+                                 if event['type'] in {'reasoning_delta', 'reasoning_full'}),
+                         'source turn provider reasoning')
+        self.assertTrue(self.adapter.select_session(source_session)['ok'])
+        self.assertEqual(self.adapter.snapshot()['terminal']['reasoning'], 'source turn provider reasoning')
 
     def test_exception_ends_request_once_and_does_not_expose_internal_error_in_contract(self):
         session = self.adapter.state()['state']['session_id']
@@ -1124,6 +1171,57 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(self.adapter.events('s', 'r', 0)['error']['code'], 'events_expired')
         self.assertEqual(self.adapter.events('s', 'r', -1)['error']['code'], 'invalid_request')
         self.assertEqual(len(self.adapter.events('s', 'r', 1)['events']), 2)
+
+    def test_new_turn_clears_previous_terminal_reasoning_from_recovery(self):
+        session_id = self.adapter.state()['state']['session_id']
+        self.manager.last_b1_terminal = {'session_id':session_id, 'request_id':'previous-request',
+                                         'reasoning':'previous provider reasoning',
+                                         'reasoning_available':True}
+        entered, release = threading.Event(), threading.Event()
+        def waiting_turn(*_args, **_kwargs):
+            entered.set()
+            release.wait(5)
+            return 'synthetic current answer'
+        try:
+            with mock.patch.object(agent, 'chat_turn', side_effect=waiting_turn):
+                result = self.adapter.send(session_id, 'start a fresh turn')
+                self.assertTrue(entered.wait(3))
+                snapshot = self.adapter.snapshot()
+                self.assertIsNone(snapshot['terminal'], 'a prior turn is not returned beside a new active turn')
+                self.assertEqual(snapshot['active']['reasoning'], '')
+                self.assertNotIn('previous provider reasoning', json.dumps(snapshot))
+                self.adapter.stop(result['request_id'])
+                release.set()
+                self.wait_turn()
+        finally:
+            release.set()
+
+    def test_provider_reasoning_text_is_scoped_to_the_active_turn(self):
+        session_id = self.adapter.state()['state']['session_id']
+        self.manager.busy = True
+        self.manager.active_request = (session_id, 'request-with-reasoning')
+        self.manager.active_session = self.manager.session
+        self.manager.turn_start_index = len(self.manager.session.get('messages', []))
+        self.manager.turn_details = {'reasoning':'legacy internal record',
+                                     'reasoning_text':'actual provider reasoning for this turn',
+                                     'usage':{'reasoning_tokens':12}, 'tools':[], 'metrics':{}, 'live_answer':''}
+        first = self.adapter.snapshot()['active']
+        self.assertTrue(first['reasoning_available'])
+        self.assertEqual(first['reasoning'], 'actual provider reasoning for this turn')
+        self.assertNotIn('legacy internal record', json.dumps(first))
+
+        self.manager.active_request = (session_id, 'next-request-without-reasoning')
+        self.manager.turn_details = {'reasoning':'legacy internal record', 'reasoning_text':'',
+                                     'usage':{'reasoning_tokens':12}, 'tools':[], 'metrics':{}, 'live_answer':''}
+        second = self.adapter.snapshot()['active']
+        self.assertFalse(second['reasoning_available'], 'token counts without provider text are not reasoning text')
+        self.assertEqual(second['reasoning'], '')
+        self.assertNotIn('actual provider reasoning for this turn', json.dumps(second),
+                         'a new turn must not inherit prior reasoning text')
+        self.manager.busy = False
+        self.manager.active_request = None
+        self.manager.active_session = None
+        self.manager.turn_details = None
 
     def test_local_fake_provider_through_real_loop_and_event_adapter(self):
         calls = []
@@ -1175,16 +1273,21 @@ class AdapterTests(unittest.TestCase):
             self.assertTrue(raw_reasoning, 'the core should receive the fixture before B1 redaction')
             active_snapshot = self.adapter.snapshot()['active']
             self.assertIsNotNone(active_snapshot)
-            self.assertNotIn('reasoning', active_snapshot)
-            self.assertNotIn('synthetic thought', json.dumps(active_snapshot))
+            self.assertTrue(active_snapshot['reasoning_available'])
+            self.assertEqual(active_snapshot['reasoning'], 'synthetic thought')
             interim_events = self.adapter.events(session, result['request_id'], result['event_cursor'])['events']
-            self.assertFalse(any(event['type'].startswith('reasoning_') for event in interim_events))
+            interim_reasoning = [event for event in interim_events if event['type'] in {'reasoning_delta', 'reasoning_full'}]
+            self.assertEqual(''.join(event['text'] for event in interim_reasoning), 'synthetic thought')
+            self.assertTrue(all(event['session_id'] == session and event['request_id'] == result['request_id']
+                                for event in interim_reasoning))
             server.reasoning_release.set()
             self.wait_turn()
             events = self.adapter.events(session, result['request_id'])['events']
             self.assertTrue(any(e['type'] == 'assistant_delta' and 'synthetic' in e['text'] for e in events))
-            self.assertFalse(any(e['type'].startswith('reasoning_') for e in events), 'B1 must not return hidden reasoning events')
+            reasoning_events = [event for event in events if event['type'] in {'reasoning_delta', 'reasoning_full'}]
+            self.assertEqual(''.join(event['text'] for event in reasoning_events), 'synthetic thought')
             self.assertEqual(sum(e['type'] == 'turn_done' for e in events), 1)
+            self.assertEqual(next(e for e in events if e['type'] == 'turn_done')['reasoning'], 'synthetic thought')
             self.assertTrue(any(e['type'] == 'generation_finished' and e['finish_reason'] == 'stop' for e in events))
             self.assertEqual(next(e for e in events if e['type'] == 'turn_done')['finish_reason'], 'stop')
             self.assertEqual(len(calls), 1)
@@ -1195,6 +1298,56 @@ class AdapterTests(unittest.TestCase):
             self.assertNotIn('reasoning', json.dumps(history))
         finally:
             server.reasoning_release.set()
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
+
+    def test_nonstream_provider_reasoning_is_delivered_once_as_real_text(self):
+        calls = []
+        class Provider(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b'{"data":[{"id":"fake"}]}'
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def do_POST(self):
+                calls.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+                body = json.dumps({'choices':[{'message':{
+                    'content':'synthetic plain answer',
+                    'reasoning_content':'actual nonstream provider reasoning',
+                },'finish_reason':'stop'}], 'usage':{'reasoning_tokens':9}}).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *_args): pass
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            self.manager.base_url = f'http://127.0.0.1:{server.server_address[1]}/v1'
+            self.manager.model_readiness = web_app.WebManager.model_readiness.__get__(self.manager)
+            session = self.adapter.state()['state']['session_id']
+            with mock.patch.object(agent, 'STREAM', False):
+                result = self.adapter.send(session, 'plain provider fixture')
+                self.assertTrue(result['ok'], result)
+                self.wait_turn()
+            events = self.adapter.events(session, result['request_id'])['events']
+            reasoning_events = [event for event in events if event['type'] in {'reasoning_delta', 'reasoning_full'}]
+            self.assertEqual(len(reasoning_events), 1)
+            self.assertEqual(reasoning_events[0]['type'], 'reasoning_full')
+            self.assertEqual(reasoning_events[0]['text'], 'actual nonstream provider reasoning')
+            terminal = next(event for event in events if event['type'] == 'turn_done')
+            self.assertEqual(terminal['reasoning'], 'actual nonstream provider reasoning')
+            self.assertEqual(self.adapter.snapshot()['terminal']['reasoning'], 'actual nonstream provider reasoning')
+            self.assertEqual(calls[0]['stream'], False)
+            history = self.adapter.history(session)['messages']
+            self.assertIn('synthetic plain answer', str(history))
+            self.assertNotIn('actual nonstream provider reasoning', str(history))
+        finally:
             server.shutdown()
             server.server_close()
             thread.join(5)

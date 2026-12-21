@@ -1,6 +1,6 @@
 @echo off
 setlocal
-cd /d "%~dp0"
+cd /d "%~dp0..\.."
 chcp 65001 >nul
 set "PYTHONUTF8=1"
 echo Synthetic KoboldCpp continuation diagnostic. Start your local model first.

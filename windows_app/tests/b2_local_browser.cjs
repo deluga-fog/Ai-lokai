@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { attachBrowserDiagnostics } = require('./browser_diagnostics.cjs');
+const { attachBrowserDiagnostics, waitForCspCompatibleFunction } = require('./browser_diagnostics.cjs');
 const { chromium } = require('playwright-core');
 const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
 (async () => {
@@ -30,10 +30,10 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
     await page.reload({waitUntil:'domcontentloaded'});
     await page.locator('[data-page=settings]').click();
     await page.locator('[data-settings-tab=generation]').click();
-    await page.waitForFunction(() => document.querySelector('#b2-limit-value')?.value === '96');
+    await waitForCspCompatibleFunction(page, () => document.querySelector('#b2-limit-value')?.value === '96');
     await page.locator('[data-page=chat]').click();
     await page.locator('#b1-interaction-mode').selectOption('Agent');
-    await page.waitForFunction(() => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
+    await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
       && document.querySelector('#b1-interaction-mode')?.disabled === false);
     await page.locator('#b1-prompt').fill('test tool');
     await page.locator('#b1-composer').evaluate(form => form.requestSubmit());
@@ -45,7 +45,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
     await command.click();
     assert.match(await toolAssistant.innerText(), /b2synthetic/);
     await page.locator('#b1-send').waitFor({state:'visible'});
-    await page.waitForFunction(() => !document.querySelector('#b1-send').disabled);
+    await waitForCspCompatibleFunction(page, () => !document.querySelector('#b1-send').disabled);
     await page.locator('#b1-prompt').fill('incremental');
     await page.locator('#b1-composer').evaluate(form => form.requestSubmit());
     await page.locator('.footer').getByText(/Скорость ~[0-9]+\.[0-9]+ ток\/с/).waitFor({timeout:10000});

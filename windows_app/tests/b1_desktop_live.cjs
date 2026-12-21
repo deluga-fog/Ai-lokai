@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const {attachBrowserDiagnostics} = require('./browser_diagnostics.cjs');
+const {attachBrowserDiagnostics, waitForCspCompatibleFunction} = require('./browser_diagnostics.cjs');
 const {chromium} = require('playwright-core');
 const http = require('node:http');
 function releaseProvider(url = process.env.B1_FAKE_CONTROL_URL) {
@@ -30,7 +30,7 @@ async function currentSnapshot(page) {
 async function createNewChat(page) {
   const previousSession = await page.locator('#b1-prompt').getAttribute('data-session-id');
   await page.locator('#b1-new').click();
-  await page.waitForFunction(previous => {
+  await waitForCspCompatibleFunction(page, previous => {
     const button = document.querySelector('#b1-new');
     const prompt = document.querySelector('#b1-prompt');
     return button && !button.disabled && prompt?.dataset.sessionId && prompt.dataset.sessionId !== previous;
@@ -110,9 +110,9 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   assert.deepEqual(errors, [], `initial external-request check: ${errors.join('; ')}`);
   browserDiagnostics.assertClean('initial Desktop load');
   await page.locator('.desktop-shell').waitFor();
-  await page.waitForFunction(() => !document.querySelector('#b1-new').disabled, null, {timeout:10000});
+  await waitForCspCompatibleFunction(page, () => !document.querySelector('#b1-new').disabled, null, {timeout:10000});
   await page.locator('#b1-prompt').waitFor();
-  await page.waitForFunction(() => document.querySelector('#b1-model-select')?.options[0]?.textContent === 'Модель недоступна');
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-model-select')?.options[0]?.textContent === 'Модель недоступна');
   assert.equal(await page.locator('#b1-new').isVisible(), true, 'the live sidebar exposes a working new-chat action');
   assert.equal(await page.locator('#b1-interaction-mode').count(), 1);
   assert.equal(await page.locator('#b1-model-select option').count(), 1, 'no synthetic model options are shown');
@@ -137,6 +137,9 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true,
     'the live shell has no horizontal overflow at the desktop viewport');
   await createNewChat(page);
+  assert.equal(await page.locator('#b1-core-warning').isVisible(), true,
+    'a new empty chat keeps the workspace safety warning visible');
+  const permissionsBeforeFirstMessage = (await currentSnapshot(page)).state.permission_policy;
   fs.mkdirSync(path.join(process.cwd(), 'FIX4_SCREENSHOTS'), {recursive:true});
   await page.screenshot({path:path.join(process.cwd(), 'FIX4_SCREENSHOTS', '023-live-after.png'), animations:'disabled'});
 
@@ -163,7 +166,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   const cancelLocalSave = async dialog => { localSaveDialogMessage = dialog.message(); await dialog.dismiss(); };
   page.on('dialog', cancelLocalSave);
   await page.locator('#live-connection button[type="submit"]').click();
-  await page.waitForFunction(() => document.querySelector('#live-connection button[type="submit"]')?.disabled === false,
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#live-connection button[type="submit"]')?.disabled === false,
     null,{timeout:10000});
   page.off('dialog', cancelLocalSave);
   assert(localSaveDialogMessage.includes('не загружает, не останавливает и не перезапускает KoboldCpp'),
@@ -174,7 +177,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.locator('[data-setting="composerWidth"]').selectOption('wide');
   await page.setViewportSize({width:1920,height:768});
   await page.locator('.desktop-nav [data-page="chat"]').click();
-  await page.waitForFunction(text => document.querySelector('#b1-prompt')?.value === text, layoutDraft, {timeout:10000});
+  await waitForCspCompatibleFunction(page, text => document.querySelector('#b1-prompt')?.value === text, layoutDraft, {timeout:10000});
   assert.equal(await page.locator('#b1-prompt').getAttribute('data-session-id'), draftSession,
     'navigating to settings and back keeps the same chat');
   let composerWidth = await page.locator('.composer-wrap').evaluate(node => node.getBoundingClientRect().width);
@@ -183,7 +186,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.locator('[data-settings-tab="interface"]').click();
   await page.locator('[data-setting="composerWidth"]').selectOption('full');
   await page.locator('.desktop-nav [data-page="chat"]').click();
-  await page.waitForFunction(text => document.querySelector('#b1-prompt')?.value === text, layoutDraft, {timeout:10000});
+  await waitForCspCompatibleFunction(page, text => document.querySelector('#b1-prompt')?.value === text, layoutDraft, {timeout:10000});
   composerWidth = await page.locator('.composer-wrap').evaluate(node => {
     const chat = document.querySelector('#b1-chat').getBoundingClientRect();
     const style = getComputedStyle(document.querySelector('#b1-chat'));
@@ -196,7 +199,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.locator('[data-settings-tab="interface"]').click();
   await page.locator('[data-setting="composerWidth"]').selectOption('normal');
   await page.locator('.desktop-nav [data-page="chat"]').click();
-  await page.waitForFunction(text => document.querySelector('#b1-prompt')?.value === text, layoutDraft, {timeout:10000});
+  await waitForCspCompatibleFunction(page, text => document.querySelector('#b1-prompt')?.value === text, layoutDraft, {timeout:10000});
   composerWidth = await page.locator('.composer-wrap').evaluate(node => node.getBoundingClientRect().width);
   assert(Math.abs(composerWidth-1024)<1, `normal composer respects its 1024px cap, got ${composerWidth}`);
 
@@ -234,36 +237,40 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.evaluate(() => document.querySelector('#b1-editor-wrap').click());
   await prompt.evaluate(el => el.setSelectionRange(el.value.length,el.value.length));
   await page.keyboard.press('Control+Shift+F');
-  await page.waitForFunction(() => document.querySelector('#b1-composer')?.classList.contains('is-expanded'));
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-composer')?.classList.contains('is-expanded'));
   await prompt.press('Enter');
   const expandedEnter = await prompt.evaluate(el => ({lines:el.value.split('\n').length,
     tail:el.value.slice(-30),start:el.selectionStart,end:el.selectionEnd,focused:document.activeElement === el,
     expanded:document.querySelector('#b1-composer')?.classList.contains('is-expanded')}));
   assert.equal(expandedEnter.lines, 301, `Enter inserts a line in the expanded editor: ${JSON.stringify(expandedEnter)}`);
   await page.keyboard.press('Escape');
-  await page.waitForFunction(() => !document.querySelector('#b1-composer')?.classList.contains('is-expanded'));
+  await waitForCspCompatibleFunction(page, () => !document.querySelector('#b1-composer')?.classList.contains('is-expanded'));
   assert.equal((await prompt.inputValue()).startsWith(longCode), true, 'collapsing the editor preserves all entered text');
   await prompt.fill('composer_enter');
   await prompt.press('Enter');
   await page.locator('#b1-send').waitFor({state:'hidden',timeout:10000});
   await page.locator('#b1-stop').waitFor({state:'visible',timeout:10000});
-  await page.waitForFunction(() => document.querySelector('#b1-status')?.textContent.includes('Завершение: completed'), null,{timeout:10000});
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-status')?.textContent.includes('Завершение: completed'), null,{timeout:10000});
+  assert.equal(await page.locator('#b1-core-warning').isVisible(), false,
+    'the warning hides as soon as the current chat has its first message');
+  assert.deepEqual((await currentSnapshot(page)).state.permission_policy, permissionsBeforeFirstMessage,
+    'hiding the warning changes only presentation and does not modify the permission policy');
   await prompt.fill('composer_ctrl_enter');
   await page.keyboard.press('Control+Shift+F');
-  await page.waitForFunction(() => document.querySelector('#b1-composer')?.classList.contains('is-expanded'));
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-composer')?.classList.contains('is-expanded'));
   await prompt.press('Enter');
   assert.equal(await prompt.inputValue(), 'composer_ctrl_enter\n');
   await page.keyboard.press('Control+Enter');
   await page.locator('#b1-send').waitFor({state:'hidden',timeout:10000});
   await page.locator('#b1-stop').waitFor({state:'visible',timeout:10000});
-  await page.waitForFunction(() => document.querySelector('#b1-status')?.textContent.includes('Завершение: completed'), null,{timeout:10000});
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-status')?.textContent.includes('Завершение: completed'), null,{timeout:10000});
   assert.equal(await prompt.inputValue(), '', 'Ctrl+Enter submits from the expanded editor without retaining a sent draft');
   await page.keyboard.press('Escape');
-  await page.waitForFunction(() => !document.querySelector('#b1-composer')?.classList.contains('is-expanded'));
+  await waitForCspCompatibleFunction(page, () => !document.querySelector('#b1-composer')?.classList.contains('is-expanded'));
   await prompt.fill('');
 
   await page.locator('.topbar [data-action="toggle-right"]').click();
-  await page.waitForFunction(() => !document.querySelector('.desktop-shell').classList.contains('right-collapsed'));
+  await waitForCspCompatibleFunction(page, () => !document.querySelector('.desktop-shell').classList.contains('right-collapsed'));
   const axisBefore = await page.evaluate(() => {
     const main=document.querySelector('.desktop-main').getBoundingClientRect();
     const composer=document.querySelector('.composer-wrap').getBoundingClientRect();
@@ -273,7 +280,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   assert(Math.abs(axisBefore.mainCenter-axisBefore.composerCenter)<1, 'chat input centers in the free main area');
   assert.equal(axisBefore.overflow, false);
   await page.setViewportSize({width:1920,height:768});
-  await page.waitForFunction(() => window.innerWidth === 1920);
+  await waitForCspCompatibleFunction(page, () => window.innerWidth === 1920);
   const roomyBefore = await page.evaluate(() => {
     const main=document.querySelector('.desktop-main').getBoundingClientRect();
     const composer=document.querySelector('.composer-wrap').getBoundingClientRect();
@@ -290,7 +297,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.mouse.down();
   await page.mouse.move(resizeHandle.x+12, resizeHandle.y+20, {steps:3});
   await page.mouse.up();
-  await page.waitForFunction(() => document.querySelector('.right-resize')?.getAttribute('aria-valuenow') === '300');
+  await waitForCspCompatibleFunction(page, () => document.querySelector('.right-resize')?.getAttribute('aria-valuenow') === '300');
   const resizedInputState = await resizePrompt.evaluate(el => ({focused:document.activeElement === el,
     start:el.selectionStart,end:el.selectionEnd,value:el.value}));
   assert.deepEqual(resizedInputState, {focused:true,start:5,end:15,value:resizeDraft},
@@ -305,14 +312,14 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   assert(Math.abs((roomyAfter.mainCenter-roomyBefore.mainCenter)-5)<1, 'narrowing the right panel shifts the free-area center by half the width change');
   assert(Math.abs(roomyAfter.mainCenter-roomyAfter.composerCenter)<1);
   await page.locator('.right-resize').dblclick();
-  await page.waitForFunction(() => document.querySelector('.right-resize')?.getAttribute('aria-valuenow') === '310');
+  await waitForCspCompatibleFunction(page, () => document.querySelector('.right-resize')?.getAttribute('aria-valuenow') === '310');
   await page.setViewportSize({width:1366,height:768});
   const leftToggle = page.locator('.topbar [data-action="toggle-left"]');
   await leftToggle.click();
-  await page.waitForFunction(() => document.querySelector('.desktop-shell')?.classList.contains('left-collapsed'));
+  await waitForCspCompatibleFunction(page, () => document.querySelector('.desktop-shell')?.classList.contains('left-collapsed'));
   assert.equal(await page.locator('#work-panel').isVisible(), true, 'closing navigation does not close the right panel');
   await leftToggle.click();
-  await page.waitForFunction(() => !document.querySelector('.desktop-shell')?.classList.contains('left-collapsed'));
+  await waitForCspCompatibleFunction(page, () => !document.querySelector('.desktop-shell')?.classList.contains('left-collapsed'));
   await createNewChat(page);
   const attachmentPrompt = page.locator('#b1-prompt');
   const attachButton = page.getByRole('button', {name:'Прикрепить файлы'});
@@ -331,7 +338,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   const queueRemoveButton = page.getByRole('button', {name:'Убрать «clip-button.txt» из очереди сообщения'});
   assert.equal(await queueRemoveButton.isVisible(), true, 'attachment card has an accessible remove action');
   await queueRemoveButton.click();
-  await page.waitForFunction(() => document.querySelectorAll('#b1-files [data-remove-attachment]').length === 0);
+  await waitForCspCompatibleFunction(page, () => document.querySelectorAll('#b1-files [data-remove-attachment]').length === 0);
   assert((await currentSnapshot(page)).state.uploaded_files.some(file => file.name === 'clip-button.txt'),
     'removing the card only clears the send queue; the chat attachment remains saved');
   const uploadsBeforePaste = uploadRequests.length;
@@ -362,7 +369,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.locator('#b1-files .b1-file-name').getByText('clipboard.png · 8 Б', {exact:false}).waitFor();
   assert.equal(uploadRequests.length, uploadsBeforePaste + 1, 'pasted image is uploaded once into the active chat workspace');
   await page.locator('#b1-files [data-remove-attachment]').click();
-  await page.waitForFunction(() => document.querySelectorAll('#b1-files [data-remove-attachment]').length === 0);
+  await waitForCspCompatibleFunction(page, () => document.querySelectorAll('#b1-files [data-remove-attachment]').length === 0);
   assert((await currentSnapshot(page)).state.uploaded_files.some(file => file.name === 'clipboard.png'),
     'removing a file from the send queue does not remove its saved chat attachment');
 
@@ -380,7 +387,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.locator('#b1-files .b1-file-name').getByText('dropped.txt · 4 Б', {exact:false}).waitFor();
   assert.equal(uploadRequests.length, uploadsBeforePaste + 2, 'dropped file is uploaded exactly once');
   await page.locator('#b1-files [data-remove-attachment]').click();
-  await page.waitForFunction(() => document.querySelectorAll('#b1-files [data-remove-attachment]').length === 0);
+  await waitForCspCompatibleFunction(page, () => document.querySelectorAll('#b1-files [data-remove-attachment]').length === 0);
   assert((await currentSnapshot(page)).state.uploaded_files.some(file => file.name === 'dropped.txt'));
 
   const uploadsBeforeLimit = uploadRequests.length;
@@ -396,11 +403,11 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.locator('#b1-files [data-remove-attachment]').waitFor({state:'visible',timeout:10000});
   await mobilePrompt.evaluate(el => { el.focus(); el.setSelectionRange(7,18); });
   await page.setViewportSize({width:1000,height:600});
-  await page.waitForFunction(() => document.querySelector('.desktop-shell')?.classList.contains('responsive-overlay'));
+  await waitForCspCompatibleFunction(page, () => document.querySelector('.desktop-shell')?.classList.contains('responsive-overlay'));
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true,
     'opening both saved panels at a constrained width switches to overlays before overflow');
   await page.setViewportSize({width:760,height:600});
-  await page.waitForFunction(() => document.querySelector('.desktop-shell')?.classList.contains('responsive-overlay'));
+  await waitForCspCompatibleFunction(page, () => document.querySelector('.desktop-shell')?.classList.contains('responsive-overlay'));
   const narrowState = await page.evaluate(() => ({focused:document.activeElement === document.querySelector('#b1-prompt'),
     start:document.querySelector('#b1-prompt').selectionStart,end:document.querySelector('#b1-prompt').selectionEnd,
     value:document.querySelector('#b1-prompt').value,
@@ -416,9 +423,9 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   assert.equal(await page.locator('#work-panel').isVisible(), true, 'the right overlay remains independent when navigation closes');
   await leftToggle.click();
   await page.locator('.panel-scrim').click();
-  await page.waitForFunction(() => document.querySelector('.panel-scrim')?.hidden === true);
+  await waitForCspCompatibleFunction(page, () => document.querySelector('.panel-scrim')?.hidden === true);
   await page.locator('#b1-files [data-remove-attachment]').click();
-  await page.waitForFunction(() => document.querySelectorAll('#b1-files [data-remove-attachment]').length === 0);
+  await waitForCspCompatibleFunction(page, () => document.querySelectorAll('#b1-files [data-remove-attachment]').length === 0);
   await mobilePrompt.fill('');
   await mobilePrompt.evaluate(el => el.blur());
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true,
@@ -427,9 +434,9 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   console.log('Fix4 #015 attachments (accessible chooser, text/image paste, drop, saved paths and limits) + #023 navigation/composer/panels: OK');
   await page.unroute('**/api/ready', noModelRoute);
   await page.setViewportSize({width:1366,height:768});
-  await page.waitForFunction(() => !document.querySelector('.desktop-shell')?.classList.contains('responsive-overlay'));
+  await waitForCspCompatibleFunction(page, () => !document.querySelector('.desktop-shell')?.classList.contains('responsive-overlay'));
   await leftToggle.click();
-  await page.waitForFunction(() => !document.querySelector('.desktop-shell')?.classList.contains('left-collapsed'));
+  await waitForCspCompatibleFunction(page, () => !document.querySelector('.desktop-shell')?.classList.contains('left-collapsed'));
 
   // Exercise the previously unwired fixed-module and Arena controls using only
   // the local adapter plus a synthetic Arena response; no provider request is sent.
@@ -445,7 +452,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.locator('#desktop-models-nav > summary').click();
   await page.locator('.desktop-nav [data-page="cloud"]').click();
   await page.locator('#arena-secret').waitFor({timeout:10000});
-  await page.waitForFunction(() => document.querySelector('#arena-secret')?.disabled === false, null, {timeout:10000});
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#arena-secret')?.disabled === false, null, {timeout:10000});
   const syntheticKey = 'synthetic-test-key-not-a-real-credential';
   await page.locator('#arena-secret').fill(syntheticKey);
   await page.locator('#arena-key-form button[type="submit"]').click();
@@ -465,12 +472,12 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await arenaForm.locator('[name="usd_limit_per_day"]').fill('0.25');
   await arenaForm.locator('[name="enabled"]').check();
   await arenaForm.locator('button[type="submit"]').click();
-  await page.waitForFunction(() => document.querySelector('#arena-action-status')?.textContent.includes('подтвердите передачу данных'), null, {timeout:10000});
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#arena-action-status')?.textContent.includes('подтвердите передачу данных'), null, {timeout:10000});
   assert.equal(arenaCalls.filter(call => call.action === 'arena_configure').length, 0,
     'selecting Arena without consent must not reach even the local configure API');
   await arenaForm.locator('[name="consent_to_external_data"]').check();
   await arenaForm.locator('button[type="submit"]').click();
-  await page.waitForFunction(() => document.querySelector('#arena-config-form [name="enabled"]')?.checked === true, null, {timeout:10000});
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#arena-config-form [name="enabled"]')?.checked === true, null, {timeout:10000});
   const configureCall = arenaCalls.find(call => call.action === 'arena_configure');
   assert(configureCall?.payload.enabled === true && configureCall.payload.consent_to_external_data === true);
   assert.equal(configureCall.payload.model, 'synthetic-arena-model');
@@ -521,8 +528,38 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.unroute('**/api/b1', arenaRoute);
   console.log('Desktop module controls, explicit Arena consent, key redaction and read-only API check: OK');
   await page.locator('.desktop-nav [data-page="chat"]').click();
-  await page.waitForFunction(() => Boolean(document.querySelector('#b1-new')), null, {timeout:10000});
+  await waitForCspCompatibleFunction(page, () => Boolean(document.querySelector('#b1-new')), null, {timeout:10000});
+  const archivedRecentRow = page.locator(`#b1-sessions [data-b1-session-row="${draftSession}"]`);
+  await archivedRecentRow.locator('.b1-session-menu > summary').click();
+  await archivedRecentRow.locator('[data-history-action="archive"]').click();
+  await waitForCspCompatibleFunction(page, id => !document.querySelector(`#b1-sessions [data-b1-session="${id}"]`), draftSession);
+  await page.locator('.nav-archive-link').click();
+  await page.locator(`#live-history-archive [data-history-action="open"][data-session-id="${draftSession}"]`).waitFor();
+  await page.locator(`#live-history-archive [data-history-action="open"][data-session-id="${draftSession}"]`).click();
+  await page.locator('#b1-history').getByText('composer_enter', {exact:true}).waitFor();
+  await page.locator('#b1-history').getByText('composer_ctrl_enter', {exact:true}).waitFor();
+  assert.equal((await page.locator('#b1-history').innerText()).split('synthetic streamed answer').length - 1, 2,
+    'opening an archived chat restores both complete assistant turns, not only its preview');
+  await page.reload({waitUntil:'domcontentloaded'});
+  await page.locator('#b1-prompt').waitFor();
+  assert.equal(await page.locator(`#b1-sessions [data-b1-session="${draftSession}"]`).count(), 0,
+    'an archived chat stays out of recent chats after reload');
+  await page.locator('.nav-archive-link').click();
+  await page.locator(`#live-history-archive [data-history-action="open"][data-session-id="${draftSession}"]`).waitFor();
+  await page.locator(`#live-history-archive [data-history-action="open"][data-session-id="${draftSession}"]`).click();
+  await page.locator('#b1-history').getByText('composer_enter', {exact:true}).waitFor();
+  await page.locator('#b1-history').getByText('composer_ctrl_enter', {exact:true}).waitFor();
+  await page.locator('.nav-archive-link').click();
+  const archivedHistoryEntry = page.locator(`#live-history-archive [data-history-action="unarchive"][data-session-id="${draftSession}"]`);
+  await archivedHistoryEntry.waitFor();
+  await archivedHistoryEntry.click();
+  await page.locator(`#live-history-list [data-history-action="archive"][data-session-id="${draftSession}"]`).waitFor();
+  assert.equal(await page.locator(`#live-history-archive [data-session-id="${draftSession}"]`).count(), 0,
+    'restoring an archived chat returns it to the regular history list');
+  await page.locator('.desktop-nav [data-page="chat"]').click();
   await createNewChat(page);
+  assert.equal(await page.locator('#b1-core-warning').isVisible(), true,
+    'a newly selected chat restores its own empty-chat warning');
   await page.locator('#b1-prompt').fill('main_simple');
   await page.locator('#b1-send').click();
   await page.getByText('first streamed fragment', {exact:false}).waitFor({timeout:10000});
@@ -544,7 +581,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   assert.equal((await page.locator('#b1-history').innerText()).split('main_simple').length-1, 1);
   await createNewChat(page);
   await page.locator('#b1-interaction-mode').selectOption('Agent');
-  await page.waitForFunction(() => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
     && document.querySelector('#b1-interaction-mode')?.disabled === false);
   await page.locator('#b1-prompt').fill('permission');
   await page.locator('#b1-send').click();
@@ -571,7 +608,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.getByText('Завершение: completed',{exact:false}).waitFor({timeout:10000});
   await createNewChat(page);
   await page.locator('#b1-interaction-mode').selectOption('Agent');
-  await page.waitForFunction(() => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
     && document.querySelector('#b1-interaction-mode')?.disabled === false);
   await page.locator('#b1-prompt').fill('permission_allow');
   await page.locator('#b1-send').click();
@@ -591,7 +628,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.reload({waitUntil:'domcontentloaded'});
   await page.getByText('waiting for stop',{exact:false}).waitFor({timeout:10000});
   await page.locator('#b1-stop').click();
-  await page.waitForFunction(() => document.querySelector('#b1-status')?.textContent.includes('Завершение: cancelled'), null, {timeout:10000});
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-status')?.textContent.includes('Завершение: cancelled'), null, {timeout:10000});
   await releaseProvider(process.env.B1_FAKE_CANCEL_URL);
   await createNewChat(page);
   let dropped = false;
@@ -603,7 +640,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.locator('#b1-prompt').fill('main_lost');
   await page.locator('#b1-send').click();
   await page.getByText('Неизвестен результат отправки', {exact:false}).waitFor({timeout:10000});
-  await page.waitForFunction(() => document.querySelector('#b1-history').textContent.includes('main_lost'), null, {timeout:10000});
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-history').textContent.includes('main_lost'), null, {timeout:10000});
   await page.reload({waitUntil:'domcontentloaded'});
   await page.getByText('Неизвестен результат отправки', {exact:false}).waitFor({timeout:10000});
   assert.equal((await page.locator('#b1-history').innerText()).split('main_lost').length-1, 1);

@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { attachBrowserDiagnostics } = require('./browser_diagnostics.cjs');
+const { attachBrowserDiagnostics, waitForCspCompatibleFunction } = require('./browser_diagnostics.cjs');
 const { chromium } = require('playwright-core');
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/mV0AAAAASUVORK5CYII=', 'base64');
 (async () => {
@@ -53,7 +53,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
   await page.waitForTimeout(100);
   assertNoBrowserErrors('initial Desktop load');
   await page.locator('#b1-provider').getByText('synthetic-b2-model', {exact:false}).waitFor();
-  await page.waitForFunction(() => !document.querySelector('#b1-send').disabled);
+  await waitForCspCompatibleFunction(page, () => !document.querySelector('#b1-send').disabled);
   if (process.env.B21_PHASE === 'first') {
    const shellSelection = await page.evaluate(() => {
     const style = selector => { const node = document.querySelector(selector); return node && getComputedStyle(node).userSelect; };
@@ -78,7 +78,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     document.addEventListener('copy', () => { window.__selectabilityCopyObserved = true; }, {once:true});
    });
    await page.keyboard.press('Control+C');
-   await page.waitForFunction(() => window.__selectabilityCopyObserved);
+   await waitForCspCompatibleFunction(page, () => window.__selectabilityCopyObserved);
    await page.evaluate(() => window.getSelection()?.removeAllRanges());
    await page.locator('.brand').selectText();
    assert.equal(await page.evaluate(() => window.getSelection()?.toString() || ''), '',
@@ -113,17 +113,17 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
   const open = async id => {
    await page.locator(`[data-history-action=open][data-session-id="${id}"]`).click();
    await page.locator('#b1-prompt').waitFor();
-   await page.waitForFunction(id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id, id);
+   await waitForCspCompatibleFunction(page, id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id, id);
   };
   const rename = async (id, title) => {
    page.once('dialog', d => d.accept(title));
    await page.locator(`[data-history-action=rename][data-session-id="${id}"]`).click();
-   await page.locator('.history-entry h2').getByText(title, {exact:true}).waitFor();
+   await page.locator('.history-entry h3').getByText(title, {exact:true}).waitFor();
   };
   const send = async (text, expected='stream synthetic response') => {
    await page.locator('#b1-prompt').fill(text);
    await page.locator('#b1-composer button[type=submit]').click();
-   await page.waitForFunction(() => !document.querySelector('#b1-send').disabled);
+   await waitForCspCompatibleFunction(page, () => !document.querySelector('#b1-send').disabled);
    await page.getByText(expected, {exact:false}).last().waitFor();
   };
   if (process.env.B21_PHASE === 'first') {
@@ -362,9 +362,14 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    const pathNode = page.locator('#live-chat-workspace-path');
    await pathNode.waitFor();
    assert.equal(await pathNode.textContent(), expectedWorkspacePath, 'the complete path is present, not shortened');
-   await pathNode.selectText();
-   assert.equal(await page.evaluate(() => window.getSelection()?.toString() || ''), expectedWorkspacePath,
-    'the full path remains selectable');
+   const selectedWorkspacePath = await page.evaluate(() => {
+    const node = document.querySelector('#live-chat-workspace-path');
+    if (!node?.isConnected) return null;
+    const range = document.createRange(); range.selectNodeContents(node);
+    const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    return selection.toString();
+   });
+   assert.equal(selectedWorkspacePath, expectedWorkspacePath, 'the full path remains selectable');
    await page.evaluate(() => window.getSelection()?.removeAllRanges());
    await page.locator('#live-chat-open-folder').click();
    await page.locator('#live-chat-path-status').getByText('Synthetic Explorer open completed.', {exact:true}).waitFor();
@@ -399,7 +404,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.ok((await resourceDetails.innerText()).includes('отсутствующие значения не считаются нулевыми'));
    await panel.locator('.panel-tabs [data-tab=context]').click();
    await page.locator('.topbar [data-action=toggle-right]').click();
-   await page.waitForFunction(() => document.querySelector('.desktop-shell')?.classList.contains('right-collapsed')
+   await waitForCspCompatibleFunction(page, () => document.querySelector('.desktop-shell')?.classList.contains('right-collapsed')
     && getComputedStyle(document.documentElement).getPropertyValue('--right-width').trim() === '0px');
    // Prepare two real chat records so the live task tray can be checked while
    // the user views a different chat, not only when navigating to another page.
@@ -408,7 +413,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await api('select', {session_id:taskSourceSession});
    // Contract fixture through the actual Desktop snapshot renderer: no model thought
    // text, accurate terminal states, success-only grouping, and credential redaction.
-   let activityFixtureMode = 'running';
+   let activityFixtureMode = 'marker-only';
+   let reasoningEventSent = false;
    const taskStopRequests = [];
    await page.route('**/api/b1', async route => {
     const request = route.request().postDataJSON();
@@ -417,14 +423,29 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
      await route.fulfill({json:{api_version:'1.0-experimental',ok:true,request_id:request.request_id}});
      return;
     }
-    if (request.action === 'events' && activityFixtureMode === 'complete') {
-     const sequence = (Number(request.after) || 0) + 1;
-     await route.fulfill({json:{api_version:'1.0-experimental',ok:true,cursor:sequence,events:[{
-      sequence,type:'turn_done',session_id:taskSourceSession,request_id:'synthetic-activity-fixture',
-      history_recovery:false,status:'completed',finish_reason:'stop',
-      turn_messages:[{role:'user',content:'background task request'},
-       {role:'assistant',content:'background task completed output'}],
-     }]}});
+    if (request.action === 'events') {
+     const after = Number(request.after) || 0;
+     if (activityFixtureMode === 'complete') {
+      const sequence = after + 1;
+      await route.fulfill({json:{api_version:'1.0-experimental',ok:true,cursor:sequence,events:[{
+       sequence,type:'turn_done',session_id:taskSourceSession,request_id:'synthetic-activity-fixture',
+       history_recovery:false,status:'completed',finish_reason:'stop',
+       reasoning:reasoningEventSent ? 'provider returned this exact synthetic reasoning' : '',
+       turn_messages:[{role:'user',content:'background task request'},
+        {role:'assistant',content:'background task completed output'}],
+      }]}});
+      return;
+     }
+     if (activityFixtureMode === 'reasoning' && !reasoningEventSent) {
+      reasoningEventSent = true;
+      const sequence = after + 1;
+      await route.fulfill({json:{api_version:'1.0-experimental',ok:true,cursor:sequence,events:[{
+       sequence,type:'reasoning_delta',session_id:taskSourceSession,request_id:'synthetic-activity-fixture',
+       text:'provider returned this exact synthetic reasoning',
+      }]}});
+      return;
+     }
+     await route.fulfill({json:{api_version:'1.0-experimental',ok:true,cursor:after,events:[]}});
      return;
     }
     if (request.action !== 'snapshot') { await route.continue(); return; }
@@ -432,7 +453,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     const data = await response.json();
     data.active = {
      session_id:taskSourceSession, request_id:'synthetic-activity-fixture', answer:'streamed synthetic answer',
-     reasoning:'PRIVATE-THOUGHT-SENTINEL', elapsed_seconds:2.5, model_error:'', interrupted:false,
+     reasoning:'', reasoning_available:activityFixtureMode === 'marker-only',
+     elapsed_seconds:2.5, model_error:'', interrupted:false,
      tools:[
       {id:'write-a',name:'write_file',status:'done',activity_segment:0,elapsed:0.02,
        args:{path:'one.txt',content:'"api_key":"SYNTHETIC-ARG-SECRET"'},
@@ -462,17 +484,28 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
       analysis:{klass:'net',sensitive:['secret=SYNTHETIC-RISK-SECRET'],danger:[],external_targets:[]},choices:['y','n'],
      } : null,
     };
+    if (activityFixtureMode === 'next-turn') {
+     data.active = {session_id:taskSourceSession,request_id:'synthetic-next-turn',answer:'',
+      reasoning_available:false,elapsed_seconds:0,model_error:'',interrupted:false,tools:[],permission:null};
+    }
     if (activityFixtureMode === 'complete') {
      data.active = null;
      data.terminal = {session_id:taskSourceSession,request_id:'synthetic-activity-fixture',
-      status:'completed',finish_reason:'stop'};
+      status:'completed',finish_reason:'stop',reasoning_available:reasoningEventSent,
+      reasoning:reasoningEventSent ? 'provider returned this exact synthetic reasoning' : ''};
     } else data.terminal = null;
     await route.fulfill({response,json:data});
    });
    await page.emulateMedia({reducedMotion:'no-preference'});
    await page.reload({waitUntil:'load'});
+   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-thought')?.hidden === true);
+   assert.equal(await page.locator('#b1-thought').evaluate(node => node.hidden), true,
+    'a presence marker without provider text must not show a reasoning block');
+   activityFixtureMode = 'reasoning';
+   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-thought')?.hidden === false, null, {timeout:10000});
+   assert.equal(reasoningEventSent, true, 'provider reasoning text must arrive through the current-turn event stream');
+   assert.equal(await page.locator('#b1-reasoning-text').textContent(), 'provider returned this exact synthetic reasoning');
    await page.locator('#b1-activity-status').getByText('Проверка выполняется', {exact:true}).waitFor();
-   assert.equal(await page.locator('#b1-thought').evaluate(node => node.hidden), false);
    const activeMotion = await page.evaluate(() => ({
     spinner:getComputedStyle(document.querySelector('#b1-activity-spinner')).animationName,
     shine:getComputedStyle(document.querySelector('#b1-activity-status')).animationName,
@@ -506,9 +539,11 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.ok(await activity.locator('use[href="#i-terminal"]').count() >= 1);
    assert.ok(await activity.locator('use[href="#i-spark"]').count() >= 1);
    const activityText = await page.locator('#b1-thought').evaluate(node => node.textContent);
-   for (const secret of ['PRIVATE-THOUGHT-SENTINEL','SYNTHETIC-ARG-SECRET','SYNTHETIC-FILE-SECRET',
+   for (const secret of ['SYNTHETIC-ARG-SECRET','SYNTHETIC-FILE-SECRET',
     'SYNTHETIC-BEARER-SECRET','SYNTHETIC-KEY-SECRET','SYNTHETIC-ENV-SECRET','SYNTHETIC-RESULT-SECRET'])
     assert.ok(!activityText.includes(secret), `activity must redact ${secret}: ${activityText}`);
+   assert.ok(activityText.includes('provider returned this exact synthetic reasoning'),
+    'the activity panel must display the exact provider text without fabricating or replacing it');
    assert.ok(activityText.includes('[СКРЫТО]') || activityText.includes('[СКРЫТЫЙ КЛЮЧ]'));
    await page.emulateMedia({reducedMotion:'reduce'});
    const reducedMotion = await page.evaluate(() => ({
@@ -523,6 +558,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await taskDock.locator('.b1-task-status').getByText('Проверка выполняется', {exact:true}).waitFor();
    await taskDock.locator('.b1-task-details > summary').click();
    await taskDock.locator('.b1-task-answer').getByText('streamed synthetic answer', {exact:true}).waitFor();
+   assert.equal(await taskDock.locator('.b1-task-reasoning-text').textContent(),
+    'provider returned this exact synthetic reasoning', 'the out-of-chat task tray shows only the provider-returned current-turn text');
    assert.equal(await taskDock.locator('.b1-task-tools .b1-activity-tool').count(), 8,
                 'the temporary task tray exposes actual current-request activity and output');
    const activeTaskId = (await api('snapshot')).active.session_id;
@@ -532,9 +569,9 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
                 'the temporary task tray exposes an addressable Stop action');
    await taskDock.locator('[data-b1-task-open]').click();
    await page.locator('#b1-chat').waitFor();
-   await page.waitForFunction(() => document.querySelector('#b1-task-dock')?.hidden === true);
+   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-task-dock')?.hidden === true);
    await page.locator(`#b1-sessions [data-b1-session="${taskOtherSession}"]`).click();
-   await page.waitForFunction(id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id,
+   await waitForCspCompatibleFunction(page, id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id,
     taskOtherSession);
    await page.locator('#b1-task-dock:not([hidden])').waitFor();
    assert.equal(await page.locator('#b1-task-dock [data-b1-task-open]').getAttribute('data-session-id'), taskSourceSession,
@@ -546,18 +583,18 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal(stoppedTask.request().postDataJSON().request_id, 'synthetic-activity-fixture');
    assert.deepEqual(taskStopRequests, ['synthetic-activity-fixture'], 'Stop must be scoped to the displayed request ID');
    await page.locator('#b1-task-dock [data-b1-task-open]').click();
-   await page.waitForFunction(id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id,
+   await waitForCspCompatibleFunction(page, id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id,
     taskSourceSession);
-   await page.waitForFunction(() => document.querySelector('#b1-task-dock')?.hidden === true,
+   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-task-dock')?.hidden === true,
     null, {timeout:10000});
    await page.locator(`#b1-sessions [data-b1-session="${taskOtherSession}"]`).click();
-   await page.waitForFunction(id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id,
+   await waitForCspCompatibleFunction(page, id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id,
     taskOtherSession);
    await page.locator('#b1-task-dock:not([hidden])').waitFor();
    const otherChatBeforeCompletion = await api('snapshot');
    assert.equal(otherChatBeforeCompletion.state.session_id, taskOtherSession);
    activityFixtureMode = 'complete';
-   await page.waitForFunction(() => document.querySelector('#b1-task-dock')?.hidden === true,
+   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-task-dock')?.hidden === true,
     null, {timeout:10000});
    const completedAwayFromSource = await api('snapshot');
    assert.equal(completedAwayFromSource.state.session_id, taskOtherSession,
@@ -565,11 +602,22 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal(completedAwayFromSource.active, null);
    assert.equal(completedAwayFromSource.terminal?.session_id, taskSourceSession);
    await page.locator(`#b1-sessions [data-b1-session="${taskSourceSession}"]`).click();
-   await page.waitForFunction(id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id,
+   await waitForCspCompatibleFunction(page, id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id,
     taskSourceSession);
+   await page.reload({waitUntil:'load'});
+   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-thought')?.hidden === false,
+    null, {timeout:10000});
+   activityFixtureMode = 'next-turn';
+   await page.reload({waitUntil:'load'});
+   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-thought')?.hidden === true,
+    null, {timeout:10000});
+   assert.equal(await page.locator('#b1-private-thinking .b1-activity-items').locator('> *').count(), 0,
+    'a new request with no reasoning clears the previous turn activity rather than reusing it');
    activityFixtureMode = 'permission';
    await page.reload({waitUntil:'load'});
    await page.locator('#b1-permission').waitFor({state:'visible'});
+   assert.equal(await page.locator('#b1-thought').evaluate(node => node.hidden), true,
+    'a permission prompt alone does not make the reasoning-only activity panel visible');
    assert.equal(await page.locator('.desktop-shell').evaluate(node => node.classList.contains('right-collapsed')), true,
     'the pending confirmation remains visible in the chat with the technical panel closed');
    assert.equal(await page.locator('#work-panel').isVisible(), false);
@@ -584,14 +632,14 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await page.evaluate(() => window.getSelection()?.removeAllRanges());
    await page.unroute('**/api/b1');
    await page.reload({waitUntil:'load'});
-   await page.waitForFunction(() => !document.querySelector('#b1-send').disabled);
+   await waitForCspCompatibleFunction(page, () => !document.querySelector('#b1-send').disabled);
    await page.emulateMedia({reducedMotion:'no-preference'});
   }
   if (process.env.B21_PHASE === 'first') {
    // Independent widths and open state across sections, using actual keyboard resizers.
    await page.locator('.left-resize').focus(); await page.keyboard.press('ArrowRight');
    await page.locator('.topbar [data-action=toggle-right]').click();
-   await page.waitForFunction(() => {
+   await waitForCspCompatibleFunction(page, () => {
     const row = document.querySelector('#work-panel .panel-row');
     return row && getComputedStyle(row).userSelect === 'text';
    }, {timeout:5000});
@@ -697,7 +745,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 
    await directoryInput.fill(process.env.B21_MANUAL_MODEL_DIRECTORY);
    await directoryInput.press('Enter');
-   await page.waitForFunction(() => Array.from(document.querySelector('#live-local-model-select')?.options || []).some(option => option.value === 'manual-Q4.gguf'));
+   await waitForCspCompatibleFunction(page, () => Array.from(document.querySelector('#live-local-model-select')?.options || []).some(option => option.value === 'manual-Q4.gguf'));
    await page.locator('#live-local-catalog-status').getByText(process.env.B21_MANUAL_MODEL_DIRECTORY, {exact:false}).waitFor();
    const manualCatalog = await api('local_models');
    assert.equal(manualCatalog.models_directory, process.env.B21_MANUAL_MODEL_DIRECTORY,
@@ -707,14 +755,14 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    const beforeBrowseApply = setDirectoryCalls();
    await page.evaluate(path => { window.pywebview = {api:{choose_model_directory:async()=>path}}; }, process.env.B21_MODEL_DIRECTORY);
    await page.locator('#live-local-directory-browse').click();
-   await page.waitForFunction(path => document.querySelector('#live-local-model-directory')?.value === path,
+   await waitForCspCompatibleFunction(page, path => document.querySelector('#live-local-model-directory')?.value === path,
     process.env.B21_MODEL_DIRECTORY);
    assert.equal(setDirectoryCalls(), beforeBrowseApply,
     'choosing a folder only fills the field; applying it is a separate user action');
    assert.equal((await api('local_models')).models_directory, process.env.B21_MANUAL_MODEL_DIRECTORY,
     'the previous path remains active until Save and scan is pressed');
    await page.locator('#live-local-directory-save').click();
-   await page.waitForFunction(() => Array.from(document.querySelector('#live-local-model-select')?.options || []).some(option => option.value === 'existing-Q4.gguf'));
+   await waitForCspCompatibleFunction(page, () => Array.from(document.querySelector('#live-local-model-select')?.options || []).some(option => option.value === 'existing-Q4.gguf'));
    await page.locator('#live-local-catalog-status').getByText(process.env.B21_MODEL_DIRECTORY, {exact:false}).waitFor();
    const selectedCatalog = await api('local_models');
    assert.equal(selectedCatalog.models_directory, process.env.B21_MODEL_DIRECTORY);
@@ -752,7 +800,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    });
    assert(catalogScroll.maximum > 0, 'local catalog page must be scrollable for refresh retention coverage');
    await page.locator('#live-local-catalog-refresh').click();
-   await page.waitForFunction(top => {
+   await waitForCspCompatibleFunction(page, top => {
     const content = document.querySelector('#content');
     return document.querySelector('#live-local-model-select')?.value === 'fixture-ui-only.gguf'
       && Math.abs(content.scrollTop - top) < 2;
@@ -782,7 +830,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal(await page.locator('#live-voice-speak').isDisabled(), true, 'TTS must stay disabled while recording is active');
    assert.equal(await page.locator('#live-voice-use-transcript').isDisabled(), true, 'transcript insertion must stay disabled while recording');
    await page.locator('#live-voice-record').click();
-   await page.waitForFunction(() => document.querySelector('#live-voice-transcript')?.value === 'synthetic spoken query');
+   await waitForCspCompatibleFunction(page, () => document.querySelector('#live-voice-transcript')?.value === 'synthetic spoken query');
    assert.equal(await page.evaluate(() => window.__voiceTrackStops), 1, 'microphone tracks were not released after recording');
    await page.locator('#live-voice-use-transcript').click();
    assert.equal(await page.locator('#b1-prompt').inputValue(), 'synthetic spoken query');
@@ -798,7 +846,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await page.locator('#live-voice-audio').waitFor({state:'visible'});
    await page.locator('#live-voice-speech-status').getByText(/Аудио готово/).waitFor();
    assert.match(await page.locator('#live-voice-audio').getAttribute('src'), /^blob:/);
-   await page.waitForFunction(() => !document.querySelector('#live-voice-speak').disabled);
+   await waitForCspCompatibleFunction(page, () => !document.querySelector('#live-voice-speak').disabled);
    await nav('chat');
    const memoryBefore = await api('snapshot');
    const memorySession = memoryBefore.state.session_id;
@@ -830,7 +878,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
                 'the synthetic UI acknowledgement must not change history');
    await page.unroute('**/api/b1');
    await nav('blender');
-   await page.waitForFunction(() => document.querySelector('#live-blender-status')?.textContent.includes('Компонент: доступен'));
+   await waitForCspCompatibleFunction(page, () => document.querySelector('#live-blender-status')?.textContent.includes('Компонент: доступен'));
    const blenderStatus = await api('blender_status', {session_id:memorySession});
    assert.equal(blenderStatus.blender.component_available, true);
    assert.equal(blenderStatus.blender.executable_exists, false, 'no Blender binary is part of the synthetic test');
@@ -916,13 +964,13 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await history(); await rename(a, 'Альфа vision');
    const beforeNewFromHistory = (await api('snapshot')).state.session_id;
    await page.locator('#b1-new').click();
-   await page.waitForFunction(previous => {
+   await waitForCspCompatibleFunction(page, previous => {
     const button=document.querySelector('#b1-new'), prompt=document.querySelector('#b1-prompt');
     return button && !button.disabled && prompt?.dataset.sessionId && prompt.dataset.sessionId !== previous;
    }, beforeNewFromHistory, {timeout:10000});
    const b = (await api('snapshot')).state.session_id; assert.notEqual(a,b);
    await page.locator('#b1-interaction-mode').selectOption('Agent');
-   await page.waitForFunction(() => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
+   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
     && document.querySelector('#b1-interaction-mode')?.disabled === false);
    const newChatMode = await api('snapshot');
    assert.equal(newChatMode.state.interaction_mode, 'Agent');
@@ -942,7 +990,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await api('set_generation_options', {options:{stream:false}});
    await nav('chat');
    await page.locator('#b1-interaction-mode').selectOption('Agent');
-   await page.waitForFunction(() => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
+   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
     && document.querySelector('#b1-interaction-mode')?.disabled === false);
    await send('vision browser request', 'settings synthetic response');
    assert.equal(await page.locator('#b1-history .b1-message-details').last().getByText(/Reviewer/).count(), 0,
@@ -970,7 +1018,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal(reopenedB.state.interaction_mode, 'Agent', 'the per-chat mode must survive reopening');
    assert.ok(!(await reopenedB.state.uploaded_files).some(f=>f.name === 'browser-image.png'));
    await page.locator('#b1-migration-note').waitFor({state:'hidden'});
-   await page.waitForFunction(id => document.querySelector('#live-files-list')?.dataset.sessionId === id, b);
+   await waitForCspCompatibleFunction(page, id => document.querySelector('#live-files-list')?.dataset.sessionId === id, b);
    await page.locator('#live-files-refresh').click();
    assert.equal(await page.locator('#live-files-list [data-workspace-file-path="browser-note.txt"]').count(), 0,
                 'a chat must not list another chat workspace');
@@ -1053,19 +1101,19 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    await page.locator('#b1-composer button[type=submit]').click();
    await page.getByText('slow synthetic stream fragment', {exact:false}).last().waitFor();
    await page.locator(`#b1-sessions [data-b1-session="${a}"]`).click();
-   await page.waitForFunction(id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id, a);
+   await waitForCspCompatibleFunction(page, id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id, a);
    const switchedTaskDock = page.locator('#b1-task-dock:not([hidden])');
    await switchedTaskDock.waitFor();
    assert.equal(await switchedTaskDock.locator('[data-b1-task-open]').getAttribute('data-session-id'), activeTaskSession,
                 'an in-flight request remains addressable after selecting another chat');
    assert.equal(await page.locator('.desktop-nav [data-page=tasks]').count(), 0, 'long operations have no permanent Background Tasks section');
    await switchedTaskDock.locator('[data-b1-task-open]').click();
-   await page.waitForFunction(id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id,
+   await waitForCspCompatibleFunction(page, id => document.querySelector('#b1-sessions [aria-current=true]')?.dataset.b1Session === id,
     activeTaskSession);
-   await page.waitForFunction(() => document.querySelector('#b1-task-dock')?.hidden === true);
+   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-task-dock')?.hidden === true);
    assert.equal(await page.locator('#b1-stop').isEnabled(), true, 'the originating chat retains Stop for its active operation');
    await page.locator('#b1-stop').click();
-   await page.waitForFunction(() => document.querySelector('#b1-stop')?.disabled === true, null, {timeout:15000});
+   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-stop')?.disabled === true, null, {timeout:15000});
    assert.equal(await page.locator('#b1-task-dock').evaluate(node => node.hidden), true,
                 'the task tray disappears in the originating chat, where inline activity and Stop remain visible');
    await history();
@@ -1089,7 +1137,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim()), '228px');
    await history();
    assert.equal(await page.locator(`[data-history-action=open][data-session-id="${state.a}"]`).count(), 0);
-   await page.locator('.history-entry h2').getByText('Бета проект', {exact:true}).waitFor();
+   await page.locator('.history-entry h3').getByText('Бета проект', {exact:true}).waitFor();
    await open(state.b);
    assert.ok(!(await api('snapshot')).state.uploaded_files.some(f=>f.name === 'browser-image.png'));
    await nav('settings'); await page.locator('[data-settings-tab=workspace]').click();

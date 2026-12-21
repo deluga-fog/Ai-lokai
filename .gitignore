@@ -31,8 +31,6 @@
 /last_model.txt
 /last_reviewer_model.txt
 /chain_model.txt
-/gen_anime_last_*.txt
-/gen_anime_img2img_last_*.txt
 /*_restart.request
 /*_restart.ack
 /picker_setup.request
@@ -55,8 +53,8 @@ venv/
 # Separate B2 test data
 /B2_DATA/
 
-# Generated local B2 source archive
-/B2_DESKTOP_TEST.zip
+# Generated source archives
+/artifacts/archives/B2_DESKTOP_TEST.zip
 
 # Local Windows build workspace
 /.b21-bootstrap/
@@ -64,6 +62,6 @@ venv/
 /.b21-build-work/
 /b21-build-output/
 
-/B21_BUILD_SOURCE.zip
-/FIX4_BUILD_SOURCE.zip
-/FIX4_BUILD_SOURCE.zip.sha256
+/artifacts/archives/B21_BUILD_SOURCE.zip
+/artifacts/archives/FIX4_BUILD_SOURCE.zip
+/artifacts/archives/FIX4_BUILD_SOURCE.zip.sha256

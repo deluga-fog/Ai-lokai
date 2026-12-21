@@ -1,7 +1,7 @@
 """Проверка кэша промпта на сервере (запускать на ПК при запущенной модели).
 Шлёт три запроса с одинаковым длинным префиксом и разными хвостами.
 Замеряет время и prompt_tokens; ускорение не доказывает работу кэша само по себе.
-Использование: python cache_test.py [base_url] [model]
+Использование из корня репозитория: python scripts/diagnostics/cache_test.py [base_url] [model]
 """
 import json, sys, time, urllib.request
 

@@ -740,6 +740,23 @@ class LocalModelLifecycle:
                     'connection_base_url': f'http://127.0.0.1:{PRIMARY_PORT}/v1',
                     'message': 'Запущен выбранный экземпляр; ожидается готовность локального API.'}
 
+    def is_owned_process_running(self) -> bool:
+        """Return whether this manager still owns a live child, without probing the API."""
+        with self._lock:
+            process = self._owned_process
+            if process is None:
+                return False
+            code = process.poll()
+            if code is None:
+                return True
+            self._last_exit_code = code
+            self._owned_process = None
+            self._owned_port = None
+            self._owned_executable = None
+            self._owned_model = ''
+            self._startup_deadline = 0.0
+            return False
+
     def _terminate_owned(self, timeout: float = 8.0) -> bool:
         process = self._owned_process
         if process is None:
@@ -770,8 +787,23 @@ class LocalModelLifecycle:
                     'can_start': not self._port_probe(PRIMARY_PORT),
                     'message': 'Остановлен только процесс, запущенный этим экземпляром Ai-lokai.'}
 
-    def close(self) -> None:
-        """Stop only a direct child whose live Popen handle this object still owns."""
+    def close(self, *, stop_process: bool = True) -> bool:
+        """Release ownership; return whether shutdown succeeded or preservation was requested."""
         with self._lock:
-            if self._owned_process is not None:
-                self._terminate_owned(timeout=8.0)
+            if self._owned_process is None:
+                return True
+            if stop_process:
+                stopped = self._terminate_owned(timeout=8.0)
+                if not stopped:
+                    self._last_failure = (
+                        'Не удалось завершить принадлежащий этому Desktop процесс KoboldCpp '
+                        'за 8 секунд; сервер может продолжить работу.')
+                return stopped
+            # The Desktop is closing but the user chose to keep this server alive.
+            # Drop our Popen handle without signaling the external process.
+            self._owned_process = None
+            self._owned_port = None
+            self._owned_executable = None
+            self._owned_model = ''
+            self._startup_deadline = 0.0
+            return True

@@ -39,4 +39,4 @@ Arena — отдельный облачный провайдер, выключе
 python windows_app/tests/build_b2_test_archive.py
 ```
 
-Архив не хранится в Git. Созданный ZIP остаётся в папке исходников.
+Тестовый ZIP хранится в [`../../artifacts/archives/B2_DESKTOP_TEST.zip`](../../artifacts/archives/B2_DESKTOP_TEST.zip). Повторный запуск сборщика обновляет этот артефакт.

@@ -25,7 +25,6 @@ class SmartCacheToolCallGuardTests(unittest.TestCase):
             return next(replies)
 
         with mock.patch.object(agent, "WEB_MODE", False), \
-             mock.patch.object(agent, "PROMPT_MODE", False), \
              mock.patch.object(agent, "_compact_history", return_value=0), \
              mock.patch.object(agent, "_auto_compact", return_value=""), \
              mock.patch.object(agent, "_note_ctx"), \

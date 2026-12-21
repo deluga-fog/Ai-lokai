@@ -261,6 +261,54 @@ class LocalModelLifecycleTests(unittest.TestCase):
         old.close()
         self.assertEqual(child.terminated, 1)
 
+    def test_close_prompt_state_only_reports_a_live_owned_popen_child(self):
+        processes = []
+        lifecycle = self.lifecycle(
+            popen_factory=lambda *args, **kwargs: processes.append(FakeProcess(*args, **kwargs)) or processes[-1],
+            platform='nt', readiness_probe=lambda _port: False, port_probe=lambda _port: False)
+        lifecycle.set_models_directory(str(self.legacy))
+        self.assertFalse(lifecycle.is_owned_process_running())
+        lifecycle.start(self.model, {'gpu_layers': 0, 'gpu_backend': 'cpu'})
+        child = processes[0]
+        self.assertTrue(lifecycle.is_owned_process_running())
+        child.exit_code = 0
+        self.assertFalse(lifecycle.is_owned_process_running())
+        self.assertIsNone(lifecycle._owned_process)
+
+    def test_close_reports_timeout_instead_of_hiding_a_running_server(self):
+        processes = []
+        lifecycle = self.lifecycle(
+            popen_factory=lambda *args, **kwargs: processes.append(FakeProcess(*args, **kwargs)) or processes[-1],
+            platform='nt', readiness_probe=lambda _port: False, port_probe=lambda _port: False)
+        lifecycle.set_models_directory(str(self.legacy))
+        lifecycle.start(self.model, {'gpu_layers': 0, 'gpu_backend': 'cpu'})
+        child = processes[0]
+        child.terminate = mock.Mock()
+        child.wait = mock.Mock(side_effect=model_lifecycle_module.subprocess.TimeoutExpired('koboldcpp.exe', 8))
+        self.assertFalse(lifecycle.close(stop_process=True))
+        self.assertIs(lifecycle._owned_process, child)
+        self.assertIn('может продолжить работу', lifecycle._last_failure)
+
+    def test_close_can_relinquish_an_owned_server_without_stopping_it(self):
+        processes = []
+        lifecycle = self.lifecycle(
+            popen_factory=lambda *args, **kwargs: processes.append(FakeProcess(*args, **kwargs)) or processes[-1],
+            platform='nt', readiness_probe=lambda _port: False, port_probe=lambda _port: False)
+        lifecycle.set_models_directory(str(self.legacy))
+        lifecycle.start(self.model, {'gpu_layers': 0, 'gpu_backend': 'cpu'})
+        child = processes[0]
+
+        lifecycle.close(stop_process=False)
+        self.assertEqual(child.terminated, 0, 'No must leave the model server running')
+        self.assertIsNone(lifecycle._owned_process, 'the closing Desktop relinquishes its Popen ownership')
+
+        replacement = self.lifecycle(platform='nt', readiness_probe=lambda port: port == 5001,
+                                     port_probe=lambda _port: True)
+        self.assertEqual(replacement.status()['state'], 'running_external')
+        with self.assertRaises(RuntimeError):
+            replacement.stop()
+        self.assertEqual(child.terminated, 0, 'a later Desktop must not stop an unowned process')
+
     def test_supported_option_validation_is_strict(self):
         bad_options = (
             {'context_tokens': True}, {'context_tokens': 1000}, {'gpu_layers': -1},

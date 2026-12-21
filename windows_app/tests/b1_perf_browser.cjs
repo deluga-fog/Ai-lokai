@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const {execFileSync} = require('node:child_process');
 const {chromium} = require('playwright-core');
+const {waitForCspCompatibleFunction} = require('./browser_diagnostics.cjs');
 const baseline = process.argv.includes('--baseline');
 const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
 (async () => {
@@ -17,7 +18,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
       if (req.action === 'snapshot') {
         snapshots++;
         data={ok:true,cursor:0,state:{session_id:'id0',messages,sessions},
-          active:{session_id:'id0',request_id:'request',answer:'stream start'+(baseline?' chunk'.repeat(snapshots):''),reasoning:'thought'},terminal:null};
+          active:{session_id:'id0',request_id:'request',answer:'stream start'+(baseline?' chunk'.repeat(snapshots):''),reasoning:'thought',reasoning_available:true},terminal:null};
       } else if (req.action === 'events') {
         eventCalls++;
         const events=eventCalls <= 8?[{type:'assistant_delta',text:' chunk',session_id:'id0',request_id:'request'}]:[];
@@ -37,7 +38,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
       await page.route('**/desktop/services/desktop-live.js', route => route.fulfill({status:200,contentType:'application/javascript',body:old}));
     }
     await page.goto(process.env.B1_TEST_URL+'/desktop/',{waitUntil:'domcontentloaded'});
-    await page.waitForFunction(() => document.querySelectorAll('#b1-history > .message').length === 301, null,{timeout:10000});
+    await waitForCspCompatibleFunction(page, () => document.querySelectorAll('#b1-history > .message').length === 301, null,{timeout:10000});
     await page.evaluate(() => {
       const history=document.querySelector('#b1-history'); document.querySelector('#b1-conversation-scroll').scrollTop=0;
       window.beforeMessage=history.children[0]; window.beforeSession=document.querySelector('#b1-sessions').children[0];
@@ -50,7 +51,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
       window.sObserver=new MutationObserver(records=>{for(const r of records){window.measure.sessionAdds+=r.addedNodes.length;window.measure.sessionRemoves+=r.removedNodes.length;}});
       window.hObserver.observe(history,{childList:true}); window.sObserver.observe(document.querySelector('#b1-sessions'),{childList:true});
     });
-    await page.waitForFunction(() => (document.querySelector('#b1-history').lastElementChild?.textContent.match(/chunk/g)||[]).length >= 5, null,{timeout:12000});
+    await waitForCspCompatibleFunction(page, () => (document.querySelector('#b1-history').lastElementChild?.textContent.match(/chunk/g)||[]).length >= 5, null,{timeout:12000});
     const result=await page.evaluate(()=>({ ...window.measure, elapsedMs: Math.round(performance.now()-window.measure.start),
       sameMessage:window.beforeMessage===document.querySelector('#b1-history').children[0],
       sameSession:window.beforeSession===document.querySelector('#b1-sessions').children[0],
@@ -80,10 +81,10 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
         selected:document.querySelector('#b1-history .message:last-child .message-text').contains(window.getSelection().anchorNode)}));
       assert(live.same && live.selected, 'active selection must survive streamed deltas');
       await page.evaluate(() => window.getSelection().removeAllRanges());
-      await page.waitForFunction(() => (document.querySelector('#b1-history').lastElementChild?.textContent.match(/chunk/g)||[]).length >= 8,null,{timeout:5000});
+      await waitForCspCompatibleFunction(page, () => (document.querySelector('#b1-history').lastElementChild?.textContent.match(/chunk/g)||[]).length >= 8,null,{timeout:5000});
       await page.waitForTimeout(500);
-      assert(!(await page.locator('#b1-thought').innerText()).includes('thought'),
-             'provider-private reasoning from the active snapshot must not be rendered');
+      assert.equal(await page.locator('#b1-reasoning-text').textContent(), 'thought',
+             'the active snapshot renders only its exact provider-returned reasoning text');
 
       // Follow the live response only when the reader is already at the end;
       // preserve the exact reading position when they have scrolled upward.
@@ -95,7 +96,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
       assert(beforeFollow.scrollHeight > beforeFollow.clientHeight, 'synthetic history must overflow to test message scrolling');
       assert(beforeFollow.scrollHeight-beforeFollow.scrollTop-beforeFollow.clientHeight < 2, 'fixture must begin pinned to the end');
       scrollDeltasRemaining=1;
-      await page.waitForFunction(length =>
+      await waitForCspCompatibleFunction(page, length =>
         document.querySelector('#b1-history .b1-message-streaming .message-text')?.textContent.length > length,
         beforeFollow.textLength, {timeout:8000});
       const followed = await page.evaluate(() => {
@@ -109,7 +110,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
       const beforeReading = await page.evaluate(() => ({scrollTop:document.querySelector('#b1-conversation-scroll').scrollTop,
         textLength:document.querySelector('#b1-history .b1-message-streaming .message-text').textContent.length}));
       scrollDeltasRemaining=1;
-      await page.waitForFunction(length =>
+      await waitForCspCompatibleFunction(page, length =>
         document.querySelector('#b1-history .b1-message-streaming .message-text')?.textContent.length > length,
         beforeReading.textLength, {timeout:8000});
       const stayed = await page.evaluate(() => ({scrollTop:document.querySelector('#b1-conversation-scroll').scrollTop,
@@ -125,7 +126,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
       });
       assert(beforeShortViewport.scrollHeight > beforeShortViewport.clientHeight, 'short viewport must retain a scrollable message history');
       scrollDeltasRemaining=1;
-      await page.waitForFunction(length =>
+      await waitForCspCompatibleFunction(page, length =>
         document.querySelector('#b1-history .b1-message-streaming .message-text')?.textContent.length > length,
         beforeShortViewport.textLength, {timeout:8000});
       const shortViewport = await page.evaluate(() => {
@@ -151,7 +152,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
       assert(composerAtBottom.gap<2, 'a reader pinned to the end stays pinned when the composer grows');
       assert(composerAtBottom.composerBottom<=composerAtBottom.viewportHeight, `the composer remains visible in a short window: ${JSON.stringify({composerBefore,composerAtBottom})}`);
       await page.evaluate(() => { document.querySelector('#b1-conversation-scroll').scrollTop=0; });
-      await page.waitForFunction(() => !document.querySelector('#b1-return-bottom').hidden);
+      await waitForCspCompatibleFunction(page, () => !document.querySelector('#b1-return-bottom').hidden);
       const readingPosition=await page.evaluate(() => document.querySelector('#b1-conversation-scroll').scrollTop);
       await page.locator('#b1-prompt').fill('one\ntwo\nthree\nfour\nfive\nsix\nseven');
       await page.waitForTimeout(100);
@@ -249,7 +250,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
       await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});
     });
     await page.goto(process.env.B1_TEST_URL+'/desktop/',{waitUntil:'domcontentloaded'});
-    await page.waitForFunction(() => document.querySelector('#b1-history')?.textContent.includes('recovered complete after'),null,{timeout:10000});
+    await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-history')?.textContent.includes('recovered complete after'),null,{timeout:10000});
     const answer=await page.locator('#b1-history .assistant .message-text').innerText();
     assert.equal(answer.trim(),'recovered complete after'); assert.equal(snapshots,2); assert.equal(sends,0);
     console.log('events_expired recovery via one snapshot without resend: OK');
@@ -278,12 +279,12 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
       await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)});
     });
     await page.goto(process.env.B1_TEST_URL+'/desktop/',{waitUntil:'domcontentloaded'});
-    await page.waitForFunction(() => document.querySelectorAll('#b1-history > .message').length === 300,null,{timeout:10000});
+    await waitForCspCompatibleFunction(page, () => document.querySelectorAll('#b1-history > .message').length === 300,null,{timeout:10000});
     await page.evaluate(() => { document.querySelector('#b1-conversation-scroll').scrollTop=0; });
-    await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('b1-chat-scroll-v1') || '{}').s1?.top === 0);
+    await waitForCspCompatibleFunction(page, () => JSON.parse(sessionStorage.getItem('b1-chat-scroll-v1') || '{}').s1?.top === 0);
     await page.locator('#b1-sessions [data-b1-session="s2"]').click();
-    await page.waitForFunction(() => document.querySelector('#b1-history')?.dataset.session === 's2',null,{timeout:10000});
-    await page.waitForFunction(() => document.querySelector('#b1-sessions [data-b1-session="s2"]')?.getAttribute('aria-current') === 'true',null,{timeout:10000});
+    await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-history')?.dataset.session === 's2',null,{timeout:10000});
+    await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-sessions [data-b1-session="s2"]')?.getAttribute('aria-current') === 'true',null,{timeout:10000});
     let position=await page.evaluate(() => {
       const scroll=document.querySelector('#b1-conversation-scroll');
       return {top:scroll.scrollTop,height:scroll.scrollHeight,client:scroll.clientHeight};
@@ -292,27 +293,27 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
     assert(position.height-position.top-position.client < 2,
       'a chat without a saved position must open at the latest message');
     await page.evaluate(() => { document.querySelector('#b1-conversation-scroll').scrollTop=0; });
-    await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('b1-chat-scroll-v1') || '{}').s2?.top === 0);
+    await waitForCspCompatibleFunction(page, () => JSON.parse(sessionStorage.getItem('b1-chat-scroll-v1') || '{}').s2?.top === 0);
     await page.locator('#b1-sessions [data-b1-session="s1"]').click();
-    await page.waitForFunction(() => document.querySelector('#b1-history')?.dataset.session === 's1',null,{timeout:10000});
+    await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-history')?.dataset.session === 's1',null,{timeout:10000});
     position=await page.evaluate(() => {
       const scroll=document.querySelector('#b1-conversation-scroll');
       return {top:scroll.scrollTop,height:scroll.scrollHeight,client:scroll.clientHeight};
     });
     assert.equal(position.top,0,'switching chats restores a saved reading position');
     await page.evaluate(() => { const scroll=document.querySelector('#b1-conversation-scroll'); scroll.scrollTop=scroll.scrollHeight; });
-    await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('b1-chat-scroll-v1') || '{}').s1?.atBottom === true);
+    await waitForCspCompatibleFunction(page, () => JSON.parse(sessionStorage.getItem('b1-chat-scroll-v1') || '{}').s1?.atBottom === true);
     await page.locator('#b1-sessions [data-b1-session="s2"]').click();
-    await page.waitForFunction(() => document.querySelector('#b1-history')?.dataset.session === 's2',null,{timeout:10000});
+    await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-history')?.dataset.session === 's2',null,{timeout:10000});
     position=await page.evaluate(() => {
       const scroll=document.querySelector('#b1-conversation-scroll');
       return {top:scroll.scrollTop,height:scroll.scrollHeight,client:scroll.clientHeight};
     });
     assert.equal(position.top,0,'each chat keeps its own saved position');
     await page.evaluate(() => { const scroll=document.querySelector('#b1-conversation-scroll'); scroll.scrollTop=scroll.scrollHeight; });
-    await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('b1-chat-scroll-v1') || '{}').s2?.atBottom === true);
+    await waitForCspCompatibleFunction(page, () => JSON.parse(sessionStorage.getItem('b1-chat-scroll-v1') || '{}').s2?.atBottom === true);
     await page.locator('#b1-sessions [data-b1-session="s1"]').click();
-    await page.waitForFunction(() => document.querySelector('#b1-history')?.dataset.session === 's1',null,{timeout:10000});
+    await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-history')?.dataset.session === 's1',null,{timeout:10000});
     position=await page.evaluate(() => {
       const scroll=document.querySelector('#b1-conversation-scroll');
       return {top:scroll.scrollTop,height:scroll.scrollHeight,client:scroll.clientHeight};

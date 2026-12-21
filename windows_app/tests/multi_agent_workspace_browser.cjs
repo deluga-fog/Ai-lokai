@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const {pathToFileURL} = require('node:url');
 const {chromium} = require('playwright-core');
+const {waitForCspCompatibleFunction} = require('./browser_diagnostics.cjs');
 
 (async () => {
   const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
@@ -40,7 +41,7 @@ const {chromium} = require('playwright-core');
     await firstDraft.fill('Черновик области один');
     await firstMode.selectOption('Agent');
     await firstThread.evaluate(node => { node.scrollTop=140; });
-    await page.waitForFunction(() => document.querySelectorAll('.workspace-pane')[0].querySelector('.thread').scrollTop > 0);
+    await waitForCspCompatibleFunction(page, () => document.querySelectorAll('.workspace-pane')[0].querySelector('.thread').scrollTop > 0);
     const originalScroll=await firstThread.evaluate(node => node.scrollTop);
 
     await secondChat.selectOption('chat-b');

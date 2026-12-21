@@ -101,8 +101,7 @@ class LocalImageToolTests(unittest.TestCase):
         state.write_text(f"model={model}\n", encoding="utf-8")
         setting = self.root / "vision_mode.txt"
         setting.write_text("1", encoding="ascii")
-        with mock.patch.object(agent, "PROMPT_MODE", False), \
-             mock.patch.object(agent, "MODELS_DIR", models), \
+        with mock.patch.object(agent, "MODELS_DIR", models), \
              mock.patch.object(agent, "PRIMARY_SERVER_STATE_FILE", state), \
              mock.patch.object(agent, "VISION_MODE_FILE", setting):
             self.assertTrue(agent.is_vision_enabled())
@@ -237,7 +236,6 @@ class LocalImageToolTests(unittest.TestCase):
             return next(replies)
 
         with mock.patch.object(agent, "WEB_MODE", False), \
-             mock.patch.object(agent, "PROMPT_MODE", False), \
              mock.patch.object(agent, "is_vision_enabled", return_value=True), \
              mock.patch.object(agent, "_load_policy", return_value=self.empty_policy), \
              mock.patch.object(agent, "_tool_role_enabled", return_value=False), \
@@ -306,8 +304,7 @@ class LocalImageToolTests(unittest.TestCase):
             def start(self):
                 pass
 
-        with mock.patch.object(agent, "PROMPT_MODE", False), \
-             mock.patch.object(agent, "save_session", return_value=True), \
+        with mock.patch.object(agent, "save_session", return_value=True), \
              mock.patch.object(agent, "_set_agent_activity"), \
              mock.patch.object(manager, "_publish"), \
              mock.patch.object(web_app.threading, "Thread", DummyThread):

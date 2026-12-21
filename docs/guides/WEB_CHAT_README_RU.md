@@ -1,6 +1,6 @@
 # Desktop: локальный веб-preview и API
 
-Это руководство относится к текущему Desktop B1, а не к удалённому standalone web UI. Для отдельного preview используйте `B2_START.bat` в чистой папке вне `D:\AI` и его подпапок; интерфейс загружается с **`/desktop/`** на loopback-порту 18765. Инструкции по подготовке тестовой копии — в [B2_README_RU.md](B2_README_RU.md). Windows EXE описан в [B21_BUILD_RU.md](windows_app/B21_BUILD_RU.md).
+Это руководство относится к текущему Desktop B1, а не к удалённому standalone web UI. Для отдельного preview используйте `B2_START.bat` в чистой папке вне `D:\AI` и его подпапок; интерфейс загружается с **`/desktop/`** на loopback-порту 18765. Инструкции по подготовке тестовой копии — в [B2_README_RU.md](B2_README_RU.md). Windows EXE описан в [B21_BUILD_RU.md](B21_BUILD_RU.md).
 
 ## Подключение модели и данные
 

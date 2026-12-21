@@ -92,7 +92,7 @@ def desktop_data_directory(program: Path, environ: dict[str, str]) -> Path:
             except (OSError, ValueError, AttributeError):
                 source = None
             if source != str(legacy):
-                raise RuntimeError('Найдены две независимые папки данных B2.1. Перенос остановлен, чтобы не потерять историю или правила. См. B21_BUILD_RU.md.')
+                raise RuntimeError('Найдены две независимые папки данных B2.1. Перенос остановлен, чтобы не потерять историю или правила. См. docs/guides/B21_BUILD_RU.md.')
         return destination
     base.mkdir(parents=True, exist_ok=True)
     temporary = base / ('.migration-' + uuid.uuid4().hex)

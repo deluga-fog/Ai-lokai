@@ -505,15 +505,19 @@ function renderActiveTaskDock(elapsed) {
     actions.append(open, stop);
     header.append(heading, stateBlock, actions);
     const details = document.createElement('details'); details.className = 'b1-task-details';
-    const summary = document.createElement('summary'); summary.textContent = 'Список действий и вывод';
+    const summary = document.createElement('summary'); summary.textContent = 'Список действий, reasoning и вывод';
     const tools = document.createElement('div'); tools.className = 'b1-task-tools';
+    const reasoningBlock = document.createElement('section'); reasoningBlock.className = 'b1-task-reasoning'; reasoningBlock.hidden = true;
+    const reasoningTitle = document.createElement('h3'); reasoningTitle.textContent = 'Текст reasoning от провайдера';
+    const reasoning = document.createElement('pre'); reasoning.className = 'b1-task-reasoning-text';
+    reasoningBlock.append(reasoningTitle, reasoning);
     const answerBlock = document.createElement('div'); answerBlock.className = 'b1-task-answer-block'; answerBlock.hidden = true;
     const answerTitle = document.createElement('h3'); answerTitle.textContent = 'Текущий ответ';
     const answer = document.createElement('pre'); answer.className = 'b1-task-answer';
     answerBlock.append(answerTitle, answer);
     const empty = document.createElement('p'); empty.className = 'b1-task-empty';
     empty.textContent = 'Ожидание событий ядра. Проценты выполнения не оцениваются.';
-    details.append(summary, tools, answerBlock, empty);
+    details.append(summary, tools, reasoningBlock, answerBlock, empty);
     article.append(header, details);
     dock.replaceChildren(article);
     dock._taskSessionTitle = title;
@@ -523,6 +527,8 @@ function renderActiveTaskDock(elapsed) {
     dock._taskStop = stop;
     dock._taskDetails = details;
     dock._taskTools = tools;
+    dock._taskReasoningBlock = reasoningBlock;
+    dock._taskReasoning = reasoning;
     dock._taskAnswerBlock = answerBlock;
     dock._taskAnswer = answer;
     dock._taskEmpty = empty;
@@ -530,6 +536,10 @@ function renderActiveTaskDock(elapsed) {
   }
   const currentSession = (snapshot?.state?.sessions || []).find(item => item.id === active.session_id);
   if (dock._taskSessionTitle) dock._taskSessionTitle.textContent = currentSession?.title || `Чат · ${String(active.session_id || '').slice(0, 8)}`;
+  const reasoningText = typeof active.reasoning === 'string' ? active.reasoning.slice(0, 24000) : '';
+  if (dock._taskReasoningBlock) dock._taskReasoningBlock.hidden = !reasoningText.trim();
+  if (dock._taskReasoning && dock._taskReasoning.textContent !== reasoningText)
+    dock._taskReasoning.textContent = reasoningText;
   const answerText = active.answer ? redactActivityText(String(active.answer).slice(-3000))
     : String(dock._taskAnswer?.textContent || '');
   const currentTool = (active.tools || []).slice().reverse().find(item => item.status === 'running');
@@ -561,13 +571,13 @@ function renderActiveTaskDock(elapsed) {
   }
   dock._taskAnswerBlock.hidden = !answerText;
   setPlainText(dock._taskAnswer, answerText);
-  dock._taskEmpty.hidden = Boolean(tools.length || answerText || active.permission);
+  dock._taskEmpty.hidden = Boolean(tools.length || reasoningText.trim() || answerText || active.permission);
 }
 export function liveChatPage() {
   return `<div class="chat-screen" id="b1-chat">
     <div class="chat-header"><div><span class="page-kicker">РАБОЧЕЕ ПРОСТРАНСТВО</span><h1>Чат</h1><p id="b1-mode-description">Выберите Chat или Agent для этого чата.</p></div></div>
     <p class="b1-migration-note" id="b1-migration-note" hidden>Старые вызовы субагента и Reviewer сохранены только как история; автоматическое продолжение отменено владельцем.</p>
-    <div class="demo-banner"><strong>Подключено к ядру</strong><span>Команды и инструменты могут изменять файлы. Workspace не является песочницей ОС.</span></div>
+    <div class="demo-banner" id="b1-core-warning"><strong>Подключено к ядру</strong><span>Команды и инструменты могут изменять файлы. Workspace не является песочницей ОС.</span></div>
     <div class="b1-live-status" id="b1-provider" role="status">Проверка KoboldCpp…</div>
     <div class="b1-live-status" id="b1-status" role="status">Подключение…</div>
     <button type="button" class="button-quiet b1-live-warning" id="b1-ack" hidden>Я проверил историю и файлы; очистить очередь</button>
@@ -575,7 +585,21 @@ export function liveChatPage() {
       <div class="b1-conversation-scroll" id="b1-conversation-scroll" role="region" aria-label="Сообщения, действия и подтверждения этого чата" tabindex="0">
         <div class="message-list" id="b1-history" aria-live="polite"></div>
         <div id="b1-active-details"></div>
-        <details class="thinking b1-private-thinking" id="b1-thought" hidden data-activity-status="idle"><summary><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-thinking-brain"></use></svg><span>Активность запроса</span><span id="b1-activity-status" role="status" aria-live="polite"></span><span id="b1-activity-marker" aria-hidden="true"></span><span id="b1-activity-spinner" aria-hidden="true"></span></summary><p class="b1-activity-disclaimer">Внутренние рассуждения модели не отображаются. Статус и действия показываются только по событиям текущего хода.</p><div class="b1-activity-items"></div></details>
+        <details class="thinking b1-private-thinking" id="b1-thought" hidden data-activity-status="idle">
+          <summary>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-thinking-brain"></use></svg>
+            <span>Активность запроса</span>
+            <span id="b1-activity-status" role="status" aria-live="polite"></span>
+            <span id="b1-activity-marker" aria-hidden="true"></span>
+            <span id="b1-activity-spinner" aria-hidden="true"></span>
+          </summary>
+          <p class="b1-activity-disclaimer">Здесь показан только текст reasoning, фактически полученный от провайдера в текущем ходе.</p>
+          <section class="b1-reasoning-block" id="b1-reasoning-block" hidden aria-label="Текст reasoning от провайдера">
+            <h3>Текст reasoning от провайдера</h3>
+            <pre class="b1-live-pre" id="b1-reasoning-text"></pre>
+          </section>
+          <div class="b1-activity-items"></div>
+        </details>
         <section class="b1-live-permission" id="b1-permission" hidden aria-live="assertive" aria-labelledby="b1-permission-title">
           <h2 id="b1-permission-title">Требуется подтверждение действия</h2><p id="b1-why"></p><pre id="b1-command"></pre><pre id="b1-risk"></pre>
           <p>Ничего не выполнено до вашего решения. Разрешённое действие не изолировано операционной системой.</p>
@@ -983,24 +1007,39 @@ function reconcileHistory(history, messages, active, sessionId) {
   }
 }
 
-function reconcileSessions(container, sessions, selected, locked) {
+function reconcileSessions(container, sessions, selected, locked, archiveLocked = locked) {
   if (!container) return;
-  const recent = Array.isArray(sessions) ? sessions.slice(0, 8) : [];
+  const available = Array.isArray(sessions) ? sessions.filter(item => item.archived !== true) : [];
+  const recent = available.slice(0, 8);
   if (selected && !recent.some(item => item.id === selected)) {
-    const current = sessions.find(item => item.id === selected);
+    const current = available.find(item => item.id === selected);
     if (current) recent.push(current);
   }
   const key = JSON.stringify(recent.map(item => [item.id, item.preview, item.title]));
-  if (container._sessionsKey === key && container._selected === selected && container._locked === locked) return;
-  container._sessionsKey = key; container._selected = selected; container._locked = locked;
-  const existing = new Map(Array.from(container.children, node => [node.dataset.b1Session, node]));
+  if (container._sessionsKey === key && container._selected === selected
+      && container._locked === locked && container._archiveLocked === archiveLocked) return;
+  container._sessionsKey = key; container._selected = selected;
+  container._locked = locked; container._archiveLocked = archiveLocked;
+  const existing = new Map(Array.from(container.children, node => [node.dataset.b1SessionRow, node]));
   for (let i = 0; i < recent.length; i++) {
     const item = recent[i];
-    let button = existing.get(item.id);
-    if (!button) {
-      button = document.createElement('button'); button.type = 'button';
+    let row = existing.get(item.id);
+    if (!row) {
+      row = document.createElement('div'); row.className = 'b1-session-row';
+      row.dataset.b1SessionRow = item.id;
+      const button = document.createElement('button'); button.type = 'button';
       button.className = 'button-quiet'; button.dataset.b1Session = item.id;
+      const menu = document.createElement('details'); menu.className = 'b1-session-menu';
+      const summary = document.createElement('summary'); summary.textContent = '⋯';
+      summary.setAttribute('aria-label', `Меню чата: ${item.title || item.preview || 'Новый чат'}`);
+      const menuContent = document.createElement('div'); menuContent.className = 'b1-session-menu-content';
+      const archive = document.createElement('button'); archive.type = 'button';
+      archive.dataset.historyAction = 'archive'; archive.dataset.sessionId = item.id;
+      archive.textContent = 'Архивировать';
+      menuContent.append(archive); menu.append(summary, menuContent); row.append(button, menu);
     }
+    const button = row.querySelector('[data-b1-session]');
+    const archive = row.querySelector('[data-history-action="archive"]');
     const title = item.title || item.preview || 'Новый чат';
     if (button.textContent !== title) button.textContent = title;
     button.title = title;
@@ -1008,10 +1047,16 @@ function reconcileSessions(container, sessions, selected, locked) {
     const current = String(item.id === selected);
     if (button.getAttribute('aria-current') !== current) button.setAttribute('aria-current', current);
     if (button.disabled !== locked) button.disabled = locked;
-    if (container.children[i] !== button) container.insertBefore(button, container.children[i] || null);
+    row.querySelector('.b1-session-menu > summary')?.setAttribute('aria-label', `Меню чата: ${title}`);
+    if (archive) {
+      archive.dataset.sessionId = item.id;
+      archive.setAttribute('aria-label', `Архивировать чат: ${title}`);
+      archive.disabled = archiveLocked;
+    }
+    if (container.children[i] !== row) container.insertBefore(row, container.children[i] || null);
     existing.delete(item.id);
   }
-  for (const button of existing.values()) button.remove();
+  for (const row of existing.values()) row.remove();
   if (!container.children.length) {
     const empty = document.createElement('span');
     empty.className = 'sidebar-recent-empty';
@@ -1041,7 +1086,8 @@ function render() {
   const sessionSwitchLocked = !online || actionBusy || auxiliaryBusy() || uncertain() || stagedFiles.length > 0;
   const newChatButton = document.querySelector('.desktop-sidebar .new-chat');
   if (newChatButton) newChatButton.disabled = sessionSwitchLocked;
-  reconcileSessions(byId('b1-sessions'), snapshot?.state?.sessions || [], snapshot?.state?.session_id || '', sessionSwitchLocked);
+  reconcileSessions(byId('b1-sessions'), snapshot?.state?.sessions || [], snapshot?.state?.session_id || '',
+    sessionSwitchLocked, sessionSwitchLocked || Boolean(snapshot?.active));
   if (!byId('b1-chat')) return;
   const conversation = byId('b1-conversation-scroll');
   bindConversationScroll(conversation);
@@ -1088,6 +1134,9 @@ function render() {
   byId('b1-ack').hidden = !uncertain();
   byId('b1-ack').disabled = !online || actionBusy || Boolean(snapshot?.active) || auxiliaryBusy();
   if (!snapshot) return;
+  const coreWarning = byId('b1-core-warning');
+  coreWarning.hidden = (snapshot.state.messages || []).some(message =>
+    message && (message.role === 'user' || message.role === 'assistant'));
   const savedFiles = byId('b1-saved-files');
   const savedKey = JSON.stringify([snapshot.state.session_id, snapshot.state.uploaded_files || []]);
   if (savedFiles._savedKey !== savedKey) {
@@ -1110,6 +1159,13 @@ function render() {
   const thought = byId('b1-thought');
   const active = activeForSelected;
   const terminal = snapshot.terminal?.session_id === snapshot.state?.session_id ? snapshot.terminal : null;
+  const reasoningText = typeof (active ? active.reasoning : terminal?.reasoning) === 'string'
+    ? (active ? active.reasoning : terminal.reasoning).slice(0, 24000) : '';
+  const hasReasoningText = Boolean(reasoningText.trim());
+  const reasoningBlock = byId('b1-reasoning-block');
+  const reasoningNode = byId('b1-reasoning-text');
+  if (reasoningBlock) reasoningBlock.hidden = !hasReasoningText;
+  if (reasoningNode && reasoningNode.textContent !== reasoningText) reasoningNode.textContent = reasoningText;
   const statusNode = byId('b1-activity-status');
   const marker = byId('b1-activity-marker');
   const spinner = byId('b1-activity-spinner');
@@ -1131,7 +1187,7 @@ function render() {
     else if (terminal.status === 'failed') { activityStatus = 'error'; activityText = 'Ход завершился с ошибкой'; markerText = '!'; }
     else if (terminal.status === 'incomplete') { activityStatus = 'incomplete'; activityText = 'Ответ завершён не полностью'; markerText = '!'; }
   }
-  thought.hidden = !active && !terminal;
+  thought.hidden = !hasReasoningText;
   thought.dataset.activityStatus = activityStatus;
   thought.classList.toggle('is-active', activityStatus === 'running');
   thought.classList.toggle('is-waiting', activityStatus === 'waiting');
@@ -1167,7 +1223,13 @@ function render() {
 function applyEvents(events) {
   const active = snapshot.active;
   for (const event of events) {
-    if (event.type === 'assistant_delta') {
+    if (event.type === 'reasoning_delta' || event.type === 'reasoning_full') {
+      if (typeof event.text === 'string' && event.text) {
+        const current = typeof active.reasoning === 'string' ? active.reasoning : '';
+        active.reasoning = (current + event.text).slice(0, 24000);
+        active.reasoning_available = Boolean(active.reasoning.trim());
+      }
+    } else if (event.type === 'assistant_delta') {
       const answer = (active.answer || '') + (event.text || '');
       if (answer.length > 1000000) active.answer_truncated = true;
       active.answer = answer.slice(-1000000);
@@ -1206,8 +1268,12 @@ function applyEvents(events) {
         snapshot.state.messages = [...messages.slice(0, -1), ...event.turn_messages];
       }
       snapshot.state.busy = false;
+      const terminalReasoning = typeof event.reasoning === 'string' ? event.reasoning.slice(0, 24000)
+        : typeof active?.reasoning === 'string' ? active.reasoning.slice(0, 24000) : '';
       snapshot.terminal = {session_id:event.session_id, request_id:event.request_id,
-                           status:event.status, finish_reason:event.finish_reason};
+                           status:event.status, finish_reason:event.finish_reason,
+                           reasoning:terminalReasoning,
+                           reasoning_available:Boolean(terminalReasoning.trim())};
       snapshot.active = null;
       notifyWorkspaceChanged(event.session_id);
       return true;
@@ -1352,6 +1418,7 @@ if (desktopLive) {
     if ((!text && !stagedFiles.length) || !online || actionBusy || snapshot?.active || auxiliaryBusy() || uncertain() || !snapshot?.state?.session_id) return;
     const sessionId = snapshot.state.session_id;
     if (stagedFiles.some(file => file.session_id !== sessionId)) { lastError = 'Очередь относится к другому чату. Уберите вложения, прежде чем продолжить.'; render(); return; }
+    snapshot.terminal = null;
     actionBusy = true; mutation++; lastError = ''; render();
     let completed = false;
     try {
@@ -1369,7 +1436,7 @@ if (desktopLive) {
       snapshot.state.messages = [...(snapshot.state.messages || []), {role:'user', content:text}];
       snapshot.state.busy = true;
       snapshot.active = {session_id:result.session_id, request_id:result.request_id,
-                         answer:'', reasoning:'', permission:null, elapsed_seconds:0, _observed:performance.now()};
+                         answer:'', reasoning_available:false, permission:null, elapsed_seconds:0, _observed:performance.now()};
       snapshot.cursor = result.event_cursor;
       snapshot.terminal = null;
       const session = (snapshot.state.sessions || []).find(item => item.id === result.session_id);

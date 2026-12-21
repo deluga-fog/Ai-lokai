@@ -71,7 +71,6 @@ export const state = {
     "local",
     "coding",
     "blender",
-    "images",
     "vision",
     "voice",
     "telegram",
@@ -181,7 +180,6 @@ export function loadDemoModules() {
         "local",
         "coding",
         "artist",
-        "images",
         "full",
         "custom",
       ].includes(data.demoProfile)
