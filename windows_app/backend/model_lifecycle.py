@@ -1,8 +1,8 @@
-"""Explicit local GGUF selection and safe ownership of an optional KoboldCpp child.
+"""Explicit local GGUF selection and safe ownership of an optional KoboldCpp process tree.
 
 The module never downloads binaries/models, edits a legacy installation, or
 claims ownership from a process name or PID file. A server is controllable only
-while this object still holds the Popen handle that launched it.
+while this object still holds the Popen handle that launched its process tree.
 """
 from __future__ import annotations
 
@@ -377,6 +377,35 @@ def _port_in_use(port: int) -> bool:
     return False
 
 
+def _terminate_process_tree(process, *, platform: str, timeout: float) -> bool:
+    """Stop only the Popen-owned process tree, never discover processes by name/port."""
+    if process.poll() is not None:
+        return True
+    if platform != 'nt':
+        process.terminate()
+        return True
+    pid = getattr(process, 'pid', None)
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        result = subprocess.run(
+            ['taskkill', '/PID', str(pid), '/T', '/F'],
+            capture_output=True, text=True, timeout=max(1.0, float(timeout)),
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError, TypeError, ValueError):
+        return False
+
+
+def _wait_for_port_release(port_probe, port: int, timeout: float = 2.0) -> bool:
+    deadline = time.monotonic() + max(0.0, timeout)
+    while port_probe(port):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
 def _http_ready(port: int, timeout: float = 0.25) -> bool:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for path in ('/v1/models', '/api/v1/model', '/'):
@@ -677,7 +706,7 @@ class LocalModelLifecycle:
                             'model_name': self._owned_model, 'can_start': False, 'can_stop': True,
                             'message': 'KoboldCpp запущен этим экземпляром Ai-lokai.'}
                 if time.monotonic() >= self._startup_deadline:
-                    self._last_failure = 'KoboldCpp не стал готов за отведённое время; останавливаю только сохранённый Popen-процесс.'
+                    self._last_failure = 'KoboldCpp не стал готов за отведённое время; останавливаю только дерево процесса, запущенное этим Desktop.'
                     self._terminate_owned(timeout=2)
                     return {'state': 'failed', 'origin': 'none', 'port': port,
                             'can_start': False, 'can_stop': False, 'message': self._last_failure}
@@ -763,10 +792,16 @@ class LocalModelLifecycle:
             return False
         try:
             if process.poll() is None:
-                process.terminate()
+                tree_stopped = False
+                try:
+                    tree_stopped = _terminate_process_tree(process, platform=self._platform, timeout=timeout)
+                except (OSError, subprocess.SubprocessError):
+                    tree_stopped = False
+                if not tree_stopped and process.poll() is None:
+                    process.terminate()
                 process.wait(timeout=timeout)
             self._last_exit_code = process.poll()
-            return True
+            return process.poll() is not None
         except (OSError, subprocess.SubprocessError):
             return False
         finally:
@@ -782,10 +817,16 @@ class LocalModelLifecycle:
             if self._owned_process is None:
                 raise RuntimeError('Этот Desktop не удерживает Popen-процесс сервера; внешний или неидентифицированный процесс не остановлен.')
             if not self._terminate_owned():
-                raise RuntimeError('Не удалось штатно остановить сохранённый Popen-процесс Ai-lokai; внешний процесс не затронут.')
+                raise RuntimeError('Не удалось остановить дерево процесса Ai-lokai; внешний или неидентифицированный процесс не затронут.')
+            if not _wait_for_port_release(self._port_probe, PRIMARY_PORT):
+                ready = self._readiness_probe(PRIMARY_PORT)
+                return {'state': 'running_external' if ready else 'port_in_use_unmanaged',
+                        'origin': 'external_or_unmanaged', 'port': PRIMARY_PORT,
+                        'can_stop': False, 'can_start': False,
+                        'message': 'Дерево процессов Ai-lokai завершено, но порт 5001 всё ещё занят. Оставшийся или внешний сервер не остановлен автоматически.'}
             return {'state': 'stopped', 'origin': 'none', 'can_stop': False,
-                    'can_start': not self._port_probe(PRIMARY_PORT),
-                    'message': 'Остановлен только процесс, запущенный этим экземпляром Ai-lokai.'}
+                    'can_start': True,
+                    'message': 'Остановлено дерево процессов, запущенное этим экземпляром Ai-lokai.'}
 
     def close(self, *, stop_process: bool = True) -> bool:
         """Release ownership; return whether shutdown succeeded or preservation was requested."""
@@ -794,10 +835,12 @@ class LocalModelLifecycle:
                 return True
             if stop_process:
                 stopped = self._terminate_owned(timeout=8.0)
+                if stopped:
+                    stopped = _wait_for_port_release(self._port_probe, PRIMARY_PORT)
                 if not stopped:
                     self._last_failure = (
-                        'Не удалось завершить принадлежащий этому Desktop процесс KoboldCpp '
-                        'за 8 секунд; сервер может продолжить работу.')
+                        'Не удалось подтвердить остановку дерева процессов KoboldCpp этого Desktop '
+                        'за отведённое время; сервер может продолжить работу.')
                 return stopped
             # The Desktop is closing but the user chose to keep this server alive.
             # Drop our Popen handle without signaling the external process.
