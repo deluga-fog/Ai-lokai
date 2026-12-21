@@ -398,13 +398,26 @@ body {
 }
 .jump-button {
   align-self: center;
-  background: #202a23;
-  color: #a7cbb1;
-  border: 1px solid #3a4c3e;
-  border-radius: 20px;
-  font-size: 10px;
-  padding: 6px 10px;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
   margin: 5px;
+  color: #c7c0b8;
+  background: #302e2b;
+  border: 1px solid #5a544e;
+  border-radius: 6px;
+  box-shadow: 0 3px 14px #0005;
+}
+.jump-button:hover {
+  color: #f4f0eb;
+  background: #3b3935;
+  border-color: #91d9bd;
+}
+.jump-button svg {
+  width: 18px;
+  height: 18px;
 }
 .composer-wrap {
   flex: none;

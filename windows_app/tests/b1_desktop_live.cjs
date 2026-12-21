@@ -137,6 +137,8 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true,
     'the live shell has no horizontal overflow at the desktop viewport');
   await createNewChat(page);
+  assert.equal(await page.locator('#b1-chat > .chat-header').isVisible(), true,
+    'a new empty chat keeps its introductory header');
   assert.equal(await page.locator('#b1-core-warning').isVisible(), true,
     'a new empty chat keeps the workspace safety warning visible');
   const permissionsBeforeFirstMessage = (await currentSnapshot(page)).state.permission_policy;
@@ -250,9 +252,21 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await prompt.press('Enter');
   await page.locator('#b1-send').waitFor({state:'hidden',timeout:10000});
   await page.locator('#b1-stop').waitFor({state:'visible',timeout:10000});
-  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-status')?.textContent.includes('Завершение: completed'), null,{timeout:10000});
+  await waitForCspCompatibleFunction(page, () => Boolean(document.querySelector('#b1-activity-status')?.textContent.trim()), null,{timeout:10000});
+  assert.equal(await page.locator('#b1-chat > .chat-header').isVisible(), false,
+    'the introductory header collapses as soon as generation begins');
   assert.equal(await page.locator('#b1-core-warning').isVisible(), false,
-    'the warning hides as soon as the current chat has its first message');
+    'the workspace warning collapses when generation begins');
+  assert.equal(await page.locator('#b1-provider').isVisible(), true,
+    'a provider-unavailable warning remains visible in the conversation view');
+  assert.equal(await page.locator('#b1-status').isVisible(), false,
+    'routine turn status is moved out of the top area while the compact activity indicator remains');
+  assert.equal(await page.locator('#b1-thought').isVisible(), true,
+    'the compact activity indicator stays visible during generation');
+  await page.locator('#b1-send').waitFor({state:'visible',timeout:10000});
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-activity-status')?.textContent === 'Ход завершён успешно', null,{timeout:10000});
+  assert.equal(await page.locator('#b1-core-warning').isVisible(), false,
+    'the workspace warning is hidden once the conversation begins');
   assert.deepEqual((await currentSnapshot(page)).state.permission_policy, permissionsBeforeFirstMessage,
     'hiding the warning changes only presentation and does not modify the permission policy');
   await prompt.fill('composer_ctrl_enter');
@@ -263,7 +277,8 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.keyboard.press('Control+Enter');
   await page.locator('#b1-send').waitFor({state:'hidden',timeout:10000});
   await page.locator('#b1-stop').waitFor({state:'visible',timeout:10000});
-  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-status')?.textContent.includes('Завершение: completed'), null,{timeout:10000});
+  await page.locator('#b1-send').waitFor({state:'visible',timeout:10000});
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-activity-status')?.textContent === 'Ход завершён успешно', null,{timeout:10000});
   assert.equal(await prompt.inputValue(), '', 'Ctrl+Enter submits from the expanded editor without retaining a sent draft');
   await page.keyboard.press('Escape');
   await waitForCspCompatibleFunction(page, () => !document.querySelector('#b1-composer')?.classList.contains('is-expanded'));
@@ -577,7 +592,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await releaseProvider();
   await page.getByText('synthetic streamed answer', {exact:false}).waitFor({timeout:10000});
   assert(eventDropped);
-  await page.getByText('Завершение: completed', {exact:false}).waitFor({timeout:10000});
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-activity-status')?.textContent === 'Ход завершён успешно', null, {timeout:10000});
   assert.equal((await page.locator('#b1-history').innerText()).split('main_simple').length-1, 1);
   await createNewChat(page);
   await page.locator('#b1-interaction-mode').selectOption('Agent');
@@ -605,7 +620,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.locator('#b1-permission:not([hidden])').waitFor({timeout:10000});
   await page.locator('#b1-deny').click();
   await page.locator('#b1-permission').waitFor({state:'hidden',timeout:10000});
-  await page.getByText('Завершение: completed',{exact:false}).waitFor({timeout:10000});
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-activity-status')?.textContent === 'Ход завершён успешно', null, {timeout:10000});
   await createNewChat(page);
   await page.locator('#b1-interaction-mode').selectOption('Agent');
   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-interaction-mode')?.value === 'Agent'
@@ -615,7 +630,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.locator('#b1-permission:not([hidden])').waitFor({timeout:10000});
   await page.locator('#b1-allow').click();
   await page.locator('#b1-permission').waitFor({state:'hidden',timeout:10000});
-  await page.getByText('Завершение: completed',{exact:false}).waitFor({timeout:10000});
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-activity-status')?.textContent === 'Ход завершён успешно', null, {timeout:10000});
   await page.locator('#b1-sessions button').filter({hasText:'main_simple'}).click();
   await page.locator('#b1-history').getByText('main_simple',{exact:true}).waitFor({timeout:10000});
   assert(!(await page.locator('#b1-history').innerText()).includes('permission'));
@@ -628,7 +643,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.reload({waitUntil:'domcontentloaded'});
   await page.getByText('waiting for stop',{exact:false}).waitFor({timeout:10000});
   await page.locator('#b1-stop').click();
-  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-status')?.textContent.includes('Завершение: cancelled'), null, {timeout:10000});
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-activity-status')?.textContent === 'Ход остановлен', null, {timeout:10000});
   await releaseProvider(process.env.B1_FAKE_CANCEL_URL);
   await createNewChat(page);
   let dropped = false;
@@ -643,6 +658,8 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-history').textContent.includes('main_lost'), null, {timeout:10000});
   await page.reload({waitUntil:'domcontentloaded'});
   await page.getByText('Неизвестен результат отправки', {exact:false}).waitFor({timeout:10000});
+  assert.equal(await page.locator('#b1-status').isVisible(), true,
+    'the top status remains available when an uncertain send needs acknowledgement');
   assert.equal((await page.locator('#b1-history').innerText()).split('main_lost').length-1, 1);
   await page.locator('#b1-ack').click();
   await page.unroute('**/api/b1');
@@ -651,14 +668,14 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   const xssStart = apiActions.length;
   await page.locator('#b1-send').click();
   await page.getByText('<img src=x onerror=alert(1)> synthetic',{exact:false}).waitFor({timeout:10000});
-  await page.getByText('Завершение: completed',{exact:false}).waitFor({timeout:10000});
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-activity-status')?.textContent === 'Ход завершён успешно', null, {timeout:10000});
   assert.equal(await page.locator('#b1-history img').count(), 0);
   assert.equal(apiActions.slice(xssStart).filter(action => action === 'snapshot').length, 0, 'normal turn must not request a full snapshot');
   await createNewChat(page);
   await page.locator('#b1-prompt').fill('main_overflow');
   await page.locator('#b1-send').click();
   await page.getByText('overflow finished',{exact:false}).waitFor({timeout:10000});
-  await page.getByText('Завершение: completed',{exact:false}).waitFor({timeout:10000});
+  await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-activity-status')?.textContent === 'Ход завершён успешно', null, {timeout:10000});
   assert.equal((await page.locator('#b1-history').innerText()).split('main_overflow').length-1, 1);
   assert.deepEqual(errors, []);
   browserDiagnostics.assertClean('B1 Desktop browser scenario');

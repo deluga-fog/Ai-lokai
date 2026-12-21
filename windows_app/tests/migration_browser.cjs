@@ -411,8 +411,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    const taskSourceSession = (await api('snapshot')).state.session_id;
    const taskOtherSession = (await api('create_history')).state.session_id;
    await api('select', {session_id:taskSourceSession});
-   // Contract fixture through the actual Desktop snapshot renderer: no model thought
-   // text, accurate terminal states, success-only grouping, and credential redaction.
+   // Contract fixture through the actual Desktop snapshot renderer: no provider
+   // reasoning text, accurate terminal states, success-only grouping, and credential redaction.
    let activityFixtureMode = 'marker-only';
    let reasoningEventSent = false;
    const taskStopRequests = [];
@@ -498,11 +498,15 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    });
    await page.emulateMedia({reducedMotion:'no-preference'});
    await page.reload({waitUntil:'load'});
-   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-thought')?.hidden === true);
-   assert.equal(await page.locator('#b1-thought').evaluate(node => node.hidden), true,
+   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-thought')?.hidden === false);
+   assert.equal(await page.locator('#b1-reasoning-block').evaluate(node => node.hidden), true,
     'a presence marker without provider text must not show a reasoning block');
+   assert.equal(await page.locator('.b1-activity-disclaimer').evaluate(node => node.hidden), true,
+    'the reasoning-only disclaimer stays hidden when no provider text arrived');
+   assert.ok((await page.locator('#b1-activity-status').textContent()).trim(),
+    'current request activity remains visible even when no reasoning text arrived');
    activityFixtureMode = 'reasoning';
-   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-thought')?.hidden === false, null, {timeout:10000});
+   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-reasoning-block')?.hidden === false, null, {timeout:10000});
    assert.equal(reasoningEventSent, true, 'provider reasoning text must arrive through the current-turn event stream');
    assert.equal(await page.locator('#b1-reasoning-text').textContent(), 'provider returned this exact synthetic reasoning');
    await page.locator('#b1-activity-status').getByText('Проверка выполняется', {exact:true}).waitFor();
@@ -609,8 +613,14 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     null, {timeout:10000});
    activityFixtureMode = 'next-turn';
    await page.reload({waitUntil:'load'});
-   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-thought')?.hidden === true,
+   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-thought')?.hidden === false,
     null, {timeout:10000});
+   assert.equal((await page.locator('#b1-activity-status').textContent()).trim(), 'Модель обрабатывает запрос',
+    'a new request shows its own activity status without carrying over a terminal result');
+   assert.equal(await page.locator('.b1-activity-disclaimer').evaluate(node => node.hidden), true,
+    'a new request without reasoning does not display the reasoning-only disclaimer');
+   assert.equal(await page.locator('#b1-reasoning-block').evaluate(node => node.hidden), true,
+    'a new request without reasoning does not display a stale reasoning block');
    assert.equal(await page.locator('#b1-private-thinking .b1-activity-items').locator('> *').count(), 0,
     'a new request with no reasoning clears the previous turn activity rather than reusing it');
    activityFixtureMode = 'permission';

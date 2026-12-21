@@ -606,7 +606,7 @@ export function liveChatPage() {
           <div class="b1-live-permission-actions"><button type="button" id="b1-deny" class="button-quiet">Отклонить</button><button type="button" id="b1-allow" class="button-quiet">Разрешить один раз</button></div>
         </section>
       </div>
-      <button type="button" class="b1-return-bottom" id="b1-return-bottom" hidden aria-label="Перейти к последнему сообщению и действиям">К последнему сообщению ↓</button>
+      <button type="button" class="b1-return-bottom" id="b1-return-bottom" hidden aria-label="Перейти к последнему сообщению и действиям" title="К последнему сообщению"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></button>
     </div>
     <div class="composer-wrap"><form id="b1-composer" class="interactive-composer" aria-label="Сообщение в чат">
       <div class="b1-editor-row">
@@ -1107,6 +1107,13 @@ function render() {
   byId('b1-migration-note').hidden = snapshot?.state?.agent_migration?.delegation_reviewer !== 'owner-cancelled';
   const activeForSelected = snapshot?.active && snapshot.active.session_id === snapshot.state?.session_id
     ? snapshot.active : null;
+  const visibleMessages = snapshot?.state?.messages || [];
+  const hasConversation = Boolean(activeForSelected || visibleMessages.some(message =>
+    message && (message.role === 'user' || message.role === 'assistant')));
+  const chat = byId('b1-chat');
+  chat.classList.toggle('has-conversation', hasConversation);
+  chat.classList.toggle('has-status-alert', !online || Boolean(lastError) || uncertain());
+  chat.classList.toggle('has-provider-alert', Boolean(providerInfo && !providerInfo.ready));
   const locked = !online || actionBusy || Boolean(snapshot?.active) || auxiliaryBusy() || uncertain();
   byId('b1-send').disabled = locked;
   byId('b1-send').hidden = Boolean(activeForSelected);
@@ -1187,7 +1194,9 @@ function render() {
     else if (terminal.status === 'failed') { activityStatus = 'error'; activityText = 'Ход завершился с ошибкой'; markerText = '!'; }
     else if (terminal.status === 'incomplete') { activityStatus = 'incomplete'; activityText = 'Ответ завершён не полностью'; markerText = '!'; }
   }
-  thought.hidden = !hasReasoningText;
+  thought.hidden = !hasReasoningText && !(active && !active.permission) && !terminal;
+  const reasoningDisclaimer = thought.querySelector('.b1-activity-disclaimer');
+  if (reasoningDisclaimer) reasoningDisclaimer.hidden = !hasReasoningText;
   thought.dataset.activityStatus = activityStatus;
   thought.classList.toggle('is-active', activityStatus === 'running');
   thought.classList.toggle('is-waiting', activityStatus === 'waiting');

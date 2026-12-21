@@ -38,7 +38,7 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
     await page.locator('#b1-prompt').fill('test tool');
     await page.locator('#b1-composer').evaluate(form => form.requestSubmit());
     await page.getByText('synthetic response', {exact:false}).last().waitFor({timeout:10000});
-    await page.getByText('Завершение: completed', {exact:false}).last().waitFor({timeout:10000});
+    await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-activity-status')?.textContent === 'Ход завершён успешно', null, {timeout:10000});
     const toolAssistant = page.locator('#b1-history .assistant').last();
     const command = toolAssistant.locator('details.b1-activity-tool > summary').filter({hasText:'Команда'});
     await command.waitFor({timeout:10000});
