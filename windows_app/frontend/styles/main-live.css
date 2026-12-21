@@ -310,6 +310,28 @@ html.ui-compact-height .is-live #b1-chat .composer-note { margin-top:4px; }
 .is-live .message-top strong { color:var(--text); }
 .is-live .message-text { color:var(--text); }
 .is-live .message-text a { color:var(--accent); }
+/* Keep each turn distinct: user messages sit in a right-aligned bubble, while
+   assistant replies stay plain and left-aligned like a reading column. */
+.is-live #b1-history {
+  display:flex; flex-direction:column; gap:20px; width:min(100%,760px); margin-inline:auto;
+  padding:10px 0 8px;
+}
+.is-live #b1-history > .message {
+  display:flex; align-items:flex-start; width:100%; gap:0; margin:0; padding:0; border:0;
+}
+.is-live #b1-history > .message.user { justify-content:flex-end; }
+.is-live #b1-history > .message :is(.message-avatar,.message-top) { display:none; }
+.is-live #b1-history > .message .message-body { flex:0 1 auto; min-width:0; max-width:100%; }
+.is-live #b1-history > .message.user .message-body { max-width:min(82%,620px); }
+.is-live #b1-history > .message.user .message-text {
+  box-sizing:border-box; width:fit-content; max-width:100%; padding:10px 15px;
+  border:1px solid #48443F; border-radius:19px 19px 6px 19px; background:#34322F;
+  color:var(--text); line-height:1.55;
+}
+.is-live #b1-history > .message.user .message-text > :first-child { margin-block-start:0; }
+.is-live #b1-history > .message.user .message-text > :last-child { margin-block-end:0; }
+.is-live #b1-history > .message.assistant .message-body { flex:1 1 100%; }
+.is-live #b1-history > .message.assistant .message-text { padding:0; border:0; background:transparent; }
 .is-live .interactive-composer { background:#2C2B28; border-color:#524C47; }
 .is-live .interactive-composer:focus-within { border-color:var(--accent); box-shadow:0 0 0 1px #91D9BD44; }
 .is-live .interactive-composer textarea { color:var(--text); }

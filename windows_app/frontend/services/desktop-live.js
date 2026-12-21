@@ -930,9 +930,11 @@ function setMessageText(node, text) {
   content._b1Text = text;
 }
 function article(role, text) {
-  const node = document.createElement('article'); node.className = `message ${role === 'user' ? 'user' : 'assistant'}`;
+  const isUser = role === 'user';
+  const node = document.createElement('article'); node.className = `message ${isUser ? 'user' : 'assistant'}`;
   node.dataset.role = role;
-  const avatar = document.createElement('div'); avatar.className = 'message-avatar'; avatar.textContent = role === 'user' ? 'В' : 'A';
+  node.setAttribute('aria-label', isUser ? 'Сообщение пользователя' : 'Ответ Ai-lokai');
+  const avatar = document.createElement('div'); avatar.className = 'message-avatar'; avatar.textContent = isUser ? 'В' : 'A';
   const body = document.createElement('div'); body.className = 'message-body';
   const heading = document.createElement('div'); heading.className = 'message-top';
   const title = document.createElement('strong'); title.textContent = role === 'user' ? 'Вы' : 'Ai-lokai'; heading.append(title);

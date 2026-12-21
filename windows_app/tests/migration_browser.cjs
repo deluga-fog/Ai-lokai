@@ -139,6 +139,23 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.equal(migrated.state.interaction_mode, 'Chat');
    assert.equal(migrated.state.agent_migration?.delegation_reviewer, 'owner-cancelled');
    await page.locator('#b1-migration-note').waitFor({state:'visible'});
+   const splitMessageLayout = await page.evaluate(() => {
+    const user = document.querySelector('#b1-history > .message.user');
+    const assistant = document.querySelector('#b1-history > .message.assistant');
+    if (!user || !assistant) return null;
+    return {
+     userAlignment:getComputedStyle(user).justifyContent,
+     userBubble:getComputedStyle(user.querySelector('.message-text')).backgroundColor,
+     assistantSurface:getComputedStyle(assistant.querySelector('.message-text')).backgroundColor,
+     userLabel:user.getAttribute('aria-label'), assistantLabel:assistant.getAttribute('aria-label'),
+    };
+   });
+   assert.ok(splitMessageLayout, 'migrated conversation should render both message roles');
+   assert.equal(splitMessageLayout.userAlignment, 'flex-end', 'user turns align to the right');
+   assert.notEqual(splitMessageLayout.userBubble, splitMessageLayout.assistantSurface,
+    'user bubble is visually distinct from the plain assistant answer');
+   assert.equal(splitMessageLayout.userLabel, 'Сообщение пользователя');
+   assert.equal(splitMessageLayout.assistantLabel, 'Ответ Ai-lokai');
    const legacyDetails = page.locator('#b1-history .b1-message-details');
    await legacyDetails.getByText('Архивный результат Reviewer · миграция отменена', {exact:true}).waitFor();
    await legacyDetails.getByText('Архивный вызов субагента', {exact:false}).waitFor();
