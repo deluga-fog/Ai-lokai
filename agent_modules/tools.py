@@ -285,7 +285,7 @@ def tool_download_file(url: str, path: str, *, workspace_dir: Path | str | None 
 
 TOOLS = {"web_search": tool_web_search, "web_fetch": tool_web_fetch}
 
-RUNTIME = {"base_url": "", "model": "", "yolo": False}
+RUNTIME = {"base_url": "", "model": "", "yolo": False, "prompt_profile": "auto"}
 
 def tool_blender(args: dict, workspace_dir: Path | str | None = None) -> str:
     if not _blender_mode_available():

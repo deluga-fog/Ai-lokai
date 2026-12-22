@@ -554,6 +554,10 @@ class WebManager:
         self.lock = threading.RLock()
         self.hub = EventHub()
         self.workspace_settings_file = agent_core.RUNTIME_PATHS.data / "desktop_workspace.json"
+        self.prompt_profile_file = agent_core.RUNTIME_PATHS.data / "desktop_prompt_profile.json"
+        self.prompt_profile_override = self._load_prompt_profile_override()
+        if isinstance(getattr(agent_core, "RUNTIME", None), dict):
+            agent_core.RUNTIME["prompt_profile"] = self.prompt_profile_override
         self.default_workspace_root = None
         if os.environ.get("AI_DESKTOP_B1") == "1" and self.workspace_settings_file.exists():
             try:
@@ -1138,6 +1142,52 @@ class WebManager:
             self.base_url, self.model = base_url, model
             agent_core.RUNTIME.update({"base_url": base_url, "model": model})
         return {"base_url": base_url, "model": model}
+
+    @staticmethod
+    def _validate_prompt_profile(value):
+        if not isinstance(value, str) or value not in agent_core.PROMPT_PROFILE_OPTIONS:
+            raise ValueError("Допустимы только профили auto, small, medium и api.")
+        return value
+
+    def _load_prompt_profile_override(self):
+        """Load a known profile ID only; a broken optional preference safely means auto."""
+        path = getattr(self, "prompt_profile_file", agent_core.RUNTIME_PATHS.data / "desktop_prompt_profile.json")
+        try:
+            if path.is_symlink():
+                raise ValueError("Подмена файла настройки профиля.")
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            return self._validate_prompt_profile(raw.get("profile", "auto") if isinstance(raw, dict) else None)
+        except (OSError, ValueError, TypeError, AttributeError):
+            try:
+                return self._validate_prompt_profile(os.environ.get("AI_PROMPT_PROFILE", "auto"))
+            except ValueError:
+                return "auto"
+
+    def prompt_profile_state(self):
+        """Expose only the configured/effective profile and coarse selection reason."""
+        return agent_core.prompt_profile_status(
+            base_url=self.base_url, model=self.model,
+            override=getattr(self, "prompt_profile_override", "auto"),
+        )
+
+    def set_prompt_profile(self, profile):
+        checked = self._validate_prompt_profile(profile)
+        with self.lock:
+            if self._operation_busy():
+                raise RuntimeError("Дождитесь завершения запроса.")
+            path = self.prompt_profile_file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(path.name + "." + secrets.token_hex(8) + ".tmp")
+            try:
+                with temporary.open("x", encoding="utf-8") as stream:
+                    json.dump({"profile": checked}, stream)
+                os.replace(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)
+            self.prompt_profile_override = checked
+            if isinstance(getattr(agent_core, "RUNTIME", None), dict):
+                agent_core.RUNTIME["prompt_profile"] = checked
+        return self.prompt_profile_state()
 
     @staticmethod
     def _validate_generation_options(value, *, partial=False):
@@ -2449,6 +2499,7 @@ class WebManager:
             "permission_policy": agent_core._load_policy(),
             "generation_limit": agent_core.MAX_ANSWER_TOKENS if agent_core.MAX_ANSWER_TOKENS > 0 else None,
             "generation_options": dict(getattr(self, "generation_options", {})),
+            "prompt_profile": self.prompt_profile_state(),
             "primary_port": 5001,
             "interaction_mode": agent_core.normalize_chat_mode(session.get("interaction_mode")),
             "default_interaction_mode": getattr(self, "default_interaction_mode", agent_core.default_chat_mode()),
@@ -2855,6 +2906,9 @@ class RequestHandler(BaseHTTPRequestHandler):
                 elif action == "set_generation_options":
                     result = {"api_version": "1.0-experimental", "ok": True,
                               "generation_options": self.manager.set_generation_options(data.get("options"))}
+                elif action == "set_prompt_profile":
+                    result = {"api_version": "1.0-experimental", "ok": True,
+                              "prompt_profile": self.manager.set_prompt_profile(data.get("profile"))}
                 elif action == "set_generation_limit":
                     value = self.manager.set_generation_limit(data.get("max_tokens"))
                     result = {"api_version": "1.0-experimental", "ok": True, "max_tokens": value}

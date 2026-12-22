@@ -821,6 +821,44 @@ class AdapterTests(unittest.TestCase):
         self.assertFalse(worker.is_alive())
         self.assertFalse(self.manager.blender_busy)
 
+    def test_b1_http_prompt_profile_setting_is_persisted_and_reported(self):
+        import http.client
+        self.manager.prompt_profile_file = Path(self.tmp.name) / 'prompt-profile.json'
+        self.manager.prompt_profile_override = 'auto'
+        self.manager._local_base_url = 'http://127.0.0.1:5001/v1'
+        self.manager._local_model = 'Qwen3-8B.gguf'
+        server = web_app.LocalHTTPServer(('127.0.0.1', 0), web_app.RequestHandler)
+        server.manager = self.manager
+        server.csrf_token = 'synthetic-csrf'
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with mock.patch.dict(os.environ, {'AI_DESKTOP_B1':'1'}):
+                def post(body):
+                    connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+                    connection.request('POST', '/api/b1', body=json.dumps(body), headers={
+                        'Content-Type':'application/json', 'X-CSRF-Token':'synthetic-csrf'})
+                    response = connection.getresponse()
+                    code, result = response.status, json.loads(response.read())
+                    connection.close()
+                    return code, result
+                save_code, saved = post({'action':'set_prompt_profile', 'profile':'small'})
+                state_code, state = post({'action':'state'})
+                invalid_code, invalid = post({'action':'set_prompt_profile', 'profile':'not-a-profile'})
+            self.assertEqual(save_code, 200)
+            self.assertTrue(saved['ok'], saved)
+            self.assertEqual(saved['prompt_profile']['configured'], 'small')
+            self.assertEqual(saved['prompt_profile']['active'], 'small')
+            self.assertEqual(state_code, 200)
+            self.assertEqual(state['state']['prompt_profile']['configured'], 'small')
+            self.assertEqual(invalid_code, 400)
+            self.assertIn('Допустимы только профили', invalid['error'])
+            self.assertEqual(json.loads(self.manager.prompt_profile_file.read_text()), {'profile':'small'})
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
+
     def test_b1_http_blender_status_and_settings_dispatch_rejects_manual_actions(self):
         import http.client
         from windows_app.backend.blender_lifecycle import LocalBlenderLifecycle

@@ -204,6 +204,12 @@ export async function saveGenerationOptions(options) {
   }
   notifyTelemetry();
 }
+export async function setPromptProfile(profile) {
+  const result = await api('set_prompt_profile', {profile});
+  if (snapshot?.state) snapshot.state.prompt_profile = result.prompt_profile;
+  notifyTelemetry();
+  return result.prompt_profile;
+}
 export async function saveLocalConnection(base_url, model) {
   const result = await api('set_connection', {base_url, model});
   if (snapshot?.state) snapshot.state.connection = {...snapshot.state.connection,

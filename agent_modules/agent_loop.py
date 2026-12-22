@@ -660,7 +660,7 @@ def chat_turn(base_url, model, messages, yolo, workspace_dir: Path | str | None 
             original = messages[0] if messages and messages[0].get("role") == "system" else None
             if original is not None and session_context is not None:
                 messages[0] = {"role": "system", "content": system_prompt_for_workspace(
-                    Path(workspace_dir) if workspace_dir else None)}
+                    Path(workspace_dir) if workspace_dir else None, base_url=base_url, model=model)}
             try:
                 return _chat_turn_impl(base_url, model, messages, yolo, workspace_dir=workspace_dir)
             finally:

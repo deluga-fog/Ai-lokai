@@ -45,6 +45,36 @@ class DesktopSettingsTests(unittest.TestCase):
             agent.DESKTOP_GENERATION_OPTIONS, agent.STREAM, agent.MAX_ANSWER_TOKENS = old[:3]
             agent.RUNTIME.clear(); agent.RUNTIME.update(old[3])
 
+    def test_prompt_profile_persistence_validation_and_busy_guard(self):
+        old_runtime = dict(agent.RUNTIME)
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                manager = WebManager.__new__(WebManager)
+                manager.lock = threading.RLock()
+                manager.busy = manager.voice_busy = manager.blender_busy = False
+                manager.prompt_profile_file = Path(directory) / 'prompt-profile.json'
+                manager.prompt_profile_override = 'auto'
+                manager._local_base_url = 'http://127.0.0.1:5001/v1'
+                manager._local_model = 'Qwen3-8B.gguf'
+
+                state = manager.set_prompt_profile('small')
+                self.assertEqual(state['configured'], 'small')
+                self.assertEqual(state['active'], 'small')
+                self.assertEqual(json.loads(manager.prompt_profile_file.read_text()), {'profile': 'small'})
+                self.assertEqual(agent.RUNTIME.get('prompt_profile'), 'small')
+                self.assertEqual(manager._load_prompt_profile_override(), 'small')
+
+                with self.assertRaises(ValueError):
+                    manager.set_prompt_profile('../outside')
+                self.assertEqual(json.loads(manager.prompt_profile_file.read_text()), {'profile': 'small'})
+
+                manager.busy = True
+                with self.assertRaises(RuntimeError):
+                    manager.set_prompt_profile('medium')
+                self.assertEqual(json.loads(manager.prompt_profile_file.read_text()), {'profile': 'small'})
+        finally:
+            agent.RUNTIME.clear(); agent.RUNTIME.update(old_runtime)
+
     def test_server_parameters_are_removed_and_explicit_limit_retained(self):
         old = agent.WEB_MODE, agent.DESKTOP_GENERATION_OPTIONS
         try:

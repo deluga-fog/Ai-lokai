@@ -20,7 +20,7 @@ FILES = (
 )
 DIRECTORIES = (
     "windows_app/backend", "windows_app/frontend", "windows_app/vendor-licenses", "windows_app/build",
-    "agent_modules",
+    "agent_modules", "prompts",
 )
 PYINSTALLER_HIDDEN_IMPORTS = (
     "windows_app.backend.adapter", "windows_app.backend.model_lifecycle",

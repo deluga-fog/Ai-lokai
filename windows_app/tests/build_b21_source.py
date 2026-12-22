@@ -23,7 +23,7 @@ PYINSTALLER_HIDDEN_IMPORTS = (
 # The Blender integration scripts ship with Desktop; the application itself is external.
 OPTIONAL_EXTERNALS = ('Blender application (select an installed blender.exe)', 'KoboldCpp.exe', 'GGUF models')
 DIRECTORIES = ('windows_app/backend', 'windows_app/frontend',
-               'windows_app/vendor-licenses', 'windows_app/build', 'agent_modules')
+               'windows_app/vendor-licenses', 'windows_app/build', 'agent_modules', 'prompts')
 
 
 def build_archive(destination: Path) -> tuple[Path, tuple[str, ...]]:

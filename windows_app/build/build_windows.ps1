@@ -60,6 +60,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Build dependency installation failed.' }
   --add-data "$(Join-Path $root 'windows_app/frontend');windows_app/frontend" `
   --add-data "$(Join-Path $root 'windows_app/backend');windows_app/backend" `
   --add-data "$(Join-Path $root 'agent_modules');agent_modules" `
+  --add-data "$(Join-Path $root 'prompts');prompts" `
   --add-data "$(Join-Path $root 'blender_tools.py');." `
   --add-data "$(Join-Path $root 'blender_render.py');." `
   --add-data "$(Join-Path $root 'blender_inspect.py');." `

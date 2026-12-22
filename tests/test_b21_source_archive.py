@@ -57,6 +57,7 @@ class B21SourceArchiveTests(unittest.TestCase):
             'agent_modules/permissions.py', 'agent_modules/command_execution.py', 'agent_modules/tools.py',
             'agent_modules/web_tools.py', 'agent_modules/model_client.py', 'agent_modules/prompts.py',
             'agent_modules/agent_loop.py', 'agent_modules/tool_calls.py', 'agent_modules/tools_registry.py',
+            'prompts/small.md', 'prompts/medium.md', 'prompts/api.md',
             'workspace_ops.py', 'workspace_metrics.py', 'pick_model.py',
             'blender_tools.py', 'blender_render.py', 'blender_inspect.py',
             'desktop_telemetry.py', 'windows_gpu_counters.py',
@@ -159,6 +160,8 @@ for module in loaded.values():
         assert Path(origin).resolve().is_relative_to(root), (origin, root)
 agent = loaded['agent']
 picker = loaded['pick_model']
+assert agent.PROMPT_PROFILES_DIR.resolve() == root / 'prompts'
+assert agent.select_prompt_profile('http://127.0.0.1:5001/v1', 'Qwen3-4B.gguf') == 'small'
 assert agent._blender_component_present() is True  # integration scripts ship; the Blender binary remains external
 assert not any(root.rglob('*.exe')) and not any(root.rglob('*.gguf'))
 from web_app import WebManager

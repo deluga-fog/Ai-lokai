@@ -51,6 +51,11 @@ class InstallLocationTests(unittest.TestCase):
             with self.subTest(agent_section=name):
                 self.assertTrue((ROOT / 'agent_modules' / name).is_file())
                 self.assertIn(f'if not exist {installer_path} goto AGENTFAIL', text)
+        for profile in ('small', 'medium', 'api'):
+            installer_path = 'prompts\\' + profile + '.md'
+            with self.subTest(prompt_profile=profile):
+                self.assertTrue((ROOT / 'prompts' / (profile + '.md')).is_file())
+                self.assertIn(f'if not exist {installer_path} goto AGENTFAIL', text)
         desktop = [
             'backend/__init__.py', 'backend/adapter.py', 'backend/model_lifecycle.py',
             'backend/blender_lifecycle.py', 'backend/arena_provider.py', 'backend/credential_store.py',

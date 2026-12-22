@@ -44,6 +44,7 @@ class B2LocalTests(unittest.TestCase):
                 'agent_modules/permissions.py', 'agent_modules/command_execution.py', 'agent_modules/tools.py',
                 'agent_modules/web_tools.py', 'agent_modules/model_client.py', 'agent_modules/prompts.py',
                 'agent_modules/agent_loop.py', 'agent_modules/tool_calls.py', 'agent_modules/tools_registry.py',
+                'prompts/small.md', 'prompts/medium.md', 'prompts/api.md',
                 'runtime_paths.py', 'windows_app/frontend/index.html',
                 'windows_app/frontend/app.js', 'windows_app/backend/adapter.py',
                 'windows_app/backend/model_lifecycle.py', 'windows_app/backend/arena_provider.py',
