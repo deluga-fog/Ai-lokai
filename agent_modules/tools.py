@@ -35,6 +35,10 @@ def _looks_like_offered_action(reply: str):
     return False, "", cmds
 
 def _action_nudge(reason: str, cmds: list) -> str:
+    if not _tool_available("run_command"):
+        return ("Ты не вызвал инструмент; действие не выполнено. Командный пакет сейчас недоступен. "
+                "Не симулируй выполнение и не вызывай другой инструмент вместо отсутствующего run_command. "
+                "Сообщи пользователю, что действие недоступно в этой установке.")
     out = ("Ты не вызвал инструмент - это НЕ работа, а совет. " + reason + ". "
            "Правило: если задача требует действий, ты САМ вызываешь run_command; "
            "подтверждение у пользователя спрашивает система, а не ты. "
@@ -409,6 +413,38 @@ def _dispatch_web_search(args, yolo, workspace_dir, tool_id):
 def _dispatch_web_fetch(args, yolo, workspace_dir, tool_id):
     return TOOLS["web_fetch"](**{k: str(v) for k, v in args.items()})
 
+
+# Core-owned service entrypoints are the only capabilities exposed to a package
+# handler. They retain the existing permission, path, network and confirmation
+# checks; manifests cannot register or replace these services.
+_CORE_TOOL_SERVICES = {
+    "run_command": "_dispatch_run_command",
+    "write_file": "_dispatch_write_file",
+    "download_file": "_dispatch_download_file",
+    "web_search": "_dispatch_web_search",
+    "web_fetch": "_dispatch_web_fetch",
+    "run_tests": "_dispatch_run_tests",
+    "read_image": "_dispatch_read_image",
+    "blender": "_dispatch_blender",
+}
+
+
+class _ToolExecutionContext:
+    """One-shot, per-tool capability; no package receives permission controls."""
+    __slots__ = ("_executor", "_used")
+
+    def __init__(self, executor):
+        self._executor = executor
+        self._used = False
+
+    def execute(self, args):
+        if self._used:
+            raise RuntimeError("A built-in handler may call its core service only once.")
+        self._used = True
+        if not isinstance(args, dict):
+            raise TypeError("core tool arguments must be an object")
+        return self._executor(dict(args))
+
 def _tool_event_status(name: str, result: str) -> str:
     """Normalize terminal activity states; a green completion is success-only."""
     text = str(result or '')
@@ -450,35 +486,45 @@ def run_tool(call: dict, yolo: bool, workspace_dir: Path | str | None = None) ->
     tool_id = uuid.uuid4().hex
     started = time.perf_counter()
     _ui_event("tool_start", id=tool_id, name=name, args=args)
-    if name in TOOL_REGISTRY and not _tool_available(name):
-        if name == "blender":
-            result = ("Инструмент Blender доступен только в режиме Blender или Desktop B1 Agent." if not _blender_mode_available() else
-                      "Компонент Blender отключён для этой сессии или проекта." if _component_disabled("blender") else
-                      "Компонент Blender не установлен; операция недоступна.")
+    capability = TOOL_REGISTRY.get(name)
+    unavailable_reason = _tool_unavailable_reason(name)
+    if capability is not None and unavailable_reason is not None:
+        if (unavailable_reason == "disabled_in_mode"
+                and (capability.availability or {}).get("requires_blender_mode")):
+            result = "Инструмент Blender доступен только в режиме Blender или Desktop B1 Agent."
+        elif unavailable_reason == "not_installed":
+            result = "Пакет инструмента не установлен или его зависимости недоступны. Операция не выполнена."
+        elif unavailable_reason == "vision_not_configured":
+            result = "Инструмент vision отключён или не настроен; изображение не читалось."
         else:
             result = "Инструмент отключён для этой сессии или недоступен в текущем режиме."
         _ui_event("tool_end", id=tool_id, name=name, result=result, elapsed=0.0, status="blocked")
         return result
+    if capability is None and name in TOOL_REGISTRY_LOAD_ERRORS:
+        result = "Пакет встроенного инструмента повреждён или отсутствует; действие не выполнено."
+        _ui_event("tool_end", id=tool_id, name=name, result=result, elapsed=0.0, status="blocked")
+        return result
     print(f"[инструмент] {name} {args}")
     try:
-        capability = TOOL_REGISTRY.get(name)
         if capability is None:
             available = [item for item in TOOL_REGISTRY if _tool_available(item)]
             result = f"Неизвестный инструмент '{name}'. Доступны: " + (", ".join(available) if available else "нет") + "."
         else:
-            # Only names from our static registry can select a dispatcher; no plugin paths.
-            dispatcher = globals().get(capability.dispatcher)
-            if not callable(dispatcher):
-                raise RuntimeError("Обработчик зарегистрированного инструмента недоступен")
-            result = dispatcher(args, yolo, workspace_dir, tool_id)
+            service_name = _CORE_TOOL_SERVICES.get(name)
+            service = globals().get(service_name) if isinstance(service_name, str) else None
+            if not callable(service):
+                raise RuntimeError("Защищённая core-служба инструмента недоступна")
+            context = _ToolExecutionContext(
+                lambda payload: service(payload, yolo, workspace_dir, tool_id))
+            result = capability.handler(context, args)
     except TypeError as e:
         result = f"Неправильные аргументы инструмента {name}: {e}"
     except Exception as e:  # noqa: BLE001 - report tool failures in the transcript/UI
         result = f"Ошибка инструмента {name}: {type(e).__name__}: {str(e)[:500]}"
     display_result = result.display if isinstance(result, ReadImageToolResult) else str(result)
-    if name in TOOLS:
+    if capability is not None and capability.output_kind == "web":
         _print_web_status(name, display_result, time.perf_counter() - started)
-    if name == "run_command" and len(display_result) > MAX_CMD_OUTPUT:
+    if capability is not None and capability.output_kind == "command" and name == "run_command" and len(display_result) > MAX_CMD_OUTPUT:
         head = display_result[:MAX_CMD_OUTPUT - 400]
         display_result = (head + "\n... [вывод обрезан: показаны первые "
                          f"{MAX_CMD_OUTPUT - 400} символов из {len(display_result)}] ...\n"

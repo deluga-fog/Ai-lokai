@@ -9,7 +9,7 @@ FILES = (
     'desktop_modules.py', 'arena_ledger.py', 'project_policy.py', 'runtime_paths.py',
     'pick_model.py', 'LICENSE',
 )
-DIRECTORIES = ('windows_app/backend', 'windows_app/frontend', 'windows_app/vendor-licenses', 'agent_modules', 'prompts')
+DIRECTORIES = ('windows_app/backend', 'windows_app/frontend', 'windows_app/vendor-licenses', 'agent_modules', 'prompts', 'tools')
 
 
 def build_archive(destination: Path) -> tuple[Path, tuple[str, ...]]:

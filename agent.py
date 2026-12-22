@@ -62,27 +62,29 @@ import arena_security
 import project_policy
 
 def _blender_component_present() -> bool:
-    """Check the trusted application directory without importing optional code.
+    """Check the bundled Blender tool manifest and its program-file dependencies.
 
     This is an installation check, not a runtime compatibility or permission check.
-    Never discover a plugin from a workspace or a user-provided path.
+    The registry loader only reads packages from ``<program>/tools``; it never
+    discovers code from a chat workspace or a user-provided search path.
     """
-    spec = importlib.machinery.PathFinder.find_spec("blender_tools", [_PROJECT_DIR])
-    return spec is not None and spec.origin is not None and (
-        Path(spec.origin).resolve().parent == Path(_PROJECT_DIR).resolve()
-    )
+    registry = globals().get("TOOL_REGISTRY", {})
+    return isinstance(registry, dict) and "blender" in registry
 
 
 def _load_blender_component():
-    """Load only the bundled module; missing transitive dependencies remain errors."""
+    """Load only the legacy Blender runtime dependency shipped with its package."""
     if not _blender_component_present():
         return None
+    module_path = Path(_PROJECT_DIR) / "blender_tools.py"
+    if module_path.is_symlink() or not module_path.is_file():
+        raise ImportError("Файл Blender runtime отсутствует или небезопасен")
     existing = sys.modules.get("blender_tools")
     if existing is not None:
         origin = getattr(existing, "__file__", None)
     else:
-        # Check the module Python would resolve *before* executing any code.
-        spec = importlib.machinery.PathFinder.find_spec("blender_tools", sys.path)
+        # Resolve only against the protected program directory before execution.
+        spec = importlib.machinery.PathFinder.find_spec("blender_tools", [_PROJECT_DIR])
         origin = spec.origin if spec is not None else None
     if not origin or Path(origin).resolve().parent != Path(_PROJECT_DIR).resolve():
         raise ImportError("blender_tools найден вне каталога приложения; загрузка запрещена")

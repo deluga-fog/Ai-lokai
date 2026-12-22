@@ -1,0 +1,44 @@
+{
+  "manifest_version": 1,
+  "id": "run_tests",
+  "component": "coding",
+  "handler": "handler.py",
+  "entrypoint": "handle",
+  "permission": "Core command policy and required one-time consent before running project tests.",
+  "schema": {
+    "type": "function",
+    "function": {
+      "name": "run_tests",
+      "description": "Запустить тесты проекта по указанному пути; перед запуском программа применяет правила подтверждения.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "путь к папке проекта"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  "skills": [
+    "run_tests/SKILL.md"
+  ],
+  "availability": {},
+  "output_kind": "command",
+  "prompt_example": {
+    "path": "."
+  },
+  "dependencies": {
+    "python": [],
+    "program_files": []
+  },
+  "prompts": {
+    "small": "prompts/small.md",
+    "medium": "prompts/medium.md",
+    "api": "prompts/api.md"
+  }
+}

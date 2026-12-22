@@ -1,0 +1,44 @@
+{
+  "manifest_version": 1,
+  "id": "run_command",
+  "component": "coding",
+  "handler": "handler.py",
+  "entrypoint": "handle",
+  "permission": "Командная политика ядра: deny/ask/allow, ограничения оболочки и разовое подтверждение до исполнения.",
+  "schema": {
+    "type": "function",
+    "function": {
+      "name": "run_command",
+      "description": "Выполнить команду в оболочке текущей ОС, указанной в системном сообщении. Для Windows используй cmd.exe; не подменяй его Linux-командами.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "команда для оболочки текущей ОС"
+          }
+        },
+        "required": [
+          "command"
+        ]
+      }
+    }
+  },
+  "skills": [
+    "run_command/SKILL.md"
+  ],
+  "availability": {},
+  "output_kind": "command",
+  "prompt_example": {
+    "command": "echo Ai-lokai example"
+  },
+  "dependencies": {
+    "python": [],
+    "program_files": []
+  },
+  "prompts": {
+    "small": "prompts/small.md",
+    "medium": "prompts/medium.md",
+    "api": "prompts/api.md"
+  }
+}

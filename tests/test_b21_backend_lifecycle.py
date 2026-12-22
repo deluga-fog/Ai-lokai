@@ -20,6 +20,8 @@ class BackendLifecycleTest(unittest.TestCase):
                 shutil.copy2(ROOT / name, root / name)
             shutil.copytree(ROOT / 'agent_modules', root / 'agent_modules',
                             ignore=shutil.ignore_patterns('__pycache__'))
+            shutil.copytree(ROOT / 'tools', root / 'tools',
+                            ignore=shutil.ignore_patterns('__pycache__', 'tests'))
             shutil.copytree(ROOT / 'windows_app/frontend',root/'windows_app/frontend')
             shutil.copytree(ROOT / 'windows_app/backend',root/'windows_app/backend',ignore=shutil.ignore_patterns('__pycache__'))
             code = r'''

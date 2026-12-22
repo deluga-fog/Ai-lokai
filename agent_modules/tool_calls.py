@@ -41,13 +41,29 @@ def _parse_json_object(snippet: str):
             last_error = e
     raise ValueError(str(last_error))
 
-TOOL_ARG_KEYS = {"web_search": "query", "web_fetch": "url", "run_command": "command",
-                 "run_tests": "path", "read_image": "path",
-                 "write_file": "path", "download_file": "url", "blender": "action"}
+# Filled from protected built-in manifests later in agent.py's startup sequence.
+TOOL_ARG_KEYS = {}
 
-FUNC_CALL_RE = re.compile(r"^\s*(web_search|web_fetch|run_command|run_tests|read_image|write_file|download_file|blender)\s*\((.*)\)\s*$", re.DOTALL)
 
-FUNC_START_RE = re.compile(r"(web_search|web_fetch|run_command|run_tests|read_image|write_file|download_file|blender)\s*\(")
+def _known_tool_names() -> tuple[str, ...]:
+    keys = globals().get("TOOL_ARG_KEYS", {})
+    if not isinstance(keys, dict):
+        return ()
+    return tuple(sorted((name for name in keys if isinstance(name, str)), key=lambda name: (-len(name), name)))
+
+
+def _tool_call_pattern(*, start_only=False, named_json=False):
+    names = _known_tool_names()
+    if not names:
+        return None
+    alternatives = "|".join(re.escape(name) for name in names)
+    if named_json:
+        pattern = r"^\s*(" + alternatives + r")\s*[:=]?\s*\{"
+    elif start_only:
+        pattern = r"(" + alternatives + r")\s*\("
+    else:
+        pattern = r"^\s*(" + alternatives + r")\s*\((.*)\)\s*$"
+    return re.compile(pattern, re.DOTALL)
 
 TOOL_CALLS_TEXT_RE = re.compile(r"\[TOOL_CALLS\]\s*([A-Za-z_]\w*)\s*(\{)", re.IGNORECASE)
 
@@ -110,70 +126,57 @@ def _strip_tool_attempt(text: str) -> str:
     match = _TOOL_MARKUP_RE.search(text)
     return text[:match.start()].rstrip() if match else text.rstrip()
 
+def _tool_schema(name: str) -> dict:
+    registry = globals().get("TOOL_REGISTRY", {})
+    capability = registry.get(name) if isinstance(registry, dict) else None
+    if capability is None:
+        raise ValueError(f"неизвестный инструмент: {name}")
+    return capability.schema["function"]["parameters"]
+
+
 def _parse_function_call(text: str):
-    """Парсит функциональный стиль, включая структурированные file tools."""
-    m = FUNC_CALL_RE.match(text)
-    if not m:
+    """Parse manifest-listed function syntax without a core-owned tool-name list."""
+    pattern = _tool_call_pattern()
+    match = pattern.match(text) if pattern else None
+    if not match:
         return None
-    name, inner = m.group(1), m.group(2).strip()
+    name, inner = match.group(1), match.group(2).strip()
     if inner.startswith("{"):
         return _args_from_json(name, inner)
-    parsed = None
     try:
         parsed = ast.parse(f"_f({inner})", mode="eval").body
-    except SyntaxError:
-        pass
-    if name in ("write_file", "download_file", "blender"):
-        if not isinstance(parsed, ast.Call):
-            raise ValueError(f"не смог разобрать аргументы вызова {name}(...)")
-        fields = (("path", "content", "mode") if name == "write_file" else
-                  ("action", "blend", "code", "level", "views", "version") if name == "blender" else ("url", "path"))
-        if len(parsed.args) > len(fields):
-            raise ValueError("слишком много аргументов")
-        obj = {}
-        for field, node in zip(fields, parsed.args):
-            if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
-                raise ValueError("аргументы файла должны быть буквальными строками")
-            obj[field] = node.value
-        for keyword in parsed.keywords:
-            if (keyword.arg not in fields or keyword.arg in obj or
-                    not isinstance(keyword.value, ast.Constant) or
-                    not isinstance(keyword.value.value, str)):
-                raise ValueError("неверный аргумент файла")
-            obj[keyword.arg] = keyword.value.value
-        return _args_from_mapping(name, obj)
+    except SyntaxError as exc:
+        raise ValueError(f"не смог разобрать аргументы вызова {name}(...)") from exc
+    if not isinstance(parsed, ast.Call):
+        raise ValueError(f"не смог разобрать аргументы вызова {name}(...)")
+    properties = _tool_schema(name).get("properties", {})
+    fields = list(properties)
+    if len(parsed.args) > len(fields):
+        raise ValueError("слишком много аргументов")
+    values = {}
+    for field, node in zip(fields, parsed.args):
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+            raise ValueError("аргументы инструмента должны быть буквальными строками")
+        values[field] = node.value
+    for keyword in parsed.keywords:
+        if (keyword.arg not in properties or keyword.arg in values
+                or not isinstance(keyword.value, ast.Constant)
+                or not isinstance(keyword.value.value, str)):
+            raise ValueError("неверный аргумент инструмента")
+        values[keyword.arg] = keyword.value.value
+    return _args_from_mapping(name, values)
 
-    value = None
-    if parsed is not None:
-        if name == "read_image":
-            value = next((kw.value.value for kw in parsed.keywords
-                          if kw.arg == "path" and isinstance(kw.value, ast.Constant)
-                          and isinstance(kw.value.value, str)), None)
-        if value is None and parsed.args and isinstance(parsed.args[0], ast.Constant):
-            value = parsed.args[0].value
-        elif value is None and parsed.keywords and isinstance(parsed.keywords[0].value, ast.Constant):
-            value = parsed.keywords[0].value.value
-    if value is None:
-        m2 = re.match(r"^(?:[A-Za-z_]\w*\s*=\s*)?([\"'])(.*)\1$", inner, re.DOTALL)
-        if m2:
-            value = m2.group(2)
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"не смог разобрать аргумент вызова {name}(...)")
-    args = {TOOL_ARG_KEYS[name]: value}
-    if name == "read_image" and parsed is not None:
-        question = next((arg.value for arg in parsed.args[1:]
-                         if isinstance(arg, ast.Constant) and isinstance(arg.value, str)), "")
-        question = next((kw.value.value for kw in parsed.keywords
-                         if kw.arg == "question" and isinstance(kw.value, ast.Constant)
-                         and isinstance(kw.value.value, str)), question)
-        if question:
-            args["question"] = question[:2000]
-    return {"name": name, "args": args}
 
-NAME_JSON_RE = re.compile(
-    r"^\s*(web_search|web_fetch|run_command|run_tests|read_image|write_file|download_file|blender)\s*[:=]?\s*(\{.*\})\s*$", re.DOTALL)
-
-NAME_JSON_START_RE = re.compile(r"^\s*(web_search|web_fetch|run_command|run_tests|read_image|write_file|download_file|blender)\s*[:=]?\s*\{")
+def _name_json_pattern(*, start_only=False):
+    names = _known_tool_names()
+    if not names:
+        return None
+    alternatives = "|".join(re.escape(name) for name in names)
+    if start_only:
+        suffix = r"\s*[:=]?\s*\{"
+    else:
+        suffix = r"\s*[:=]?\s*(\{.*\})\s*$"
+    return re.compile(r"^\s*(" + alternatives + ")" + suffix, re.DOTALL)
 
 def _args_from_json(name: str, blob: str) -> dict:
     """Достаёт поля инструмента из JSON-объекта или обёртки args/arguments."""
@@ -188,79 +191,103 @@ def _args_from_json(name: str, blob: str) -> dict:
     return _args_from_mapping(name, obj)
 
 def _args_from_mapping(name: str, obj: dict) -> dict:
+    if name not in TOOL_ARG_KEYS or not isinstance(obj, dict):
+        raise ValueError(f"неизвестный инструмент или неверные аргументы: {name}")
+    parameters = _tool_schema(name)
+    properties = parameters.get("properties", {})
+    required = parameters.get("required", [])
     key = TOOL_ARG_KEYS[name]
-    value = obj.get(key)
-    if value is None and len(obj) == 1 and name not in ("write_file", "download_file"):
-        value = next(iter(obj.values()))
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"в вызове {name} нет поля {key}")
-    if name == "blender":
-        return {"name": name, "args": {k: v for k, v in obj.items() if k in ("action", "blend", "code", "level", "views", "version") and isinstance(v, str)}}
-    if name == "write_file":
-        content = obj.get("content")
-        if not isinstance(content, str):
-            raise ValueError("в write_file нет текстового поля content")
-        args = {"path": value, "content": content}
-        if "mode" in obj:
-            if not isinstance(obj["mode"], str):
-                raise ValueError("режим write_file должен быть строкой")
-            args["mode"] = obj["mode"]
-        return {"name": name, "args": args}
-    if name == "download_file":
-        path = obj.get("path")
-        if not isinstance(path, str) or not path.strip():
-            raise ValueError("в download_file нет поля path")
-        return {"name": name, "args": {"url": value, "path": path}}
-    args = {key: value}
-    if name == "read_image" and isinstance(obj.get("question"), str):
-        args["question"] = obj["question"][:2000]
-    return {"name": name, "args": args}
+    supplied = dict(obj)
+    if (key not in supplied and len(supplied) == 1 and len(required) == 1
+            and key == required[0]):
+        supplied = {key: next(iter(supplied.values()))}
+    unknown = set(supplied) - set(properties)
+    if unknown:
+        raise ValueError(f"неизвестные параметры для {name}: {', '.join(sorted(map(str, unknown)))}")
+    for field in required:
+        if field not in supplied:
+            raise ValueError(f"в вызове {name} нет обязательного поля {field}")
+
+    normalized = {}
+    for field, value in supplied.items():
+        spec = properties[field]
+        expected = spec.get("type", "string")
+        valid = {
+            "string": isinstance(value, str),
+            "integer": isinstance(value, int) and not isinstance(value, bool),
+            "number": isinstance(value, (int, float)) and not isinstance(value, bool),
+            "boolean": isinstance(value, bool),
+            "array": isinstance(value, list),
+            "object": isinstance(value, dict),
+        }.get(expected, False)
+        if not valid:
+            raise ValueError(f"параметр {field} инструмента {name} должен иметь тип {expected}")
+        if "enum" in spec and value not in spec["enum"]:
+            raise ValueError(f"параметр {field} инструмента {name} имеет недопустимое значение")
+        if isinstance(value, str):
+            maximum = spec.get("maxLength")
+            if isinstance(maximum, int) and maximum >= 0:
+                value = value[:maximum]
+            if field == key and not value.strip():
+                raise ValueError(f"в вызове {name} нет поля {key}")
+        normalized[field] = value
+    return {"name": name, "args": normalized}
 
 def _parse_name_json(text: str):
     """Диалект вида: run_command {"command": "ls -la"}  (имя + JSON без скобок)."""
-    m = NAME_JSON_RE.match(text)
+    pattern = _name_json_pattern()
+    m = pattern.match(text) if pattern else None
     if not m:
         return None
     return _args_from_json(m.group(1), m.group(2))
 
 def _parse_native_tool_call(text: str):
-    """Диалект Qwen: <tool_call><function=run_command><parameter=command>ls</parameter></function></tool_call>."""
-    m = NATIVE_FUNC_RE.search(text)
-    if not m or m.group(1) not in TOOL_ARG_KEYS:
+    """Parse a native function call only when its name comes from a manifest."""
+    match = NATIVE_FUNC_RE.search(text)
+    if not match or match.group(1) not in TOOL_ARG_KEYS:
         return None
-    name = m.group(1)
-    key = TOOL_ARG_KEYS[name]
-    params = {k: (v if name == "write_file" and k == "content" else v.strip())
-              for k, v in NATIVE_PARAM_RE.findall(m.group(2))}
-    if key not in params and params and name not in ("write_file", "download_file"):
-        params = {key: next(iter(params.values()))}
-    if not params.get(key):
-        raise ValueError(f"в вызове {name} нет параметра {key}")
-    if name in ("write_file", "download_file", "blender"):
-        return _args_from_mapping(name, params)
-    args = {key: params[key]}
-    if name == "read_image" and params.get("question"):
-        args["question"] = params["question"][:2000]
-    return {"name": name, "args": args}
+    name = match.group(1)
+    capability = TOOL_REGISTRY.get(name)
+    preserve = set((capability.parser or {}).get("preserve_whitespace", ())) if capability else set()
+    params = {key: (value if key in preserve else value.strip())
+              for key, value in NATIVE_PARAM_RE.findall(match.group(2))}
+    return _args_from_mapping(name, params)
 
 def _web_command_as_tool(command: str):
-    """Модель иногда пишет web_search как команду оболочки: run_command {"command": "web_search -q \"...\""}.
-    Переносим такой вызов в настоящий инструмент, иначе оболочка скажет 'not found'."""
-    m = re.match(r"^(web_search|web_fetch)\b\s*(.*)$", command.strip(), re.DOTALL)
-    if not m:
+    """Redirect a web-tool-shaped shell string only to an installed web package."""
+    web_tools = [tool for tool in TOOL_REGISTRY.values() if tool.output_kind == "web"]
+    names = sorted((tool.id for tool in web_tools), key=lambda value: (-len(value), value))
+    if not names:
         return None
-    name, rest = m.group(1), m.group(2).strip()
-    if name == "web_fetch":
-        um = re.search(r"https?://\S+", rest)
-        return (name, {"url": um.group(0).strip("\"'")}) if um else None
-    rest = re.sub(r"(^|\s)--?[A-Za-z][\w-]*(\s+|=)?", " ", rest)  # флаги вида -q, --query
-    query = rest.strip().strip("\"'«»").strip()
-    return (name, {"query": query}) if query else None
+    pattern = re.compile(r"^(" + "|".join(re.escape(name) for name in names) + r")\b\s*(.*)$", re.DOTALL)
+    match = pattern.match(command.strip())
+    if not match:
+        return None
+    name, rest = match.group(1), match.group(2).strip()
+    key = TOOL_ARG_KEYS.get(name)
+    if key == "url":
+        url = re.search(r"https?://\S+", rest)
+        value = url.group(0).strip("\"'") if url else ""
+    elif key:
+        rest = re.sub(r"(^|\s)--?[A-Za-z][\w-]*(\s+|=)?", " ", rest)
+        value = rest.strip().strip("\"'«»").strip()
+    else:
+        return None
+    if not value:
+        return None
+    try:
+        normalized = _args_from_mapping(name, {key: value})
+    except (KeyError, ValueError):
+        return None
+    return name, normalized["args"]
 
 def parse_tool_call(reply: str):
     call = _parse_tool_call_raw(reply)
-    if call and call.get("name") == "run_command":
-        redirected = _web_command_as_tool(str((call.get("args") or {}).get("command", "")))
+    call_name = call.get("name") if isinstance(call, dict) else None
+    capability = TOOL_REGISTRY.get(call_name) if isinstance(call_name, str) else None
+    primary = TOOL_ARG_KEYS.get(capability.id) if capability else None
+    if call and primary == "command":
+        redirected = _web_command_as_tool(str((call.get("args") or {}).get(primary, "")))
         if redirected:
             return {"name": redirected[0], "args": redirected[1]}
     return call
@@ -300,7 +327,8 @@ def _parse_tool_call_raw(reply: str):
             raise ValueError(f"неизвестный инструмент в [TOOL_CALLS]: {name}")
         return _args_from_json(name, text[marker.start(2):])
 
-    if FUNC_START_RE.match(text):
+    function_start = _tool_call_pattern(start_only=True)
+    if function_start and function_start.match(text):
         call = _parse_function_call(text)
         if call is not None:
             return call
@@ -308,7 +336,8 @@ def _parse_tool_call_raw(reply: str):
     call = _parse_name_json(text)
     if call is not None:
         return call
-    if NAME_JSON_START_RE.match(text):
+    name_json_start = _name_json_pattern(start_only=True)
+    if name_json_start and name_json_start.match(text):
         raise ValueError("вызов вида run_command {...} обрезан: не хватает закрывающей }")
     if text.startswith("{"):
         try:

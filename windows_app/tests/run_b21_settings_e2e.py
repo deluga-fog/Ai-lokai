@@ -44,6 +44,8 @@ def main():
                 shutil.copy2(ROOT/name, copy/name)
             shutil.copytree(ROOT/'agent_modules', copy/'agent_modules',
                             ignore=shutil.ignore_patterns('__pycache__'))
+            shutil.copytree(ROOT/'tools', copy/'tools',
+                            ignore=shutil.ignore_patterns('__pycache__', 'tests'))
             shutil.copytree(ROOT/'windows_app/frontend',copy/'windows_app/frontend')
             shutil.copytree(ROOT/'windows_app/backend',copy/'windows_app/backend',ignore=shutil.ignore_patterns('__pycache__'))
             workspace = Path(tmp)/'chosen-workspace'; workspace.mkdir()

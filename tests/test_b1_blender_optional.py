@@ -26,6 +26,11 @@ class OptionalBlenderProcessTests(unittest.TestCase):
             shutil.copy2(ROOT / name, self.root / name)
         shutil.copytree(ROOT / 'agent_modules', self.root / 'agent_modules',
                         ignore=shutil.ignore_patterns('__pycache__'))
+        (self.root / 'tools').mkdir()
+        for package in (ROOT / 'tools').iterdir():
+            if package.is_dir() and package.name != 'blender':
+                shutil.copytree(package, self.root / 'tools' / package.name,
+                                ignore=shutil.ignore_patterns('__pycache__', 'tests'))
         for folder in ('frontend', 'backend'):
             shutil.copytree(ROOT / 'windows_app' / folder, self.root / 'windows_app' / folder,
                             ignore=shutil.ignore_patterns('__pycache__'))
@@ -48,6 +53,12 @@ class OptionalBlenderProcessTests(unittest.TestCase):
         return subprocess.run([sys.executable, '-c', code], cwd=self.root, env=self.env,
                               text=True, encoding='utf-8', capture_output=True, timeout=20)
 
+    def install_blender_package(self):
+        shutil.copytree(ROOT / 'tools' / 'blender', self.root / 'tools' / 'blender',
+                        ignore=shutil.ignore_patterns('__pycache__', 'tests'))
+        for name in ('blender_tools.py', 'blender_render.py', 'blender_inspect.py'):
+            shutil.copy2(ROOT / name, self.root / name)
+
     def test_core_without_blender_rejects_stale_tool_and_hides_context(self):
         result = self.run_python('''
 import json, sys, agent
@@ -56,7 +67,7 @@ assert 'blender_tools' not in sys.modules
 assert 'blender' not in names
 assert 'Режим Blender: инструмент blender' not in agent.system_prompt_for_workspace()
 answer = agent.run_tool({'name': 'blender', 'args': {'action':'versions'}}, False)
-assert 'не установлен' in answer, answer
+assert 'Неизвестный инструмент' in answer, answer
 assert 'blender_tools' not in sys.modules
 print('OK')
 ''')
@@ -64,7 +75,7 @@ print('OK')
         self.assertIn('OK', result.stdout)
 
     def test_blender_is_not_imported_until_used(self):
-        shutil.copy2(ROOT / 'blender_tools.py', self.root / 'blender_tools.py')
+        self.install_blender_package()
         result = self.run_python('''
 import sys, agent
 assert 'blender_tools' not in sys.modules
@@ -77,7 +88,7 @@ print('OK')
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
     def test_disabled_mode_does_not_import_and_refuses_execution(self):
-        shutil.copy2(ROOT / 'blender_tools.py', self.root / 'blender_tools.py')
+        self.install_blender_package()
         self.env['AI_WORK_MODE'] = 'chat'
         result = self.run_python("""
 import sys, agent
@@ -123,7 +134,7 @@ assert 'blender_tools' not in sys.modules
         probe = "import agent,sys; print(len(agent.system_prompt_for_workspace().encode('utf-8'))); assert 'blender_tools' not in sys.modules"
         missing = self.run_python(probe)
         self.assertEqual(missing.returncode, 0, missing.stderr)
-        shutil.copy2(ROOT / 'blender_tools.py', self.root / 'blender_tools.py')
+        self.install_blender_package()
         installed = self.run_python(probe)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         self.assertGreater(int(installed.stdout.strip()), int(missing.stdout.strip()))
@@ -141,6 +152,7 @@ assert 'blender_tools' not in sys.modules
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
     def test_missing_transitive_dependency_is_not_misreported(self):
+        self.install_blender_package()
         (self.root / 'blender_tools.py').write_text('import nonexistent_b1_dependency_8271\n', encoding='utf-8')
         result = self.run_python('''
 import agent

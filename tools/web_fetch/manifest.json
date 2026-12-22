@@ -1,0 +1,47 @@
+{
+  "manifest_version": 1,
+  "id": "web_fetch",
+  "component": "web",
+  "handler": "handler.py",
+  "entrypoint": "handle",
+  "permission": "Core network policy validates and restricts page fetching and redirects.",
+  "schema": {
+    "type": "function",
+    "function": {
+      "name": "web_fetch",
+      "description": "Прочитать текст конкретной страницы по URL. Не выполняет JavaScript.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "links": {
+            "type": "string",
+            "description": "true = ещё и ссылки со страницы"
+          }
+        },
+        "required": [
+          "url"
+        ]
+      }
+    }
+  },
+  "skills": [
+    "web_search/SKILL.md"
+  ],
+  "availability": {},
+  "output_kind": "web",
+  "prompt_example": {
+    "url": "https://example.invalid/"
+  },
+  "dependencies": {
+    "python": [],
+    "program_files": []
+  },
+  "prompts": {
+    "small": "prompts/small.md",
+    "medium": "prompts/medium.md",
+    "api": "prompts/api.md"
+  }
+}

@@ -119,6 +119,8 @@ def main():
                 shutil.copy2(ROOT / file, root / file)
             shutil.copytree(ROOT / 'agent_modules', root / 'agent_modules',
                             ignore=shutil.ignore_patterns('__pycache__'))
+            shutil.copytree(ROOT / 'tools', root / 'tools',
+                            ignore=shutil.ignore_patterns('__pycache__', 'tests'))
             for folder in ('backend', 'frontend'):
                 shutil.copytree(ROOT / 'windows_app' / folder, root / 'windows_app' / folder,
                                 ignore=shutil.ignore_patterns('__pycache__'))

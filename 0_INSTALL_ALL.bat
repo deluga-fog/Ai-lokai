@@ -66,6 +66,15 @@ set "MMURL=%HF%/%MMFILE%"
 set "PYURL=https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip"
 set "VCURL=https://aka.ms/vs/17/release/vc_redist.x64.exe"
 set "PROGURL=https://codeload.github.com/deluga-fog/Ai-lokai/zip/refs/heads/main"
+echo.
+echo Choose built-in tools to install. Use all, none, or comma-separated IDs:
+echo   run_command, write_file, download_file, web_search, web_fetch,
+echo   run_tests, read_image, blender
+set "AI_SELECTED_TOOLS="
+set /p "AI_SELECTED_TOOLS=Tools [all]: "
+if not defined AI_SELECTED_TOOLS set "AI_SELECTED_TOOLS=all"
+echo The requested selection will be validated against the bundled tool manifests.
+
 set "USECURL=1"
 where curl >nul 2>&1
 if errorlevel 1 set "USECURL=0"
@@ -125,31 +134,22 @@ set "AI_INSTALL_TMP=ai_install_%RANDOM%_%RANDOM%"
 if exist "%AI_INSTALL_TMP%" goto NEW_TEMP_DIR
 mkdir "%AI_INSTALL_TMP%" 2>nul
 if errorlevel 1 goto AGENTFAIL
->"%AI_INSTALL_TMP%\unpack.py" echo import os, shutil, zipfile
->>"%AI_INSTALL_TMP%\unpack.py" echo tmp = os.environ['AI_INSTALL_TMP']
->>"%AI_INSTALL_TMP%\unpack.py" echo z = zipfile.ZipFile(os.path.join(tmp, 'Ai-lokai.zip'))
->>"%AI_INSTALL_TMP%\unpack.py" echo z.extractall(tmp)
->>"%AI_INSTALL_TMP%\unpack.py" echo root = [os.path.join(tmp, n) for n in os.listdir(tmp) if os.path.isdir(os.path.join(tmp, n))][0]
->>"%AI_INSTALL_TMP%\unpack.py" echo skip_root = {'0_INSTALL_ALL.bat', 'agent_context.bat', 'blender_path.txt', '.workspace_in_install_dir'}
->>"%AI_INSTALL_TMP%\unpack.py" echo skip_names = {'MY_NOTES.md'}
->>"%AI_INSTALL_TMP%\unpack.py" echo skip_dirs = {'src', 'models', 'python', '.git'}
->>"%AI_INSTALL_TMP%\unpack.py" echo for cur, dirs, files in os.walk(root):
->>"%AI_INSTALL_TMP%\unpack.py" echo     dirs[:] = [d for d in dirs if d not in skip_dirs]
->>"%AI_INSTALL_TMP%\unpack.py" echo     rel = os.path.relpath(cur, root)
->>"%AI_INSTALL_TMP%\unpack.py" echo     dest = '.' if rel == '.' else rel
->>"%AI_INSTALL_TMP%\unpack.py" echo     os.makedirs(dest, exist_ok=True)
->>"%AI_INSTALL_TMP%\unpack.py" echo     for f in files:
->>"%AI_INSTALL_TMP%\unpack.py" echo         if f in skip_names:
->>"%AI_INSTALL_TMP%\unpack.py" echo             continue
->>"%AI_INSTALL_TMP%\unpack.py" echo         if rel == '.' and f in skip_root:
->>"%AI_INSTALL_TMP%\unpack.py" echo             continue
->>"%AI_INSTALL_TMP%\unpack.py" echo         shutil.copy2(os.path.join(cur, f), os.path.join(dest, f))
->>"%AI_INSTALL_TMP%\unpack.py" echo print('UNPACK_OK')
+>"%AI_INSTALL_TMP%\unpack.py" echo import os, sys, zipfile
+>>"%AI_INSTALL_TMP%\unpack.py" echo from pathlib import Path
+>>"%AI_INSTALL_TMP%\unpack.py" echo tmp = Path(os.environ["AI_INSTALL_TMP"])
+>>"%AI_INSTALL_TMP%\unpack.py" echo with zipfile.ZipFile(tmp / "Ai-lokai.zip") as archive: archive.extractall(tmp)
+>>"%AI_INSTALL_TMP%\unpack.py" echo roots = [p for p in tmp.iterdir() if p.is_dir()]
+>>"%AI_INSTALL_TMP%\unpack.py" echo if len(roots) != 1: raise RuntimeError("Expected one source root")
+>>"%AI_INSTALL_TMP%\unpack.py" echo root = roots[0]
+>>"%AI_INSTALL_TMP%\unpack.py" echo sys.path.insert(0, str(root))
+>>"%AI_INSTALL_TMP%\unpack.py" echo from installer_tools import install_program_tree
+>>"%AI_INSTALL_TMP%\unpack.py" echo install_program_tree(root, Path.cwd(), os.environ.get("AI_SELECTED_TOOLS", "all"))
 call :DL_PROG
 if errorlevel 1 goto AGENTFAIL
 python\python.exe "%AI_INSTALL_TMP%\unpack.py"
 if errorlevel 1 goto AGENTFAIL
 if not exist agent.py goto AGENTFAIL
+if not exist tools\.enabled_tools.json goto AGENTFAIL
 if not exist prompts\small.md goto AGENTFAIL
 if not exist prompts\medium.md goto AGENTFAIL
 if not exist prompts\api.md goto AGENTFAIL

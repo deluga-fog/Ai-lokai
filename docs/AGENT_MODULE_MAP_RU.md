@@ -12,14 +12,14 @@
 | --- | --- |
 | `agent_modules/permissions.py` | Разбор и классификация shell-команд, политика deny/ask/allow, проверка целей записи и интерактивное подтверждение. |
 | `agent_modules/command_execution.py` | Запуск оболочки и тестов, потоковый вывод, остановка дерева процессов. |
-| `agent_modules/tools.py` | Встроенные операции с файлами, загрузки в workspace, Blender/vision, снимки/откат и диспетчер инструментов. |
+| `agent_modules/tools.py` | Core-службы эффектов и разрешений для пакетных инструментов, загрузки в workspace, Blender/vision, снимки/откат и one-shot диспетчер. |
 | `agent_modules/web_tools.py` | Безопасное получение страниц, веб-поиск, ранжирование и кеш текущего хода. |
 | `agent_modules/model_client.py` | Запросы и streaming для провайдеров, cancellation, usage, ошибки и документы skills. |
-| `agent_modules/prompts.py` | Выбор профиля по провайдеру/размеру модели, динамическая вставка только доступных инструментов и их примеров. |
+| `agent_modules/prompts.py` | Выбор профиля по провайдеру/размеру модели, динамическая вставка схем, примеров и инструкций из доступных пакетов. |
 | `agent_modules/agent_loop.py` | Сессии, история, компактизация контекста и цикл хода агента. |
 | `agent_modules/terminal_ui.py` | ANSI-вывод, свёрнутые блоки, клавиатура, панели и статусные строки. |
-| `agent_modules/tool_calls.py` | Разбор JSON/XML/native-вызовов инструментов и reasoning-разметки. |
-| `agent_modules/tools_registry.py` | Схемы, доступность и реестр встроенных инструментов. |
+| `agent_modules/tool_calls.py` | Разбор JSON/XML/native-вызовов по динамическому списку имён, загруженному из манифестов. |
+| `agent_modules/tools_registry.py` | Проверка манифестов и загрузка обработчиков/подсказок только из фиксированного `<program>/tools/`; неисправные пакеты пропускаются независимо. |
 
 Внешние профили находятся в `prompts/small.md`, `prompts/medium.md` и
 `prompts/api.md`. Режим `auto` выбирает `api` для удалённого провайдера, иначе

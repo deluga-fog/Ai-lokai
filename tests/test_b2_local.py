@@ -45,11 +45,24 @@ class B2LocalTests(unittest.TestCase):
                 'agent_modules/web_tools.py', 'agent_modules/model_client.py', 'agent_modules/prompts.py',
                 'agent_modules/agent_loop.py', 'agent_modules/tool_calls.py', 'agent_modules/tools_registry.py',
                 'prompts/small.md', 'prompts/medium.md', 'prompts/api.md',
+                'tools/run_command/manifest.json', 'tools/run_command/handler.py',
+                'tools/write_file/manifest.json', 'tools/download_file/manifest.json',
+                'tools/web_search/manifest.json', 'tools/web_fetch/manifest.json',
+                'tools/run_tests/manifest.json', 'tools/read_image/manifest.json',
+                'tools/blender/manifest.json', 'tools/blender/handler.py',
                 'runtime_paths.py', 'windows_app/frontend/index.html',
                 'windows_app/frontend/app.js', 'windows_app/backend/adapter.py',
                 'windows_app/backend/model_lifecycle.py', 'windows_app/backend/arena_provider.py',
                 'windows_app/backend/credential_store.py',
             } <= shipped)
+            for tool_id in ("run_command", "write_file", "download_file", "web_search",
+                            "web_fetch", "run_tests", "read_image", "blender"):
+                package_files = {f"tools/{tool_id}/manifest.json", f"tools/{tool_id}/handler.py",
+                                 f"tools/{tool_id}/tests/test_package.py"}
+                package_files.update(f"tools/{tool_id}/prompts/{profile}.md"
+                                     for profile in ("small", "medium", "api"))
+                with self.subTest(tool_package=tool_id):
+                    self.assertTrue(package_files <= shipped, sorted(package_files - shipped))
             retired = {
                 '2_START_AGENT.bat', '3_ONE_CLICK_ALL.bat', '4_START_ARENA.bat', 'START_AI.bat',
                 'one_click.py', 'arena_launch.py', 'launcher_common.py', 'web_ui.html',

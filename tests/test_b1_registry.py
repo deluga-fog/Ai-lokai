@@ -8,7 +8,7 @@ import agent
 
 class RegistryTests(unittest.TestCase):
     def test_metadata_schema_and_handlers_are_consistent(self):
-        schemas = [*agent.TOOLS_SCHEMA, agent.BLENDER_SCHEMA]
+        schemas = list(agent.TOOLS_SCHEMA)
         names = [item['function']['name'] for item in schemas]
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(set(names), set(agent.TOOL_REGISTRY))
@@ -16,7 +16,10 @@ class RegistryTests(unittest.TestCase):
         for name, tool in agent.TOOL_REGISTRY.items():
             self.assertEqual(tool.id, name)
             self.assertEqual(tool.schema['function']['name'], name)
-            self.assertTrue(callable(getattr(agent, tool.handler)))
+            self.assertTrue(callable(tool.handler))
+            self.assertIn('small', tool.profile_prompts)
+            self.assertIn('medium', tool.profile_prompts)
+            self.assertIn('api', tool.profile_prompts)
             self.assertTrue(tool.permission)
             self.assertTrue(tool.instructions)
 

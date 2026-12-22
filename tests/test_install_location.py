@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -73,6 +74,18 @@ class InstallLocationTests(unittest.TestCase):
             self.assertTrue((ROOT / 'windows_app' / file).is_file())
         for name in ('blender_tools.py', 'blender_render.py', 'blender_inspect.py'):
             self.assertNotIn(f'if not exist {name} goto AGENTFAIL', text)
+        self.assertIn('Tools [all]: ', text)
+        self.assertIn('AI_SELECTED_TOOLS', text)
+        self.assertNotIn('echo Selected tools: %AI_SELECTED_TOOLS%', text)
+        self.assertIn('validated against the bundled tool manifests', text)
+        self.assertIn('install_program_tree', text)
+        self.assertIn('tools\\.enabled_tools.json', text)
+        for tool_id in agent.TOOL_REGISTRY:
+            package = ROOT / 'tools' / tool_id
+            with self.subTest(tool_package=tool_id):
+                self.assertTrue((package / 'manifest.json').is_file())
+                self.assertTrue((package / 'handler.py').is_file())
+                self.assertTrue((package / 'tests' / 'test_package.py').is_file())
         # Detect newly introduced project-local top-level imports without freezing
         # the standard-library list; Blender is imported lazily, not at module top.
         for entry in ('agent.py', 'web_app.py', 'b2_launch.py', 'pick_model.py',
@@ -129,6 +142,7 @@ class InstallLocationTests(unittest.TestCase):
             (root / 'agent_context.bat').write_text('keep')
             with zipfile.ZipFile(work / 'Ai-lokai.zip', 'w') as z:
                 z.writestr('Ai-lokai-main/agent.py', 'print(123)')
+                z.write(ROOT / 'installer_tools.py', 'Ai-lokai-main/installer_tools.py')
                 z.writestr('Ai-lokai-main/.workspace_in_install_dir', 'replace')
                 z.writestr('Ai-lokai-main/agent_context.bat', 'replace')
                 z.writestr('Ai-lokai-main/skills/a/MY_NOTES.md', 'replace')
@@ -141,6 +155,8 @@ class InstallLocationTests(unittest.TestCase):
             self.assertEqual((root / '.workspace_in_install_dir').read_text(), 'keep')
             self.assertEqual((root / 'agent_context.bat').read_text(), 'keep')
             self.assertFalse((root / 'skills/a/MY_NOTES.md').exists())
+            enabled = json.loads((root / 'tools' / '.enabled_tools.json').read_text(encoding='utf-8'))
+            self.assertEqual(enabled, {'version': 1, 'enabled_tools': []})
 
 
 if __name__ == '__main__':

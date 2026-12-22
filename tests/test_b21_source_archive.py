@@ -58,6 +58,11 @@ class B21SourceArchiveTests(unittest.TestCase):
             'agent_modules/web_tools.py', 'agent_modules/model_client.py', 'agent_modules/prompts.py',
             'agent_modules/agent_loop.py', 'agent_modules/tool_calls.py', 'agent_modules/tools_registry.py',
             'prompts/small.md', 'prompts/medium.md', 'prompts/api.md',
+            'tools/run_command/manifest.json', 'tools/run_command/handler.py',
+            'tools/write_file/manifest.json', 'tools/download_file/manifest.json',
+            'tools/web_search/manifest.json', 'tools/web_fetch/manifest.json',
+            'tools/run_tests/manifest.json', 'tools/read_image/manifest.json',
+            'tools/blender/manifest.json', 'tools/blender/handler.py',
             'workspace_ops.py', 'workspace_metrics.py', 'pick_model.py',
             'blender_tools.py', 'blender_render.py', 'blender_inspect.py',
             'desktop_telemetry.py', 'windows_gpu_counters.py',
@@ -69,6 +74,14 @@ class B21SourceArchiveTests(unittest.TestCase):
             'windows_app/frontend/styles/main-live.css', 'windows_app/frontend/styles/dictionary.css',
         }
         self.assertTrue(required <= shipped, sorted(required - shipped))
+        for tool_id in ("run_command", "write_file", "download_file", "web_search",
+                        "web_fetch", "run_tests", "read_image", "blender"):
+            package_files = {f"tools/{tool_id}/manifest.json", f"tools/{tool_id}/handler.py",
+                             f"tools/{tool_id}/tests/test_package.py"}
+            package_files.update(f"tools/{tool_id}/prompts/{profile}.md"
+                                 for profile in ("small", "medium", "api"))
+            with self.subTest(tool_package=tool_id):
+                self.assertTrue(package_files <= shipped, sorted(package_files - shipped))
         retired = {
             '2_START_AGENT.bat', '3_ONE_CLICK_ALL.bat', '4_START_ARENA.bat', 'START_AI.bat',
             'one_click.py', 'arena_launch.py', 'launcher_common.py', 'web_ui.html',
@@ -114,6 +127,7 @@ class B21SourceArchiveTests(unittest.TestCase):
         self.assertFalse(missing, f'Project-local imports omitted from archive: {sorted(missing)}')
 
         build_script = (ROOT / 'windows_app/build/build_windows.ps1').read_text(encoding='utf-8')
+        self.assertIn('--add-data "$(Join-Path $root \'tools\');tools"', build_script)
         for module in BUILDER.PYINSTALLER_HIDDEN_IMPORTS:
             self.assertIn(f'--hidden-import {module}', build_script)
         requirements = (ROOT / 'windows_app/build/requirements.txt').read_text(encoding='utf-8').lower()
