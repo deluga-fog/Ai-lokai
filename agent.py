@@ -24,6 +24,7 @@ import os
 import signal
 import platform
 import re
+import stat
 import shlex
 import shutil
 import socket
@@ -4593,7 +4594,78 @@ def _prog_and_args(sub: str):
     return prog, toks[1:]
 
 
-def _classify_sub(sub: str):
+def _leading_env_assignment_prefix(sub: str) -> bool:
+    """Return whether a shell-style NAME=value prefix precedes the command.
+
+    _prog_and_args intentionally skips assignments to identify the eventual program,
+    but doing so for authorization hid PATH overrides from the classifier.
+    """
+    try:
+        tokens = shlex.split(sub, posix=("\\\\" not in sub))
+    except ValueError:
+        tokens = sub.split()
+    return bool(len(tokens) > 1 and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]))
+
+
+def _windows_local_command_shadow(sub: str, prog: str,
+                                  workspace_dir: Path | str | None = None) -> bool:
+    """Detect PATHEXT executables in cwd which can shadow a known read command."""
+    if not _cmd_exe_quoting() or not prog:
+        return False
+    try:
+        tokens = shlex.split(sub, posix=False)
+    except ValueError:
+        tokens = sub.split()
+    while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
+        tokens.pop(0)
+    if not tokens:
+        return False
+    raw_program = tokens[0].strip('"').strip("'")
+    if any(separator in raw_program for separator in ("/", "\\")) or ":" in raw_program:
+        return False  # Explicit paths are classified as code execution below.
+    raw_stem, _extension = os.path.splitext(os.path.basename(raw_program))
+    if raw_stem.casefold() != prog.casefold():
+        return False
+    extensions = (".bat", ".cmd", ".com", ".exe", ".ps1", ".vbs", ".vbe",
+                  ".js", ".jse", ".wsf", ".wsh", ".msc")
+    candidates = {f"{prog}{extension}".casefold() for extension in extensions}
+    try:
+        root = _workspace_path(workspace_dir)
+        return any(entry.name.casefold() in candidates and entry.is_file()
+                   for entry in root.iterdir())
+    except OSError:
+        # If cwd cannot be inspected, fail closed rather than trusting shell lookup.
+        return True
+
+
+def _uniq_output_operand(args: list[str]) -> str | None:
+    """Return GNU uniq's optional second file operand, if present."""
+    operands = []
+    value_flags = {"-f", "--skip-fields", "-s", "--skip-chars", "-w", "--check-chars"}
+    skip_next = False
+    end_options = False
+    for arg in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if not end_options and arg == "--":
+            end_options = True
+            continue
+        if not end_options and arg in value_flags:
+            skip_next = True
+            continue
+        if not end_options and any(arg.startswith(flag + "=") for flag in
+                                   ("--skip-fields", "--skip-chars", "--check-chars")):
+            continue
+        if not end_options and len(arg) > 2 and arg.startswith(("-f", "-s", "-w")):
+            continue  # attached numeric option value, e.g. -f2
+        if not end_options and arg.startswith("-") and arg != "-":
+            continue
+        operands.append(arg)
+    return operands[1] if len(operands) >= 2 else None
+
+
+def _classify_sub(sub: str, workspace_dir: Path | str | None = None):
     prog, args = _prog_and_args(sub)
     if not prog:
         return "", "read", "пустая команда"
@@ -4651,6 +4723,16 @@ def _classify_sub(sub: str):
             cls, desc = "write", "sed-команда w может записывать в файл"
     if prog == "sort" and any(a in ("-o", "--output") or a.startswith(("-o", "--output=")) for a in args):
         cls, desc = "write", "sort записывает результат в файл"
+    if prog == "uniq" and (_uniq_output_operand(args) is not None or any(
+            a in {"-o", "--output"} or a.startswith(("-o", "--output=")) for a in low)):
+        cls, desc = "write", "uniq записывает результат в файл"
+    if prog == "rg" and any(a == "--pre" or a.startswith("--pre=") for a in low):
+        cls, desc = "exec", "rg --pre запускает внешнюю программу для обработки совпадений"
+    if prog == "nvidia-smi" and any(
+            a in {"-f", "--filename", "--output-file"}
+            or a.startswith(("--filename=", "--output-file=", "-f="))
+            for a in low):
+        cls, desc = "write", "nvidia-smi записывает вывод в файл"
     if prog == "find" and "-delete" in low:
         cls, desc = "delete", "find -delete — удаляет найденные файлы"
     elif prog == "find" and any(a.startswith(("-fprint", "-fls")) for a in low):
@@ -4689,8 +4771,12 @@ def _classify_sub(sub: str):
     while raw_tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", raw_tokens[0]):
         raw_tokens.pop(0)
     raw_program = raw_tokens[0].strip('"').strip("'") if raw_tokens else ""
-    if raw_program and cls in ("read", "check") and ("/" in raw_program or "\\\\" in raw_program):
+    if raw_program and cls in ("read", "check") and ("/" in raw_program or "\\" in raw_program):
         cls, desc = "exec", "программа указана явным путём и может быть скриптом"
+    if _leading_env_assignment_prefix(sub):
+        cls, desc = "exec", "префикс переменной окружения может изменить PATH и подменить программу"
+    elif cls in ("read", "check") and _windows_local_command_shadow(sub, prog, workspace_dir):
+        cls, desc = "exec", "исполняемый файл в рабочей папке может подменить безопасную команду чтения"
     return prog, cls, desc
 
 
@@ -4776,6 +4862,12 @@ def _command_write_targets(sub: str, prog: str, workspace_dir: Path | str | None
             targets.append(token)
             skip_next = False
             continue
+        if prog == "nvidia-smi" and low in {"-f", "--filename", "--output-file"}:
+            skip_next = True
+            continue
+        if prog == "nvidia-smi" and low.startswith(("--filename=", "--output-file=", "-f=")):
+            targets.append(token.split("=", 1)[1])
+            continue
         if low in output_flags:
             skip_next = True
             continue
@@ -4818,6 +4910,10 @@ def _command_write_targets(sub: str, prog: str, workspace_dir: Path | str | None
                 targets.append(positional[0])
     elif prog == "tee":
         targets.extend(positional)
+    elif prog == "uniq":
+        output = _uniq_output_operand(args)
+        if output is not None:
+            targets.append(output)
     elif prog == "sed" and any(a == "-i" or a.startswith("-i") for a in args):
         if positional:
             targets.append(positional[-1])
@@ -5146,7 +5242,7 @@ def _external_write_assessment(parts: list[tuple[str, str, str, str]],
 def analyze_command(command: str, workspace_dir: Path | str | None = None) -> dict:
     parts = []
     for sub in _split_subcommands(command):
-        prog, cls, desc = _classify_sub(sub)
+        prog, cls, desc = _classify_sub(sub, workspace_dir)
         parts.append((sub, prog, cls, desc))
     if not parts:
         parts = [(command.strip(), "", "read", "пустая команда")]
