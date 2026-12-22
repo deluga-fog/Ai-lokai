@@ -117,6 +117,8 @@ def main():
             for file in ('agent.py','project_policy.py','runtime_paths.py','workspace_metrics.py','workspace_ops.py','arena_security.py',
                          'desktop_modules.py','arena_ledger.py','web_app.py'):
                 shutil.copy2(ROOT / file, root / file)
+            shutil.copytree(ROOT / 'agent_modules', root / 'agent_modules',
+                            ignore=shutil.ignore_patterns('__pycache__'))
             for folder in ('backend', 'frontend'):
                 shutil.copytree(ROOT / 'windows_app' / folder, root / 'windows_app' / folder,
                                 ignore=shutil.ignore_patterns('__pycache__'))

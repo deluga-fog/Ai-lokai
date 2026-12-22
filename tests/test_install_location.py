@@ -41,6 +41,16 @@ class InstallLocationTests(unittest.TestCase):
         for name in mandatory:
             with self.subTest(file=name):
                 self.assertIn(f'if not exist {name} goto AGENTFAIL', text)
+        agent_sections = (
+            '__init__.py', 'loader.py', 'terminal_ui.py', 'permissions.py',
+            'command_execution.py', 'tools.py', 'web_tools.py', 'model_client.py',
+            'prompts.py', 'agent_loop.py', 'tool_calls.py', 'tools_registry.py',
+        )
+        for name in agent_sections:
+            installer_path = 'agent_modules\\' + name
+            with self.subTest(agent_section=name):
+                self.assertTrue((ROOT / 'agent_modules' / name).is_file())
+                self.assertIn(f'if not exist {installer_path} goto AGENTFAIL', text)
         desktop = [
             'backend/__init__.py', 'backend/adapter.py', 'backend/model_lifecycle.py',
             'backend/blender_lifecycle.py', 'backend/arena_provider.py', 'backend/credential_store.py',

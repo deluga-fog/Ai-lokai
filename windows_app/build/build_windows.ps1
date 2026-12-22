@@ -53,11 +53,13 @@ if ($LASTEXITCODE -ne 0) { throw 'Build dependency installation failed.' }
   --hidden-import windows_app.backend.optional_dictionary `
   --hidden-import windows_app.backend.arena_provider --hidden-import windows_app.backend.credential_store `
   --hidden-import desktop_modules --hidden-import arena_ledger `
+  --hidden-import agent_modules.loader `
   --hidden-import pick_model --hidden-import runtime_paths `
   --hidden-import desktop_telemetry --hidden-import windows_gpu_counters `
   --hidden-import psutil --hidden-import pynvml `
   --add-data "$(Join-Path $root 'windows_app/frontend');windows_app/frontend" `
   --add-data "$(Join-Path $root 'windows_app/backend');windows_app/backend" `
+  --add-data "$(Join-Path $root 'agent_modules');agent_modules" `
   --add-data "$(Join-Path $root 'blender_tools.py');." `
   --add-data "$(Join-Path $root 'blender_render.py');." `
   --add-data "$(Join-Path $root 'blender_inspect.py');." `

@@ -116,6 +116,8 @@ def main():
                          'desktop_modules.py', 'arena_ledger.py', 'pick_model.py', 'blender_tools.py',
                          'blender_render.py', 'blender_inspect.py'):
                 shutil.copy2(ROOT / name, root / name)
+            shutil.copytree(ROOT / 'agent_modules', root / 'agent_modules',
+                            ignore=shutil.ignore_patterns('__pycache__'))
             shutil.copytree(ROOT / 'windows_app/frontend', root / 'windows_app/frontend')
             shutil.copytree(ROOT / 'windows_app/backend', root / 'windows_app/backend', ignore=shutil.ignore_patterns('__pycache__'))
             # b2_launch sets AI_DATA_DIR to root/B2_DATA; RuntimePaths.skills is data/skills.

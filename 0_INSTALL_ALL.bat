@@ -150,6 +150,18 @@ if errorlevel 1 goto AGENTFAIL
 python\python.exe "%AI_INSTALL_TMP%\unpack.py"
 if errorlevel 1 goto AGENTFAIL
 if not exist agent.py goto AGENTFAIL
+if not exist agent_modules\__init__.py goto AGENTFAIL
+if not exist agent_modules\loader.py goto AGENTFAIL
+if not exist agent_modules\terminal_ui.py goto AGENTFAIL
+if not exist agent_modules\permissions.py goto AGENTFAIL
+if not exist agent_modules\command_execution.py goto AGENTFAIL
+if not exist agent_modules\tools.py goto AGENTFAIL
+if not exist agent_modules\web_tools.py goto AGENTFAIL
+if not exist agent_modules\model_client.py goto AGENTFAIL
+if not exist agent_modules\prompts.py goto AGENTFAIL
+if not exist agent_modules\agent_loop.py goto AGENTFAIL
+if not exist agent_modules\tool_calls.py goto AGENTFAIL
+if not exist agent_modules\tools_registry.py goto AGENTFAIL
 if not exist web_app.py goto AGENTFAIL
 if not exist b2_launch.py goto AGENTFAIL
 if not exist B2_START.bat goto AGENTFAIL

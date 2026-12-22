@@ -42,6 +42,8 @@ def main():
             copy=Path(tmp)/'app'; copy.mkdir()
             for name in ('b2_launch.py','agent.py','web_app.py','workspace_ops.py','workspace_metrics.py','arena_security.py','project_policy.py','runtime_paths.py','desktop_modules.py','arena_ledger.py','pick_model.py'):
                 shutil.copy2(ROOT/name, copy/name)
+            shutil.copytree(ROOT/'agent_modules', copy/'agent_modules',
+                            ignore=shutil.ignore_patterns('__pycache__'))
             shutil.copytree(ROOT/'windows_app/frontend',copy/'windows_app/frontend')
             shutil.copytree(ROOT/'windows_app/backend',copy/'windows_app/backend',ignore=shutil.ignore_patterns('__pycache__'))
             workspace = Path(tmp)/'chosen-workspace'; workspace.mkdir()

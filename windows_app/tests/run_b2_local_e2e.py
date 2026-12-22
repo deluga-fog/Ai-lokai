@@ -78,6 +78,9 @@ def main():
                     shutil.copy2(ROOT/name, copy/name)
                 shutil.copytree(ROOT/'windows_app/frontend',copy/'windows_app/frontend')
                 shutil.copytree(ROOT/'windows_app/backend',copy/'windows_app/backend', ignore=shutil.ignore_patterns('__pycache__'))
+            if not (copy/'agent_modules').exists():
+                shutil.copytree(ROOT/'agent_modules', copy/'agent_modules',
+                                ignore=shutil.ignore_patterns('__pycache__'))
             env = dict(os.environ, AI_WEB_NO_BROWSER='1', LLM_BASE_URL='https://must-not-be-used.invalid/v1')
             # B2 strips AI_WEB_NO_BROWSER too; prevent a real browser from opening in this test.
             env['BROWSER'] = 'true'

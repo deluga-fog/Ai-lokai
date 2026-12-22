@@ -16,14 +16,14 @@ PYINSTALLER_HIDDEN_IMPORTS = (
     'windows_app.backend.adapter', 'windows_app.backend.model_lifecycle',
     'windows_app.backend.blender_lifecycle', 'windows_app.backend.optional_dictionary',
     'windows_app.backend.arena_provider', 'windows_app.backend.credential_store',
-    'desktop_modules', 'arena_ledger',
+    'desktop_modules', 'arena_ledger', 'agent_modules.loader',
     'pick_model', 'runtime_paths', 'desktop_telemetry',
     'windows_gpu_counters', 'psutil', 'pynvml',
 )
 # The Blender integration scripts ship with Desktop; the application itself is external.
 OPTIONAL_EXTERNALS = ('Blender application (select an installed blender.exe)', 'KoboldCpp.exe', 'GGUF models')
 DIRECTORIES = ('windows_app/backend', 'windows_app/frontend',
-               'windows_app/vendor-licenses', 'windows_app/build')
+               'windows_app/vendor-licenses', 'windows_app/build', 'agent_modules')
 
 
 def build_archive(destination: Path) -> tuple[Path, tuple[str, ...]]:

@@ -24,6 +24,8 @@ class OptionalBlenderProcessTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         for name in FILES:
             shutil.copy2(ROOT / name, self.root / name)
+        shutil.copytree(ROOT / 'agent_modules', self.root / 'agent_modules',
+                        ignore=shutil.ignore_patterns('__pycache__'))
         for folder in ('frontend', 'backend'):
             shutil.copytree(ROOT / 'windows_app' / folder, self.root / 'windows_app' / folder,
                             ignore=shutil.ignore_patterns('__pycache__'))

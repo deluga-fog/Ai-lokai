@@ -40,6 +40,10 @@ class B2LocalTests(unittest.TestCase):
             shipped = set(files)
             self.assertTrue({
                 'B2_START.bat', 'docs/guides/B2_README_RU.md', 'b2_launch.py', 'web_app.py', 'agent.py', 'pick_model.py',
+                'agent_modules/__init__.py', 'agent_modules/loader.py', 'agent_modules/terminal_ui.py',
+                'agent_modules/permissions.py', 'agent_modules/command_execution.py', 'agent_modules/tools.py',
+                'agent_modules/web_tools.py', 'agent_modules/model_client.py', 'agent_modules/prompts.py',
+                'agent_modules/agent_loop.py', 'agent_modules/tool_calls.py', 'agent_modules/tools_registry.py',
                 'runtime_paths.py', 'windows_app/frontend/index.html',
                 'windows_app/frontend/app.js', 'windows_app/backend/adapter.py',
                 'windows_app/backend/model_lifecycle.py', 'windows_app/backend/arena_provider.py',
