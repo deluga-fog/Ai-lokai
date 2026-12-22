@@ -1,6 +1,8 @@
 # Source section executed in agent.__dict__ by agent_modules.loader.
 from __future__ import annotations
 
+import glob
+
 PERMISSION_TIMEOUT_SECONDS = 30 * 60  # один запрос подтверждения ждёт ответ максимум 30 минут
 
 PERMISSION_TIMEOUT_CHOICE = "timeout"
@@ -300,10 +302,14 @@ def _leading_env_assignment_prefix(sub: str) -> bool:
     return bool(len(tokens) > 1 and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]))
 
 def _windows_local_command_shadow(sub: str, prog: str,
-                                  workspace_dir: Path | str | None = None) -> bool:
-    """Detect PATHEXT executables in cwd which can shadow a known read command."""
+                                  workspace_dir: Path | str | None = None,
+                                  command_cwd: Path | None = None,
+                                  cwd_known: bool = True) -> bool:
+    """Detect PATHEXT executables in the command's actual cwd that shadow a read command."""
     if not _cmd_exe_quoting() or not prog:
         return False
+    if not cwd_known:
+        return True  # an unknown cwd cannot be trusted for PATH/PATHEXT resolution
     try:
         tokens = shlex.split(sub, posix=False)
     except ValueError:
@@ -322,7 +328,7 @@ def _windows_local_command_shadow(sub: str, prog: str,
                   ".js", ".jse", ".wsf", ".wsh", ".msc")
     candidates = {f"{prog}{extension}".casefold() for extension in extensions}
     try:
-        root = _workspace_path(workspace_dir)
+        root = Path(command_cwd).expanduser().resolve() if command_cwd is not None else _workspace_path(workspace_dir)
         return any(entry.name.casefold() in candidates and entry.is_file()
                    for entry in root.iterdir())
     except OSError:
@@ -355,7 +361,173 @@ def _uniq_output_operand(args: list[str]) -> str | None:
         operands.append(arg)
     return operands[1] if len(operands) >= 2 else None
 
-def _classify_sub(sub: str, workspace_dir: Path | str | None = None):
+
+_SORT_SAFE_SHORT_FLAGS = frozenset({
+    "b", "c", "C", "d", "f", "g", "h", "i", "M", "m", "n", "R", "r", "s", "u", "V",
+})
+_SORT_SAFE_LONG_FLAGS = frozenset({
+    "--check", "--dictionary-order", "--general-numeric-sort", "--human-numeric-sort",
+    "--ignore-case", "--ignore-leading-blanks", "--ignore-nonprinting", "--merge",
+    "--month-sort", "--numeric-sort", "--random-sort", "--reverse", "--stable",
+    "--unique", "--version-sort",
+})
+
+_TREE_SAFE_SHORT_FLAGS = frozenset({
+    "a", "C", "d", "D", "f", "F", "g", "h", "i", "n", "p", "q", "s", "u", "x",
+})
+_TREE_SAFE_VALUE_OPTIONS = frozenset({"L", "P", "I"})
+_TREE_SAFE_LONG_FLAGS = frozenset({"--dirsfirst", "--noreport"})
+
+_LESS_SAFE_SHORT_FLAGS = frozenset({
+    "a", "c", "d", "e", "E", "f", "F", "g", "G", "i", "I", "m", "M", "n", "N",
+    "q", "Q", "r", "R", "s", "S", "u", "U", "w", "W", "X",
+})
+_LESS_SAFE_LONG_FLAGS = frozenset({
+    "--chop-long-lines", "--ignore-case", "--IGNORE-CASE", "--LINE-NUMBERS",
+    "--no-init", "--no-keypad", "--quiet", "--quit-at-eof", "--quit-if-one-screen",
+    "--RAW-CONTROL-CHARS", "--silent",
+})
+
+
+def _option_risk(prog: str, args: list[str]) -> tuple[str, str] | None:
+    """Require review for output options and every flag outside a small read-only allowlist."""
+    if prog not in {"sort", "tree", "less"}:
+        return None
+    end_options = False
+    i = 0
+    while i < len(args):
+        arg = str(args[i]).strip('"').strip("'")
+        low = arg.lower()
+        if end_options:
+            i += 1
+            continue
+        if arg == "--":
+            end_options = True
+            i += 1
+            continue
+
+        if prog == "sort":
+            if low.startswith("--out"):
+                return "write", "sort записывает результат в файл"
+            if arg.startswith("/") and arg != "/":
+                if low.startswith("/o"):
+                    return "write", "sort записывает результат в файл"
+                return "exec", "неперечисленный параметр sort требует проверки"
+            if arg.startswith("--"):
+                name, equal, value = arg.partition("=")
+                if name in _SORT_SAFE_LONG_FLAGS:
+                    if equal and name != "--check":
+                        return "exec", "неперечисленный параметр sort требует проверки"
+                    if name == "--check" and equal and value.lower() not in {"quiet", "diagnose-first"}:
+                        return "exec", "неперечисленный параметр sort требует проверки"
+                    i += 1
+                    continue
+                if name in {"--key", "--field-separator", "--buffer-size", "--parallel"}:
+                    if equal:
+                        if not value:
+                            return "exec", "неперечисленный параметр sort требует проверки"
+                    else:
+                        if i + 1 >= len(args):
+                            return "exec", "неперечисленный параметр sort требует проверки"
+                        i += 1
+                    i += 1
+                    continue
+                return "exec", "неперечисленный параметр sort требует проверки"
+            if arg.startswith("-") and arg != "-":
+                cluster = arg[1:]
+                j = 0
+                while j < len(cluster):
+                    flag = cluster[j]
+                    if flag == "o":
+                        return "write", "sort записывает результат в файл"
+                    if flag in _SORT_SAFE_SHORT_FLAGS:
+                        j += 1
+                        continue
+                    if flag in {"k", "t"}:
+                        if j + 1 == len(cluster):
+                            if i + 1 >= len(args):
+                                return "exec", "неперечисленный параметр sort требует проверки"
+                            i += 1
+                        break  # the rest of a short option is its value
+                    return "exec", "неперечисленный параметр sort требует проверки"
+                i += 1
+                continue
+            i += 1
+            continue
+
+        if prog == "tree":
+            if low == "-o" or low.startswith("-o") or low == "--output" or low.startswith("--output="):
+                return "write", "tree может записывать дерево в файл"
+            if arg.startswith("/") and arg != "/":
+                if low.startswith("/o"):
+                    return "write", "tree может записывать дерево в файл"
+                return "exec", "неперечисленный параметр tree требует проверки"
+            if arg.startswith("--"):
+                name, equal, value = arg.partition("=")
+                if name in _TREE_SAFE_LONG_FLAGS and not equal:
+                    i += 1
+                    continue
+                if name in {"--charset", "--filelimit"}:
+                    if equal:
+                        if not value:
+                            return "exec", "неперечисленный параметр tree требует проверки"
+                    else:
+                        if i + 1 >= len(args):
+                            return "exec", "неперечисленный параметр tree требует проверки"
+                        i += 1
+                    i += 1
+                    continue
+                return "exec", "неперечисленный параметр tree требует проверки"
+            if arg.startswith("-") and arg != "-":
+                cluster = arg[1:]
+                j = 0
+                while j < len(cluster):
+                    flag = cluster[j]
+                    if flag == "o":
+                        return "write", "tree может записывать дерево в файл"
+                    if flag in _TREE_SAFE_SHORT_FLAGS:
+                        j += 1
+                        continue
+                    if flag in _TREE_SAFE_VALUE_OPTIONS:
+                        if j + 1 == len(cluster):
+                            if i + 1 >= len(args):
+                                return "exec", "неперечисленный параметр tree требует проверки"
+                            i += 1
+                        break
+                    return "exec", "неперечисленный параметр tree требует проверки"
+                i += 1
+                continue
+            i += 1
+            continue
+
+        # less: -o/-O and --log-file write a copy of the displayed input.
+        if low == "--log-file" or low.startswith("--log-file="):
+            return "write", "less записывает просмотренные данные в файл"
+        if arg.startswith("/") and arg != "/":
+            if low.startswith("/o"):
+                return "write", "less записывает просмотренные данные в файл"
+            return "exec", "неперечисленный параметр less требует проверки"
+        if arg.startswith("--"):
+            if arg in _LESS_SAFE_LONG_FLAGS:
+                i += 1
+                continue
+            return "exec", "неперечисленный параметр less требует проверки"
+        if arg.startswith("-") and arg != "-":
+            cluster = arg[1:]
+            for flag in cluster:
+                if flag in {"o", "O"}:
+                    return "write", "less записывает просмотренные данные в файл"
+                if flag not in _LESS_SAFE_SHORT_FLAGS:
+                    return "exec", "неперечисленный параметр less требует проверки"
+            i += 1
+            continue
+        if arg.startswith("+"):
+            return "exec", "стартовая команда less требует проверки"
+        i += 1
+    return None
+
+def _classify_sub(sub: str, workspace_dir: Path | str | None = None,
+                  command_cwd: Path | None = None, cwd_known: bool = True):
     prog, args = _prog_and_args(sub)
     if not prog:
         return "", "read", "пустая команда"
@@ -411,8 +583,10 @@ def _classify_sub(sub: str, workspace_dir: Path | str | None = None):
             cls, desc = "write", "sed -i — меняет файл на месте"
         elif re.search(r"(?:^|[;{}])\s*w\S*", " ".join(args), re.IGNORECASE):
             cls, desc = "write", "sed-команда w может записывать в файл"
-    if prog == "sort" and any(a in ("-o", "--output") or a.startswith(("-o", "--output=")) for a in args):
-        cls, desc = "write", "sort записывает результат в файл"
+    if prog in {"sort", "tree", "less"} and cls == "read":
+        risk = _option_risk(prog, args)
+        if risk:
+            cls, desc = risk
     if prog == "uniq" and (_uniq_output_operand(args) is not None or any(
             a in {"-o", "--output"} or a.startswith(("-o", "--output=")) for a in low)):
         cls, desc = "write", "uniq записывает результат в файл"
@@ -423,6 +597,23 @@ def _classify_sub(sub: str, workspace_dir: Path | str | None = None):
             or a.startswith(("--filename=", "--output-file=", "-f="))
             for a in low):
         cls, desc = "write", "nvidia-smi записывает вывод в файл"
+    if cls == "read":
+        follows_outside_links = (
+            (prog == "find" and ("-follow" in low or any(
+                a.startswith("-") and not a.startswith("--") and "L" in a[1:] for a in args)))
+            or (prog == "rg" and ("--follow" in low or any(
+                a.startswith("-") and not a.startswith("--") and "L" in a[1:] for a in args)))
+            or (prog in {"grep", "egrep"} and ("--dereference-recursive" in low or any(
+                a.startswith("-") and not a.startswith("--") and "R" in a[1:] for a in args)))
+            or (prog in {"ls", "dir"} and ("--dereference" in low or any(
+                a.startswith("-") and not a.startswith("--") and "L" in a[1:] for a in args)))
+            or (prog == "du" and ("--dereference" in low or "--dereference-args" in low or any(
+                a.startswith("-") and not a.startswith("--") and "L" in a[1:] for a in args)))
+        )
+        if follows_outside_links:
+            cls, desc = "exec", f"{prog} follows symbolic links and may read outside the chat folder"
+    if prog == "find" and any(a == "-files0-from" or a.startswith(("-files0-from=", "--files0-from")) for a in low):
+        cls, desc = "exec", "find читает список путей из файла и требует отдельной проверки"
     if prog == "find" and "-delete" in low:
         cls, desc = "delete", "find -delete — удаляет найденные файлы"
     elif prog == "find" and any(a.startswith(("-fprint", "-fls")) for a in low):
@@ -446,8 +637,8 @@ def _classify_sub(sub: str, workspace_dir: Path | str | None = None):
     if prog in ("sudo", "su", "runas"):
         cls, desc = "danger", "повышение прав администратора"
     # These commonly hide another executable or interpret an embedded program.
-    if prog == "env" and args:
-        cls, desc = "exec", "env с аргументами может запускать другую программу"
+    if prog in {"env", "set"}:
+        cls, desc = "exec", f"{prog} раскрывает или меняет переменные окружения"
     if prog in ("awk", "sed") and cls == "read":
         cls, desc = "exec", f"{prog} интерпретирует программу и может иметь побочные эффекты"
     if prog == "sort" and cls == "read" and any(a.lower().startswith("--compress-program") for a in args):
@@ -465,7 +656,8 @@ def _classify_sub(sub: str, workspace_dir: Path | str | None = None):
         cls, desc = "exec", "программа указана явным путём и может быть скриптом"
     if _leading_env_assignment_prefix(sub):
         cls, desc = "exec", "префикс переменной окружения может изменить PATH и подменить программу"
-    elif cls in ("read", "check") and _windows_local_command_shadow(sub, prog, workspace_dir):
+    elif cls in ("read", "check") and _windows_local_command_shadow(
+            sub, prog, workspace_dir, command_cwd=command_cwd, cwd_known=cwd_known):
         cls, desc = "exec", "исполняемый файл в рабочей папке может подменить безопасную команду чтения"
     return prog, cls, desc
 
@@ -529,7 +721,7 @@ def _command_write_targets(sub: str, prog: str, workspace_dir: Path | str | None
         args = sub.split()[1:]
 
     targets: list[str] = []
-    redir = re.compile(r"(?<![<>])(?:[0-9]+)?(?:>>|>)\s*(\"[^\"]*\"|'[^']*'|[^\s;&|]+)")
+    redir = re.compile(r"(?<![<>])(?:[0-9]+)?(?:<>|>>|>)\s*(\"[^\"]*\"|'[^']*'|[^\s;&|]+)")
     for match in redir.finditer(sub):
         token = _clean_path_token(match.group(1))
         if token and not token.startswith("&"):
@@ -616,6 +808,223 @@ def _command_write_targets(sub: str, prog: str, workspace_dir: Path | str | None
         # Git mutation targets are hard to infer (worktree, index and hooks); require one-shot review.
         return []
     return list(dict.fromkeys(t for t in targets if t))
+
+
+_READ_OPTION_VALUE_FLAGS = {
+    "head": {"-n", "--lines", "-c", "--bytes"},
+    "tail": {"-n", "--lines", "-c", "--bytes"},
+    "sort": {"-k", "-t", "--key", "--field-separator", "--buffer-size", "--parallel"},
+    "tree": {"-L", "-P", "-I", "--charset", "--filelimit"},
+    "grep": {"-e", "--regexp", "-f", "--file", "-m", "--max-count", "-A", "--after-context",
+             "-B", "--before-context", "-C", "--context", "-d", "--directories", "-D", "--devices",
+             "--binary-files", "--include", "--exclude", "--exclude-from",
+             "--label", "--group-separator"},
+    "egrep": {"-e", "--regexp", "-f", "--file", "-m", "--max-count", "-A", "--after-context",
+              "-B", "--before-context", "-C", "--context", "-d", "--directories", "-D", "--devices",
+              "--binary-files", "--include", "--exclude", "--exclude-from",
+              "--label", "--group-separator"},
+    "rg": {"-e", "--regexp", "-f", "--file", "-g", "--glob", "-t", "--type", "-T", "--type-not",
+           "-m", "--max-count", "-A", "--after-context", "-B", "--before-context", "-C", "--context",
+           "--maxdepth", "--max-depth", "--encoding", "--engine", "--sort", "--sortr",
+           "--colors", "--max-columns", "--max-filesize"},
+    "ls": {"-w", "--width", "-T", "--tabsize", "--block-size", "--format", "--sort",
+           "--time", "--time-style", "--quoting-style", "--indicator-style", "--hide", "--ignore"},
+    "du": {"-d", "--max-depth", "-t", "--threshold", "-B", "--block-size", "--time-style", "--files0-from"},
+    "cut": {"-b", "--bytes", "-c", "--characters", "-f", "--fields", "-d", "--delimiter", "--output-delimiter"},
+    "diff": {"-U", "--unified", "-C", "--context", "-L", "--label", "-S", "--starting-file",
+             "-D", "--ifdef", "-W", "--width"},
+}
+
+
+def _read_option_file_targets(prog: str, args: list[str]) -> list[str]:
+    targets = []
+    path_options = {
+        "grep": {"-f", "--file", "--exclude-from"},
+        "egrep": {"-f", "--file", "--exclude-from"},
+        "rg": {"-f", "--file", "--ignore-file", "--config-path"},
+        "du": {"--files0-from"},
+    }.get(prog, set())
+    i = 0
+    while i < len(args):
+        arg = str(args[i]).strip('"').strip("'")
+        low = arg.lower()
+        if low in path_options and i + 1 < len(args):
+            targets.append(args[i + 1])
+            i += 2
+            continue
+        if any(low.startswith(option.lower() + "=") for option in path_options if option.startswith("--")):
+            targets.append(arg.split("=", 1)[1])
+            i += 1
+            continue
+        if prog in {"grep", "egrep", "rg"} and arg.startswith("-f") and len(arg) > 2:
+            targets.append(arg[2:])
+        if prog == "findstr" and low.startswith(("/g:", "/f:")):
+            targets.append(arg.split(":", 1)[1])
+        i += 1
+    return targets
+
+
+def _command_read_targets(sub: str, prog: str) -> list[str]:
+    """Extract path operands from recognized read commands without mistaking patterns for paths."""
+    try:
+        _parsed_prog, args = _prog_and_args(sub)
+    except Exception:
+        args = sub.split()[1:]
+    targets = _read_option_file_targets(prog, args)
+
+    if prog == "certutil":
+        if len(args) > 1 and str(args[0]).lower() == "-hashfile":
+            targets.append(args[1])
+        return list(dict.fromkeys(targets))
+    if prog in {"cd", "pushd", "popd", "pwd", "env", "set", "whoami", "hostname", "date", "uname",
+                "ps", "tasklist", "netstat", "systeminfo", "nvidia-smi"}:
+        return list(dict.fromkeys(targets))
+
+    if prog == "find":
+        paths = []
+        for raw in args:
+            token = str(raw).strip('"').strip("'")
+            if token in {"-H", "-L", "-P"}:
+                continue
+            if token == "--":
+                continue
+            if token.startswith(("-", "!", "(")) or token in {")", ","}:
+                break
+            paths.append(raw)
+        if not paths:
+            paths = ["."]
+        return list(dict.fromkeys(targets + paths))
+
+    end_options = False
+    skip_next = False
+    positional = []
+    value_flags = _READ_OPTION_VALUE_FLAGS.get(prog, set())
+    for raw in args:
+        arg = str(raw).strip('"').strip("'")
+        low = arg.lower()
+        if skip_next:
+            skip_next = False
+            continue
+        if not end_options and arg == "--":
+            end_options = True
+            continue
+        if not end_options and (arg in value_flags or low in {flag.lower() for flag in value_flags}):
+            skip_next = True
+            continue
+        if not end_options and any(low.startswith(flag.lower() + "=") for flag in value_flags if flag.startswith("--")):
+            continue
+        if not end_options and arg.startswith("-") and arg != "-":
+            continue
+        if not end_options and prog == "dir" and re.fullmatch(r"/[A-Za-z][A-Za-z0-9:-]*", arg):
+            continue
+        positional.append(raw)
+
+    if prog in {"grep", "egrep", "rg", "findstr"}:
+        has_pattern_option = any(
+            str(arg).lower() in {"-e", "--regexp", "-f", "--file"}
+            or str(arg).lower().startswith(("-e", "-f", "--regexp=", "--file="))
+            for arg in args
+        )
+        rg_file_listing = prog == "rg" and any(str(arg).lower() == "--files" for arg in args)
+        if positional and not has_pattern_option and not rg_file_listing:
+            positional = positional[1:]  # first positional is the search pattern
+        if prog == "rg" and not positional:
+            positional = ["."]  # ripgrep searches the current directory by default
+    if prog in {"ls", "dir", "tree", "du"} and not positional:
+        positional = ["."]  # these commands list the current directory by default
+    if prog == "find" and not positional:
+        positional = ["."]
+    targets.extend(positional)
+    return list(dict.fromkeys(str(target) for target in targets if target))
+
+
+def _input_redirection_targets(sub: str) -> list[str]:
+    """Return shell input-redirection operands, excluding here-strings and process substitution."""
+    pattern = re.compile(
+        r"""(?<![<])(?:[0-9]+)?(?:<>|<(?![<]))\s*("[^"]*"|'[^']*'|[^\s;&|]+)"""
+    )
+    return [match.group(1) for match in pattern.finditer(sub)
+            if match.group(1) not in {"&0", "&-"}]
+
+
+def _resolve_read_target(value: str, command_cwd: Path | None) -> Path | None:
+    token = _clean_path_token(value)
+    if not token or token in {"-", "&0", "&1", "&2", "&-", "NUL", "nul", "/dev/null"}:
+        return None
+    if re.fullmatch(r"&[0-9]+", token):
+        return None  # non-stdin descriptors may refer to data outside this command's visible paths
+    windows_drive_path = bool(re.match(r"^[A-Za-z]:", token) and len(token) > 2
+                              and token[2] in {"/", chr(92)})
+    windows_unc_path = token.startswith((chr(92) * 2, "//"))
+    if (windows_drive_path or windows_unc_path) and os.name != "nt":
+        return None  # Windows absolute paths are outside this POSIX host's filesystem view.
+    if os.sep == "/" and chr(92) in token:
+        token = token.replace(chr(92), "/")
+    if command_cwd is None:
+        return None
+    return _resolved_workspace_target(token, command_cwd)
+
+
+def _resolve_read_targets(value: str, command_cwd: Path | None) -> list[Path] | None:
+    """Expand bounded shell-style globs to catch symlinks that lead outside the chat."""
+    token = _clean_path_token(value)
+    if "{" in token or "}" in token:
+        return None  # POSIX shells may expand brace lists before the command starts
+    target = _resolve_read_target(token, command_cwd)
+    if target is None:
+        return None
+    if not glob.has_magic(token):
+        return [target]
+    if command_cwd is None:
+        return None
+    pattern = token.replace(chr(92), "/") if os.sep == "/" else token
+    pattern_path = Path(pattern)
+    if not pattern_path.is_absolute():
+        pattern_path = command_cwd / pattern_path
+    matches = []
+    try:
+        for match in glob.iglob(str(pattern_path), recursive=True):
+            if len(matches) >= 1000:
+                return None  # fail closed rather than scan an unbounded tree in the permission check
+            matches.append(Path(match).resolve(strict=False))
+    except (OSError, ValueError):
+        return None
+    return matches or [target]
+
+
+def _external_read_assessment(parts, workspace_dir: Path | str | None, contexts) -> dict:
+    """Require one-shot confirmation whenever a command reads outside its chat directory."""
+    root = _workspace_path(workspace_dir)
+    external_targets: list[str] = []
+    reasons: list[str] = []
+    requires_once = False
+    for index, (sub, prog, cls, _desc) in enumerate(parts):
+        command_cwd, cwd_known = contexts[index] if index < len(contexts) else (root, True)
+        targets = _command_read_targets(sub, prog) if cls in {"read", "check"} else []
+        # Redirections open their input files before any command starts, regardless of class.
+        targets.extend(_input_redirection_targets(sub))
+        for raw in targets:
+            cleaned = _clean_path_token(raw)
+            if cleaned in {"-", "&0", "&-", "NUL", "nul", "/dev/null"}:
+                continue
+            candidates = _resolve_read_targets(raw, command_cwd if cwd_known else None)
+            if candidates is None:
+                requires_once = True
+                external_targets.append(str(raw))
+                reasons.append(f"путь чтения {raw} не удалось безопасно разрешить")
+                continue
+            for target in candidates:
+                if not _path_is_within_workspace(target, root):
+                    requires_once = True
+                    external_targets.append(str(target))
+                    reasons.append(f"чтение вне папки чата: {target}")
+
+    return {
+        "external_read_requires_once": requires_once,
+        "external_read_targets": list(dict.fromkeys(external_targets))[:12],
+        "external_read_reasons": list(dict.fromkeys(reasons))[:8],
+    }
+
 
 def _safe_public_http_url(url: str) -> bool:
     """Allow only simple public HTTP(S) URLs for no-prompt workspace downloads."""
@@ -918,11 +1327,56 @@ def _external_write_assessment(parts: list[tuple[str, str, str, str]],
         "workspace_write_auto_allow": bool(auto_write_eligible and auto_write_seen and not requires_once),
     }
 
+def _next_command_cwd(sub: str, prog: str, command_cwd: Path | None,
+                      cwd_known: bool) -> tuple[Path | None, bool]:
+    """Track literal cd targets so later reads and Windows command shadows use the right cwd."""
+    if prog != "cd":
+        return command_cwd, cwd_known
+    if not cwd_known or command_cwd is None:
+        return None, False
+    try:
+        _parsed_prog, args = _prog_and_args(sub)
+    except Exception:
+        args = []
+    targets = []
+    for raw in args:
+        token = str(raw).strip('"').strip("'")
+        low = token.lower()
+        if token == "--" or (_cmd_exe_quoting() and low == "/d") or token in {"-L", "-P"}:
+            continue
+        if token.startswith("-"):
+            return None, False
+        targets.append(token)
+    if not targets:
+        if _cmd_exe_quoting():
+            return command_cwd, True  # cmd.exe `cd` without a target only prints the cwd
+        return Path.home().expanduser().resolve(), True
+    if len(targets) != 1 or targets[0] == "-":
+        return None, False
+    target = _resolve_read_target(targets[0], command_cwd)
+    if target is None:
+        return None, False
+    try:
+        if not target.is_dir():
+            return None, False
+    except OSError:
+        return None, False
+    return target, True
+
+
 def analyze_command(command: str, workspace_dir: Path | str | None = None) -> dict:
     parts = []
+    contexts = []
+    workspace_root = _workspace_path(workspace_dir)
+    command_cwd: Path | None = workspace_root
+    cwd_known = True
     for sub in _split_subcommands(command):
-        prog, cls, desc = _classify_sub(sub, workspace_dir)
+        contexts.append((command_cwd, cwd_known))
+        prog, cls, desc = _classify_sub(
+            sub, workspace_dir, command_cwd=command_cwd, cwd_known=cwd_known
+        )
         parts.append((sub, prog, cls, desc))
+        command_cwd, cwd_known = _next_command_cwd(sub, prog, command_cwd, cwd_known)
     if not parts:
         parts = [(command.strip(), "", "read", "пустая команда")]
     klass = max((p[2] for p in parts), key=lambda c: CLASS_ORDER.index(c) if c in CLASS_ORDER else 0)
@@ -930,7 +1384,7 @@ def analyze_command(command: str, workspace_dir: Path | str | None = None) -> di
 
     def has_non_null_redirect(sub: str) -> bool:
         targets = re.findall(
-            r"(?<![<>])(?:[0-9]+)?(?:>>|>)\s*(\"[^\"]*\"|'[^']*'|[^\s;&|]+)", sub)
+            r"(?<![<>])(?:[0-9]+)?(?:<>|>>|>)\s*(\"[^\"]*\"|'[^']*'|[^\s;&|]+)", sub)
         return any(_clean_path_token(target) not in ("/dev/null", "NUL", "nul", "&1", "&2")
                    for target in targets)
 
@@ -940,6 +1394,7 @@ def analyze_command(command: str, workspace_dir: Path | str | None = None) -> di
                  for sub, prog, cls, desc in parts]
 
     assessment = _external_write_assessment(parts, workspace_dir)
+    assessment.update(_external_read_assessment(parts, workspace_dir, contexts))
     try:
         safe_action = workspace_ops.recognize(command, _workspace_path(workspace_dir))
     except (OSError, ValueError, workspace_ops.WorkspaceError):
@@ -1034,6 +1489,10 @@ def permission_decision(command: str, workspace_dir: Path | str | None = None):
         if any(_analysis_rule_hits(rule, sub, prog, cls)
                for sub, prog, cls, _desc in analysis["parts"]):
             return "deny", analysis, f"запрет {rule}"
+    if analysis.get("external_read_requires_once"):
+        details = (analysis.get("external_read_targets")
+                   or analysis.get("external_read_reasons") or ["возможное чтение вне папки чата"])
+        return "ask", analysis, "разовое подтверждение чтения: " + "; ".join(details[:4])
     if analysis.get("external_write_requires_once"):
         details = (analysis.get("external_write_targets")
                    or analysis.get("external_write_reasons") or ["возможны внешние записи"])
@@ -1068,7 +1527,7 @@ def _perm_summary() -> str:
     allowed = ", ".join(pol["allow"]) if pol["allow"] else "нет постоянных правил"
     return (f"Права: {PERMISSIONS_FILE}\n  автоматически разрешено правилами: {allowed}\n"
             "  без вопроса: распознанная безопасная запись/перезапись и обычная HTTP(S)-загрузка в папку этого чата; "
-            "запуск кода, удаление и внешние записи проверяются отдельно.")
+            "чтение вне папки чата, запуск кода, удаление и внешние записи требуют отдельной проверки.")
 
 def _menu_choice(items, default_idx):
     """Ввод в настоящем терминале без фонового потока; None означает отсутствие TTY."""
@@ -1198,7 +1657,7 @@ def ask_permission(command: str, an: dict, why: str) -> str:
         print(_paint("    ! чувствительные данные: " + ", ".join(an["sensitive"][:3]), "33"))
     print(f"  Почему спрашиваю: {why}")
     risky = an["klass"] in ("delete", "danger")
-    once_only = bool(an.get("external_write_requires_once"))
+    once_only = bool(an.get("external_write_requires_once") or an.get("external_read_requires_once"))
     if once_only:
         items = [("y", "ДА, выполнить один раз"),
                  ("n", "отказ"),

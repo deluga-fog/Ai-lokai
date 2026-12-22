@@ -87,12 +87,25 @@ class AgentWorkspacePermissionTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[0], "pwd")
         self.assertEqual(Path(run.call_args.args[2]), workspace.resolve())
 
-    def test_reading_outside_workspace_remains_allowed_by_path_guard(self):
+    def test_reading_outside_workspace_requires_one_shot_confirmation(self):
+        self.external.write_text("outside the chat workspace", encoding="utf-8")
+        command = f'type "{self.external}"'
+        policy = {"allow": ["class:read"], "ask": [], "deny": []}
         with mock.patch.object(agent, "AGENT_WORKSPACE_DIR", self.workspace), \
-             mock.patch.object(agent, "_load_policy", return_value={"allow": [], "ask": [], "deny": []}):
-            verdict, analysis, _reason = agent.permission_decision(f'type "{self.external}"')
-        self.assertEqual(verdict, "allow")
-        self.assertFalse(analysis["external_write_requires_once"])
+             mock.patch.object(agent, "_load_policy", return_value=policy):
+            verdict, analysis, _reason = agent.permission_decision(command, self.workspace)
+        self.assertEqual(verdict, "ask")
+        self.assertTrue(analysis.get("external_read_requires_once"))
+        self.assertIn(str(self.external), analysis.get("external_read_targets", []))
+
+        with mock.patch.object(agent, "AGENT_WORKSPACE_DIR", self.workspace), \
+             mock.patch.object(agent, "_load_policy", return_value=policy), \
+             mock.patch.object(agent, "ask_permission", return_value="denied") as ask, \
+             mock.patch.object(agent, "_run_live") as run:
+            result = agent.tool_run_command(command, yolo=True, workspace_dir=self.workspace)
+        ask.assert_called_once()
+        run.assert_not_called()
+        self.assertIn("ОТКЛОНИЛ", result)
 
     def test_recognized_file_writes_inside_chat_workspace_run_without_prompt(self):
         with mock.patch.object(agent, "AGENT_WORKSPACE_DIR", self.workspace), \

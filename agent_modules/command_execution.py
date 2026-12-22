@@ -116,7 +116,8 @@ def tool_run_command(command: str, yolo: bool, file_changes_out: list | None = N
         print(_paint(f"{_status_icon(False)} Запрещено правилом: {why}", "31"), flush=True)
         return (f"ЗАПРЕЩЕНО правилом безопасности ({why}). Команда не выполнена и не будет выполнена "
                 "даже в режиме --yolo. Предложи безопасную альтернативу текстом.")
-    if (verdict == "ask" and (not yolo or an.get("safe_workspace_action"))) or an.get("external_write_requires_once"):
+    if ((verdict == "ask" and (not yolo or an.get("safe_workspace_action")))
+            or an.get("external_write_requires_once") or an.get("external_read_requires_once")):
         permission = ask_permission(command, an, why)
         if permission in ("timed_out", "timeout"):
             return _permission_timeout_result("Команда")
