@@ -44,6 +44,7 @@ class RuntimePaths:
             # drive, do not create an invalid path or migrate old data silently.
             if os.name == 'nt' and not Path('D:/').is_dir():
                 fallback = str(env.get('LOCALAPPDATA', '')).strip()
+                # Retain the historic folder spelling so existing workspaces are reused.
                 workspaces = (Path(fallback).expanduser() / 'Ai-lokai' if fallback else Path.home() / 'Ai-lokai') / 'agent_workspace'
             else:
                 workspaces = Path(r'D:\AI\agent_workspace')

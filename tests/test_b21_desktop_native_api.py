@@ -39,6 +39,31 @@ class DesktopNativeApiTests(unittest.TestCase):
         del self.webview.FOLDER_DIALOG
         self.assertEqual(self.api.choose_model_directory(), '')
 
+    def test_native_window_controls_minimize_toggle_close_and_track_state(self):
+        self.assertFalse(self.api.minimize_window())
+        self.assertFalse(self.api.toggle_maximize_window())
+        self.assertFalse(self.api.close_window())
+
+        window = Mock()
+        self.api._window = window
+        self.assertTrue(self.api.minimize_window())
+        window.minimize.assert_called_once_with()
+        self.assertFalse(self.api.is_window_maximized())
+
+        self.assertTrue(self.api.toggle_maximize_window())
+        window.maximize.assert_called_once_with()
+        self.assertTrue(self.api.is_window_maximized())
+        self.assertFalse(self.api.toggle_maximize_window())
+        window.restore.assert_called_once_with()
+        self.assertFalse(self.api.is_window_maximized())
+
+        self.api._mark_window_maximized()
+        self.assertTrue(self.api.is_window_maximized())
+        self.api._mark_window_restored()
+        self.assertFalse(self.api.is_window_maximized())
+        self.assertTrue(self.api.close_window())
+        window.destroy.assert_called_once_with()
+
     def test_blender_file_dialog_returns_one_selected_path_or_cancel(self):
         self.api._window = Mock()
         self.api._window.create_file_dialog.side_effect = (

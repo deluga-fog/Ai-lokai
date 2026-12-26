@@ -27,6 +27,29 @@ async function currentSnapshot(page) {
     return r.json();
   });
 }
+async function assertNoCyrillicUi(page, label) {
+  const remaining = await page.evaluate(() => {
+    const cyrillic = /[\u0400-\u04FF]/;
+    const excluded = 'script,style,noscript,textarea,code,pre,.message-text,.thinking p,.b1-message-content,[data-no-translate],[contenteditable="true"]';
+    const visible = element => Boolean(element && (element.offsetWidth || element.offsetHeight || element.getClientRects().length));
+    const output = [];
+    const walker = document.createTreeWalker(document.querySelector('.desktop-shell'), NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      if (!node.data.trim() || node.parentElement?.closest(excluded) || !visible(node.parentElement)) continue;
+      if (cyrillic.test(node.data)) output.push(node.data.trim());
+    }
+    for (const element of document.querySelectorAll('[aria-label],[title],[placeholder]')) {
+      if (!visible(element)) continue;
+      for (const attribute of ['aria-label','title','placeholder']) {
+        const value = element.getAttribute(attribute);
+        if (value && cyrillic.test(value)) output.push(`${attribute}: ${value}`);
+      }
+    }
+    return [...new Set(output)];
+  });
+  assert.deepEqual(remaining, [], `${label} has untranslated UI text: ${remaining.join(' | ')}`);
+}
 async function createNewChat(page) {
   const previousSession = await page.locator('#b1-prompt').getAttribute('data-session-id');
   await page.locator('#b1-new').click();
@@ -677,6 +700,44 @@ const bin = process.env.CHROMIUM_PATH ? null : require('@sparticuz/chromium');
   await page.getByText('overflow finished',{exact:false}).waitFor({timeout:10000});
   await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-activity-status')?.textContent === 'Ход завершён успешно', null, {timeout:10000});
   assert.equal((await page.locator('#b1-history').innerText()).split('main_overflow').length-1, 1);
+  await page.locator('.desktop-nav [data-page="settings"]').click();
+  await page.locator('[data-settings-tab="interface"]').click();
+  await page.locator('[data-setting="language"]').selectOption('en');
+  await page.waitForFunction(() => document.documentElement.lang === 'en'
+    && document.querySelector('.desktop-nav [data-page="chat"] span')?.textContent.trim() === 'Chat');
+  assert((await page.locator('#content').innerText()).includes('Interface language'));
+  await assertNoCyrillicUi(page, 'English settings');
+  const modelsNav = page.locator('#desktop-models-nav');
+  if (!(await modelsNav.evaluate(element => element.open))) await modelsNav.locator('summary').click();
+  await page.locator('.desktop-nav [data-page="local"]').click();
+  await page.getByRole('heading', {name:'Local models'}).waitFor({timeout:10000});
+  assert((await page.locator('#content').innerText()).includes('Context (tokens)'));
+  await assertNoCyrillicUi(page, 'English local-models page');
+  await page.locator('.desktop-nav [data-page="modules"]').click();
+  await page.getByRole('heading', {name:'Tools and skills catalog'}).waitFor({timeout:10000});
+  assert((await page.locator('#content').innerText()).includes('English-Russian technical dictionary'));
+  await assertNoCyrillicUi(page, 'English modules page');
+  await page.locator('.desktop-nav [data-page="diagnostics"]').click();
+  await page.getByRole('heading', {name:'Web search'}).waitFor({timeout:10000});
+  await assertNoCyrillicUi(page, 'English diagnostics page');
+  const moreNav = page.locator('#desktop-nav-more');
+  if (!(await moreNav.evaluate(element => element.open))) await moreNav.locator('summary').click();
+  await page.locator('.desktop-nav [data-page="memory"]').click();
+  await page.getByRole('heading', {name:'Memory & context'}).waitFor({timeout:10000});
+  await assertNoCyrillicUi(page, 'English memory page');
+  if (!(await moreNav.evaluate(element => element.open))) await moreNav.locator('summary').click();
+  await page.locator('.desktop-nav [data-page="cost"]').click();
+  await page.getByRole('heading', {name:'Usage and costs'}).waitFor({timeout:10000});
+  assert((await page.locator('#content').innerText()).includes('Responses with usage data'));
+  await assertNoCyrillicUi(page, 'English cost page');
+  await page.reload({waitUntil:'domcontentloaded'});
+  await page.locator('.desktop-nav [data-page="settings"]').click();
+  await page.locator('[data-settings-tab="interface"]').click();
+  assert.equal(await page.locator('[data-setting="language"]').inputValue(), 'en',
+    'English preference persists across Desktop reload');
+  await page.locator('[data-setting="language"]').selectOption('ru');
+  await page.waitForFunction(() => document.documentElement.lang === 'ru'
+    && document.querySelector('.desktop-nav [data-page="chat"] span')?.textContent.trim() === 'Чат');
   assert.deepEqual(errors, []);
   browserDiagnostics.assertClean('B1 Desktop browser scenario');
   await browser.close();

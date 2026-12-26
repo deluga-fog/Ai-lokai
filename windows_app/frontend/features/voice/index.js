@@ -217,7 +217,7 @@ async function startLiveVoiceRecording() {
     closeLiveVoiceStream(); liveVoiceRecorder = null; liveVoiceChunks = []; liveVoiceRecording = false; liveVoiceStopping = false; liveVoiceBusy = false;
     const denied = error?.name === 'NotAllowedError' || error?.name === 'PermissionDeniedError';
     setLiveVoiceStatus('live-voice-record-status', denied
-      ? 'Нет разрешения на микрофон. Разрешите его для Ai-lokai Desktop в настройках Windows/WebView2.'
+      ? 'Нет разрешения на микрофон. Разрешите его для AI-lokai Desktop в настройках Windows/WebView2.'
       : error?.message || 'Не удалось открыть микрофон.', true);
     syncLiveVoiceUi();
   }

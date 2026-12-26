@@ -1,4 +1,4 @@
-# Ai-lokai Desktop · source snapshot сборки №4
+# AI-lokai Desktop · source snapshot сборки №4
 
 Этот архив — отдельный source snapshot результата работ Fix4 в ветке Desktop. Он не является входным `Fix4-Resume.zip` с требованиями, не совпадает с `B21_BUILD_SOURCE.zip` и не является готовым EXE или подтверждённой Windows-сборкой. Snapshot содержит исходный код текущего рабочего дерева, включая незакоммиченные исправления, принятые в этом сеансе.
 
@@ -35,7 +35,7 @@ Dialog, arrow-key focus/default handling, process timeout and real KoboldCpp beh
    ```
 
 4. Сценарий использует отдельные каталоги `.b21-build-env`, `.b21-build-work` и `b21-build-output` внутри распакованной папки. Имена и runtime data version `B2.1` оставлены в текущем build script; они не означают, что этот архив является B2.1 source archive. Сценарий ставит только зависимости сборки в приватное Python 3.11 окружение (либо в bootstrap подкаталог) и готовит PyInstaller onedir; он не скачивает модели/Blender/KoboldCpp и не меняет глобальный Python или `D:\AI`.
-5. Для проверки EXE копируйте всю папку `Ai-lokai` из `b21-build-output\<run-id>` в новую тестовую папку. Нужны установленный WebView2 Runtime и локальный совместимый KoboldCpp только для последующего локального smoke; не включайте облачный Arena и не используйте пользовательские данные. При первом запуске Desktop может создать или мигрировать профиль в `%LOCALAPPDATA%\Ai-lokai\B2.1\data`; выполняйте проверку в отдельном Windows-профиле или после резервного копирования данных.
+5. Для проверки EXE копируйте всю папку `AI-lokai` из `b21-build-output\<run-id>` в новую тестовую папку. Нужны установленный WebView2 Runtime и локальный совместимый KoboldCpp только для последующего локального smoke; не включайте облачный Arena и не используйте пользовательские данные. При первом запуске Desktop может создать или мигрировать профиль в `%LOCALAPPDATA%\Ai-lokai\B2.1\data`; выполняйте проверку в отдельном Windows-профиле или после резервного копирования данных.
 
 Сценарий требует доступа к интернету для build toolchain/dependencies, но не для модели или данных чата. Перед запуском сверьте PowerShell/build output на Windows; исходный `build_windows.ps1` не выполнялся в этой Linux-среде. Linux import/ZIP smoke, synthetic Chromium и тесты не доказывают успешный PyInstaller build, запуск EXE, Credential Manager, WebView2, реальный KoboldCpp/GGUF или Blender.
 

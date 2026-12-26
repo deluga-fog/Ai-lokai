@@ -2600,7 +2600,7 @@ class WebManager:
                 except Exception as exc:
                     model_stopped = False
                     self.local_model_shutdown_error = (
-                        f'Не удалось остановить принадлежащий Ai-lokai сервер модели ({type(exc).__name__}); '
+                        f'Не удалось остановить принадлежащий AI-lokai сервер модели ({type(exc).__name__}); '
                         'он может продолжить работу.')
         return model_stopped
 
@@ -2712,6 +2712,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             "pages/chat.js": "pages/chat.js", "pages/sections.js": "pages/sections.js",
             "services/demo-data.js": "services/demo-data.js", "services/modules-demo.js": "services/modules-demo.js",
             "services/desktop-live.js": "services/desktop-live.js", "services/activity.mjs": "services/activity.mjs",
+            "i18n.js": "i18n.js",
             "features/voice/index.js": "features/voice/index.js",
             "features/voice/api.js": "features/voice/api.js",
             "features/voice/voice.css": "features/voice/voice.css",

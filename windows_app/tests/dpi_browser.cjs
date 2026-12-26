@@ -37,6 +37,19 @@ function contrastRatio(foreground, background) {
           if (!['127.0.0.1', 'localhost'].includes(host)) externalRequests.push(request.url());
         });
         try {
+          await page.addInitScript(() => {
+            const nativeWindow = window.__nativeWindowMock = {maximized:false, calls:[]};
+            window.pywebview = {api:{
+              minimize_window:async() => { nativeWindow.calls.push('minimize'); return true; },
+              toggle_maximize_window:async() => {
+                nativeWindow.maximized = !nativeWindow.maximized;
+                nativeWindow.calls.push(nativeWindow.maximized ? 'maximize' : 'restore');
+                return nativeWindow.maximized;
+              },
+              is_window_maximized:async() => nativeWindow.maximized,
+              close_window:async() => { nativeWindow.calls.push('close'); return true; },
+            }};
+          });
           await page.addInitScript(scale => {
             const key = 'ai-lokai-desktop-live-v1';
             const saved = JSON.parse(localStorage.getItem(key) || '{}');
@@ -46,6 +59,23 @@ function contrastRatio(foreground, background) {
           await page.locator('.desktop-shell.is-live').waitFor();
           await page.locator('#b1-prompt').waitFor();
           await waitForCspCompatibleFunction(page, () => document.querySelector('#b1-new')?.disabled === false, null, {timeout:10000});
+          await page.locator('.window-controls:not([hidden])').waitFor();
+          await page.waitForFunction(() => document.querySelector('[data-action="window-toggle-maximize"]')
+            ?.getAttribute('aria-label') === 'Развернуть окно');
+          assert.equal(await page.locator('[data-action="fullscreen"]').count(), 0,
+            'the removed fullscreen control must not return');
+          assert(await page.locator('.window-drag-region').isVisible(),
+            'the frameless native window keeps a dedicated draggable area');
+          await page.locator('[data-action="window-minimize"]').click();
+          await page.locator('[data-action="window-toggle-maximize"]').click();
+          await page.waitForFunction(() => document.querySelector('[data-action="window-toggle-maximize"]')
+            ?.getAttribute('aria-label') === 'Восстановить окно');
+          await page.locator('[data-action="window-toggle-maximize"]').click();
+          await page.waitForFunction(() => document.querySelector('[data-action="window-toggle-maximize"]')
+            ?.getAttribute('aria-label') === 'Развернуть окно');
+          await page.locator('[data-action="window-close"]').click();
+          assert.deepEqual(await page.evaluate(() => window.__nativeWindowMock.calls),
+            ['minimize', 'maximize', 'restore', 'close'], 'custom window controls call the native bridge');
           await page.evaluate(() => {
             const message = document.createElement('article');
             message.className = 'message user';
@@ -81,7 +111,9 @@ function contrastRatio(foreground, background) {
               && Math.abs(conversation._b1LastScrollTop - expected) <= 1;
           }, readerStart.top, {timeout:5000});
 
-          for (const viewport of [{width:1366,height:768},{width:760,height:600}]) {
+          for (const viewport of [
+            {width:1366,height:768},{width:1024,height:700},{width:800,height:600},{width:760,height:600},
+          ]) {
             const anchorBeforeResize = viewport.width === 760
               ? await page.evaluate(() => {
                   const conversation = document.querySelector('#b1-conversation-scroll');
@@ -177,6 +209,9 @@ function contrastRatio(foreground, background) {
                 shellClasses:shell.className,
                 shell:rect('.desktop-shell'),
                 topbar:rect('.desktop-main .topbar'),
+                windowControls:rect('.window-controls'),
+                windowDragRegion:rect('.window-drag-region'),
+                hasFullscreenButton:Boolean(document.querySelector('[data-action="fullscreen"]')),
                 content:rect('.desktop-main #content'),
                 footer:rect('.desktop-main .footer'),
                 chat:rect('#b1-chat'),
@@ -236,9 +271,17 @@ function contrastRatio(foreground, background) {
               `document must not gain horizontal overflow at ${viewport.width}px / ${deviceScaleFactor} DPR / ${uiScale}%`);
             assert(metrics.bodyWidth <= metrics.innerWidth + 1,
               `body must not gain horizontal overflow at ${viewport.width}px / ${deviceScaleFactor} DPR / ${uiScale}%`);
+            assert.equal(metrics.hasFullscreenButton, false, 'no fullscreen button remains in the shell');
+            assert(metrics.windowControls && metrics.windowControls.width > 0,
+              `native window controls must fit at ${viewport.width}px / ${deviceScaleFactor} DPR / ${uiScale}%`);
+            assert(metrics.windowDragRegion && metrics.windowDragRegion.width > 0,
+              `the draggable window area must remain usable at ${viewport.width}px / ${deviceScaleFactor} DPR / ${uiScale}%`);
             assert(metrics.composerWrap.bottom <= metrics.content.bottom + 1,
               `composer must not overlap the footer at ${viewport.width}px / ${deviceScaleFactor} DPR / ${uiScale}%: ${JSON.stringify({content:metrics.content,footer:metrics.footer,chat:metrics.chat,header:metrics.header,banner:metrics.banner,providerStatus:metrics.providerStatus,chatStatus:metrics.chatStatus,frame:metrics.frame,composerWrap:metrics.composerWrap,composer:metrics.composer,editorRow:metrics.editorRow,editorTools:metrics.editorTools,fileControls:metrics.fileControls,composerFooter:metrics.composerFooter,composerNote:metrics.composerNote})}`);
-            for (const [name,box] of Object.entries({shell:metrics.shell,topbar:metrics.topbar,composer:metrics.composer,prompt:metrics.prompt})) {
+            for (const [name,box] of Object.entries({
+              shell:metrics.shell,topbar:metrics.topbar,windowControls:metrics.windowControls,
+              windowDragRegion:metrics.windowDragRegion,composer:metrics.composer,prompt:metrics.prompt,
+            })) {
               assert(box, `${name} must remain rendered`);
               assert(box.left >= -1 && box.right <= metrics.innerWidth + 1,
                 `${name} is horizontally clipped at ${viewport.width}px / ${deviceScaleFactor} DPR / ${uiScale}%: ${JSON.stringify(box)}`);
@@ -250,7 +293,8 @@ function contrastRatio(foreground, background) {
           assert.deepEqual(externalRequests, [], 'DPI/zoom acceptance must remain on local APIs');
           diagnostics.assertClean('DPI/zoom matrix');
         } finally {
-          await context.close();
+          // Keep the BrowserContext alive: the bundled single-process Chromium exits when one closes.
+          await page.close();
         }
       }
     }

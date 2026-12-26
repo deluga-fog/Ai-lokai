@@ -60,7 +60,7 @@ class InstallLocationTests(unittest.TestCase):
         desktop = [
             'backend/__init__.py', 'backend/adapter.py', 'backend/model_lifecycle.py',
             'backend/blender_lifecycle.py', 'backend/arena_provider.py', 'backend/credential_store.py',
-            'frontend/index.html', 'frontend/app.js',
+            'frontend/index.html', 'frontend/app.js', 'frontend/i18n.js',
             'frontend/components/layout.js', 'frontend/components/ui.js', 'frontend/components/wizard.js',
             'frontend/components/work-panel.js', 'frontend/pages/chat.js', 'frontend/pages/sections.js',
             'frontend/services/demo-data.js', 'frontend/services/modules-demo.js',
@@ -140,12 +140,12 @@ class InstallLocationTests(unittest.TestCase):
             (root / 'src' / 'important.txt').write_text('keep')
             (root / '.workspace_in_install_dir').write_text('keep')
             (root / 'agent_context.bat').write_text('keep')
-            with zipfile.ZipFile(work / 'Ai-lokai.zip', 'w') as z:
-                z.writestr('Ai-lokai-main/agent.py', 'print(123)')
-                z.write(ROOT / 'installer_tools.py', 'Ai-lokai-main/installer_tools.py')
-                z.writestr('Ai-lokai-main/.workspace_in_install_dir', 'replace')
-                z.writestr('Ai-lokai-main/agent_context.bat', 'replace')
-                z.writestr('Ai-lokai-main/skills/a/MY_NOTES.md', 'replace')
+            with zipfile.ZipFile(work / 'AI-lokai.zip', 'w') as z:
+                z.writestr('AI-lokai-main/agent.py', 'print(123)')
+                z.write(ROOT / 'installer_tools.py', 'AI-lokai-main/installer_tools.py')
+                z.writestr('AI-lokai-main/.workspace_in_install_dir', 'replace')
+                z.writestr('AI-lokai-main/agent_context.bat', 'replace')
+                z.writestr('AI-lokai-main/skills/a/MY_NOTES.md', 'replace')
             script = work / 'unpack.py'
             script.write_text('\n'.join(lines) + '\n')
             subprocess.run([sys.executable, str(script)], cwd=root,

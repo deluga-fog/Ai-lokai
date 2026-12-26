@@ -183,7 +183,7 @@ def _github_contents(filename: str) -> bytes:
     url = f"{API_ROOT}/{filename}?ref={UPSTREAM_COMMIT}"
     request = urllib.request.Request(url, headers={
         "Accept": "application/vnd.github+json",
-        "User-Agent": "Ai-lokai-optional-dictionary/1",
+        "User-Agent": "AI-lokai-optional-dictionary/1",
     })
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
@@ -313,7 +313,7 @@ class OptionalDictionaryManager:
             "upstream_commit": UPSTREAM_COMMIT, "upstream_readme_sha256": UPSTREAM_README_SHA256,
             "upstream_license_sha256": UPSTREAM_LICENSE_SHA256,
             "dictionary_sha256": _sha256(serialized), "entry_count": len(entries),
-            "first_party_additions_license": "MIT · Ai-lokai repository LICENSE",
+            "first_party_additions_license": "MIT · AI-lokai repository LICENSE",
         }
         notice = (
             "Optional offline dictionary data.\n\n"
@@ -321,7 +321,7 @@ class OptionalDictionaryManager:
             f"Source README SHA-256: {UPSTREAM_README_SHA256}\n"
             f"Upstream license: MIT; upstream attribution: vzakaznikov (2021).\n"
             "The upstream dictionary is technical and modest in size; translations are lookup hints, not authoritative legal or technical advice.\n\n"
-            "Additional common UI terms were curated by Ai-lokai contributors and are covered by the Ai-lokai repository MIT license.\n"
+            "Additional common UI terms were curated by AI-lokai contributors and are covered by the AI-lokai repository MIT license.\n"
             "Lookup is local after installation. The installer contacts api.github.com only after explicit user confirmation.\n"
         ).encode("utf-8")
         temporary = self.modules_dir / ("." + MODULE_ID + "-" + uuid.uuid4().hex + ".tmp")
@@ -441,7 +441,7 @@ class OptionalDictionaryManager:
             "exact": bool(exact),
             "matches": matches[:12],
             "copy_text": copy_text[:4000],
-            "attribution": "vzakaznikov · MIT; Ai-lokai additions · MIT",
+            "attribution": "vzakaznikov · MIT; AI-lokai additions · MIT",
             "message": "Точное совпадение" if exact else "Точного совпадения нет; показаны найденные фрагменты" if matches else "Совпадение не найдено в установленной технической базе",
             "offline": True,
             "network_used": False,

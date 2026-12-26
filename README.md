@@ -1,26 +1,26 @@
-# Ai-lokai
+# AI-lokai
 
-Ai-lokai — локальный Windows Desktop-ассистент для GGUF-моделей через KoboldCpp. В приложении есть режимы «Чат» и «Агент», набор встроенных инструментов с проверкой разрешений, поддержка Blender и экспериментальный интерфейс для локальных голосовых endpoints; голосовые операции пока не подтверждены на целевых устройствах. Провайдер Arena подключается отдельно и по явному согласию.
+AI-lokai is a local Windows desktop assistant for GGUF models through KoboldCpp. It offers Chat and Agent modes, built-in tools with permission checks, Blender support, and an experimental interface for local voice endpoints. Voice operation has not yet been verified on target devices. Arena is a separate, opt-in provider.
 
-## Как работает
+## How it works
 
-Интерфейс Desktop общается с Python-бэкендом на локальном компьютере. Бэкенд отправляет запросы совместимой модели KoboldCpp либо, если пользователь отдельно включил провайдер, Arena. В режиме «Чат» инструменты отключены; в режиме «Агент» доступны только включённые и разрешённые модули. Ограничения приложения не являются песочницей операционной системы.
+The Desktop interface talks to a Python backend on the local computer. The backend sends requests to a compatible KoboldCpp model or, when the user explicitly enables it, to Arena. Settings includes a Russian/English language selector (Russian is the default). In Chat mode, tools are disabled. In Agent mode, only enabled and permitted modules are available. Application controls are not an operating-system sandbox.
 
-## Модули
+## Modules
 
-- **Код и файлы:** команды, запись файлов в workspace чата и запуск тестов.
-- **Сеть и поиск:** поиск, чтение страниц и ограниченное скачивание файлов.
-- **Vision:** анализ входных изображений совместимой локальной моделью; **генерации изображений нет**.
-- **Blender:** анализ сцены, Python API и рендер; Blender устанавливается отдельно.
-- **Голос (экспериментально):** интерфейс для локальных STT/TTS endpoints KoboldCpp, если они поддерживаются установленной сборкой. Работа микрофона, распознавания, озвучки и аудиоустройств на целевых системах пока не подтверждена.
-- **Модели и провайдеры:** сканирование существующих GGUF и запуск установленного KoboldCpp; Arena — отдельный облачный провайдер.
+- **Code and files:** commands, writing files in a chat workspace, and running tests.
+- **Web and search:** search, page retrieval, and limited file downloads.
+- **Vision:** analyze input images with a compatible local model; **image generation is not included**.
+- **Blender:** inspect scenes, use the Python API, and render; Blender is installed separately.
+- **Voice (experimental):** interface for local KoboldCpp STT/TTS endpoints when supported by the installed build. Microphone, recognition, speech, and audio-device operation still need verification on target systems.
+- **Models and providers:** scan existing GGUF files and start an installed KoboldCpp instance; Arena is a separate cloud provider.
 
-Авторазметка объектов YOLO также не входит в проект. Blender-рендер и анализ входного изображения — отдельные возможности, не генераторы изображений.
+YOLO object auto-labeling is not part of this project. Blender rendering and input-image analysis are separate features, not image generators.
 
-## Документация и структура
+## Documentation and repository layout
 
-- [Полный README на русском](README_RU.md) — установка, запуск, архитектура и ограничения.
-- [Индекс документации](docs/README_RU.md) — руководства, отчёты и требования.
-- [Сценарии обслуживания](scripts/README_RU.md) и [архивы исходников](artifacts/README_RU.md).
+- [English documentation index](docs/README.md) — user guides for B2, B2.1, models, Arena, voice, and Blender.
+- [Russian README](README_RU.md) and [Russian documentation index](docs/README_RU.md).
+- [Desktop frontend notes](windows_app/README.md), [maintenance scripts](scripts/README.md), and [source archives](artifacts/README.md).
 
-Лицензия: [MIT](LICENSE).
+License: [MIT](LICENSE).

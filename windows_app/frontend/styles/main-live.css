@@ -554,7 +554,9 @@ html.ui-compact-height .is-live .b1-task-tools { max-height:100px; }
 .is-live .desktop-shell.responsive-overlay .panel-scrim[hidden] { display:none !important; }
 .is-live .desktop-shell.responsive-overlay.mobile-open .desktop-main { min-width:0; }
 .is-live .desktop-shell.responsive-overlay .topbar [data-action="toggle-left"],
-.is-live .desktop-shell.responsive-overlay .topbar [data-action="toggle-right"] { position:relative; z-index:32; }
+.is-live .desktop-shell.responsive-overlay .topbar [data-action="toggle-right"],
+.is-live .desktop-shell.responsive-overlay .window-drag-region,
+.is-live .desktop-shell.responsive-overlay .window-controls { position:relative; z-index:32; }
 .is-live .live-settings .settings-card { margin-inline:auto; }
 html.ui-compact-height .is-live #b1-chat.chat-screen { padding-top:10px; padding-bottom:4px; }
 html.ui-compact-height .is-live #b1-chat > .chat-header { margin-bottom:6px; }

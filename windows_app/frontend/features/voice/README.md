@@ -1,9 +1,9 @@
-# Экспериментальный голосовой интерфейс
+# Experimental voice interface
 
-Этот каталог содержит клиентскую часть Desktop для голосовых операций:
+This folder contains the Desktop client for voice operations:
 
-- `index.js` — экран, состояние, обработчики микрофона, обработка WAV и локальное воспроизведение;
-- `api.js` — loopback-клиент `/api/voice/*`;
-- `voice.css` — стили экрана и экспериментальной пометки.
+- `index.js` — page, state, microphone handlers, WAV processing, and local playback;
+- `api.js` — loopback client for `/api/voice/*`;
+- `voice.css` — page styles and the experimental feature notice.
 
-Функция остаётся экспериментальной: синтетические проверки интерфейса/API не подтверждают работу микрофона, аудиоустройств или голосовых моделей на целевых системах. Серверная реализация и маршруты пока остаются в `web_app.py`.
+The feature remains experimental: synthetic UI/API checks do not verify microphones, audio devices, or voice models on target systems. The server implementation and routes remain in `web_app.py`. See the [user setup guide](../../../../docs/guides/VOICE_SETUP_EN.md).

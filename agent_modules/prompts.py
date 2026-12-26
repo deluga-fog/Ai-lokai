@@ -13,7 +13,7 @@ SMALL_MODEL_PARAMETER_LIMIT_B = 7.0
 SMALL_MODEL_FILE_LIMIT_BYTES = 4 * 1024 ** 3
 _MODEL_PARAMETER_SIZE_RE = re.compile(r"(?<![0-9.])(\d+(?:\.\d+)?)\s*B(?![A-Za-z])", re.IGNORECASE)
 
-_PROFILE_TEMPLATE_FALLBACK = """Ты — полезный агент Ai-lokai. Отвечай на языке пользователя.
+_PROFILE_TEMPLATE_FALLBACK = """Ты — полезный агент AI-lokai. Отвечай на языке пользователя.
 
 Доступные инструменты:
 {{AVAILABLE_TOOLS}}

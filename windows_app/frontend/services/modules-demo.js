@@ -45,7 +45,7 @@ export const profiles = {
   custom: { label: "Выборочная установка", ids: null },
 };
 export function moduleChoices(selected) {
-  return `<div class="module-choices"><label class="module-choice"><input type="checkbox" checked disabled><span><strong>Ai-lokai Core · обязательно</strong><small>Интерфейс, история, настройки и разрешения</small></span></label>${modules.map((m) => `<label class="module-choice"><input type="checkbox" data-demo-module="${m.id}" ${selected.includes(m.id) ? "checked" : ""}><span><strong>${m.name}</strong><small>${m.description}</small></span></label>`).join("")}</div>`;
+  return `<div class="module-choices"><label class="module-choice"><input type="checkbox" checked disabled><span><strong>AI-lokai Core · обязательно</strong><small>Интерфейс, история, настройки и разрешения</small></span></label>${modules.map((m) => `<label class="module-choice"><input type="checkbox" data-demo-module="${m.id}" ${selected.includes(m.id) ? "checked" : ""}><span><strong>${m.name}</strong><small>${m.description}</small></span></label>`).join("")}</div>`;
 }
 export function modulePicker(selected, currentProfile = "custom") {
   return `<label>Профиль · пример <select class="field" id="module-profile">${Object.entries(

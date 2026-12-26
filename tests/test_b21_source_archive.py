@@ -70,7 +70,8 @@ class B21SourceArchiveTests(unittest.TestCase):
             'windows_app/backend/model_lifecycle.py', 'windows_app/backend/blender_lifecycle.py',
             'windows_app/backend/optional_dictionary.py',
             'windows_app/frontend/index.html',
-            'windows_app/frontend/app.js', 'windows_app/frontend/services/desktop-live.js',
+            'windows_app/frontend/app.js', 'windows_app/frontend/i18n.js',
+            'windows_app/frontend/services/desktop-live.js',
             'windows_app/frontend/styles/main-live.css', 'windows_app/frontend/styles/dictionary.css',
         }
         self.assertTrue(required <= shipped, sorted(required - shipped))

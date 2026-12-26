@@ -77,6 +77,8 @@ def desktop_data_directory(program: Path, environ: dict[str, str]) -> Path:
     if not local:
         raise RuntimeError('Не найдена папка LOCALAPPDATA. Данные не перемещены.')
     program = Path(program).resolve()
+    # Keep the original on-disk folder spelling across the brand rename so
+    # existing user data remains discoverable without a risky data migration.
     base = Path(local).expanduser().resolve() / 'Ai-lokai' / 'B2.1'
     destination = base / 'data'
     legacy = program / 'B2_DATA'

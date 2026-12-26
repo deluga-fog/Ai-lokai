@@ -155,7 +155,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.notEqual(splitMessageLayout.userBubble, splitMessageLayout.assistantSurface,
     'user bubble is visually distinct from the plain assistant answer');
    assert.equal(splitMessageLayout.userLabel, 'Сообщение пользователя');
-   assert.equal(splitMessageLayout.assistantLabel, 'Ответ Ai-lokai');
+   assert.equal(splitMessageLayout.assistantLabel, 'Ответ AI-lokai');
    const legacyDetails = page.locator('#b1-history .b1-message-details');
    await legacyDetails.getByText('Архивный результат Reviewer · миграция отменена', {exact:true}).waitFor();
    await legacyDetails.getByText('Архивный вызов субагента', {exact:false}).waitFor();
@@ -238,7 +238,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
      await route.fulfill({json:{api_version:'1.0-experimental',ok:true,result:{
       query:request.query,normalized_query:'thread pool',exact:true,
       matches:[{term:'thread pool',translations:['группа потоков']}],copy_text:'thread pool — группа потоков',
-      attribution:'vzakaznikov · MIT; Ai-lokai additions · MIT',message:'Точное совпадение',
+      attribution:'vzakaznikov · MIT; AI-lokai additions · MIT',message:'Точное совпадение',
       offline:true,network_used:false,llm_used:false,chat_written:false,
      }}});
      return;

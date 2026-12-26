@@ -137,7 +137,7 @@ if errorlevel 1 goto AGENTFAIL
 >"%AI_INSTALL_TMP%\unpack.py" echo import os, sys, zipfile
 >>"%AI_INSTALL_TMP%\unpack.py" echo from pathlib import Path
 >>"%AI_INSTALL_TMP%\unpack.py" echo tmp = Path(os.environ["AI_INSTALL_TMP"])
->>"%AI_INSTALL_TMP%\unpack.py" echo with zipfile.ZipFile(tmp / "Ai-lokai.zip") as archive: archive.extractall(tmp)
+>>"%AI_INSTALL_TMP%\unpack.py" echo with zipfile.ZipFile(tmp / "AI-lokai.zip") as archive: archive.extractall(tmp)
 >>"%AI_INSTALL_TMP%\unpack.py" echo roots = [p for p in tmp.iterdir() if p.is_dir()]
 >>"%AI_INSTALL_TMP%\unpack.py" echo if len(roots) != 1: raise RuntimeError("Expected one source root")
 >>"%AI_INSTALL_TMP%\unpack.py" echo root = roots[0]
@@ -177,6 +177,7 @@ if not exist windows_app\backend\__init__.py goto AGENTFAIL
 if not exist windows_app\backend\adapter.py goto AGENTFAIL
 if not exist windows_app\frontend\index.html goto AGENTFAIL
 if not exist windows_app\frontend\app.js goto AGENTFAIL
+if not exist windows_app\frontend\i18n.js goto AGENTFAIL
 if not exist windows_app\frontend\components\layout.js goto AGENTFAIL
 if not exist windows_app\frontend\components\ui.js goto AGENTFAIL
 if not exist windows_app\frontend\components\wizard.js goto AGENTFAIL
@@ -317,10 +318,10 @@ exit /b 0
 echo Downloading: program archive
 echo Source: %PROGURL%
 if "%USECURL%"=="0" goto DL_PROG_PS
-curl -L --fail --retry 10 --retry-delay 5 -o "%AI_INSTALL_TMP%\Ai-lokai.zip" "%PROGURL%"
+curl -L --fail --retry 10 --retry-delay 5 -o "%AI_INSTALL_TMP%\AI-lokai.zip" "%PROGURL%"
 if errorlevel 1 exit /b 1
 exit /b 0
 :DL_PROG_PS
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '%PROGURL%' -OutFile ($env:AI_INSTALL_TMP + '\Ai-lokai.zip')"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '%PROGURL%' -OutFile ($env:AI_INSTALL_TMP + '\AI-lokai.zip')"
 if errorlevel 1 exit /b 1
 exit /b 0

@@ -941,11 +941,11 @@ function article(role, text) {
   const isUser = role === 'user';
   const node = document.createElement('article'); node.className = `message ${isUser ? 'user' : 'assistant'}`;
   node.dataset.role = role;
-  node.setAttribute('aria-label', isUser ? 'Сообщение пользователя' : 'Ответ Ai-lokai');
+  node.setAttribute('aria-label', isUser ? 'Сообщение пользователя' : 'Ответ AI-lokai');
   const avatar = document.createElement('div'); avatar.className = 'message-avatar'; avatar.textContent = isUser ? 'В' : 'A';
   const body = document.createElement('div'); body.className = 'message-body';
   const heading = document.createElement('div'); heading.className = 'message-top';
-  const title = document.createElement('strong'); title.textContent = role === 'user' ? 'Вы' : 'Ai-lokai'; heading.append(title);
+  const title = document.createElement('strong'); title.textContent = role === 'user' ? 'Вы' : 'AI-lokai'; heading.append(title);
   const content = document.createElement('div'); content.className = 'message-text';
   const details = document.createElement('div'); details.className = 'b1-message-details';
   body.append(heading, content, details); node.append(avatar, body); setMessageText(node, text); return node;

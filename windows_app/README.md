@@ -1,35 +1,35 @@
-# Ai-lokai Desktop · этап A
+# AI-lokai Desktop · Stage A prototype
 
-Интерактивный **демонстрационный** интерфейс для согласования. Он не подключён к ядру, файлам компьютера, моделям, Blender или API, не запускает команды и не отправляет платные запросы. Все примеры чата, файлов, моделей, изменений и задач вымышлены; реальные значения ресурсов и стоимости не показаны как нулевые.
+This is an interactive **demo** interface for review. It is not connected to the agent core, computer files, models, Blender, or APIs; it does not run commands or send paid requests. All sample chats, files, models, changes, and tasks are fictional. Real resource and cost values are not presented as zero.
 
-## Просмотр
+## Preview
 
-Из корня репозитория при наличии Python для разработки:
+From the repository root, with Python available for development:
 
 ```text
 python -m http.server 8080 --directory windows_app/frontend --bind 127.0.0.1
 ```
 
-Откройте `http://127.0.0.1:8080/`. Это только сервер для просмотра, не часть будущего приложения. Используйте локально, не открывайте его во внешнюю сеть. Сетевые сервисы и модель не нужны. `prototype/` — исходный макет предыдущей итерации; актуальный этап A находится в `frontend/`.
+Open `http://127.0.0.1:8080/`. This is only a preview server, not part of the future application. Use it locally and do not expose it to an external network. No network services or model are required. `prototype/` is the source for an earlier iteration; the current Stage A interface is in `frontend/`.
 
-## Что можно проверить
+## What you can review
 
-- Навигацию по разделам, демонстрационный диалог, группировку действий и образец разрешения.
-- Поиск по демо-чату, редактирование демо-сообщения (с удалением последующих примеров), копирование, поле ввода, список вложений, drag-and-drop и вставку изображений. Файлы не отправляются и их содержимое не считывается.
-- Сворачивание панелей; ширину можно изменять мышью или стрелками клавиатуры на разделителе. В правой панели — демонстрационные файлы, изменения, задачи и предпросмотр.
-- Масштаб интерфейса, размер текста, перенос кода, клавишу Enter и снижение анимации. Настройки макета, черновики и выбранные состояния демонстрационных модулей сохраняются в **localStorage браузера**. Не вводите ключи, пароли или чувствительные данные в демо-чат. Демо-сообщения и прочие выборы мастера после перезагрузки не сохраняются. Полный сброс настроек и демо-модулей находится в настройках.
-- Девять экранов ознакомительного мастера. Импорт, сканирование оборудования и все настройки модели **не выполняются**.
+- Navigation, the demo conversation, grouped activity, and a sample permission request.
+- Search in the demo chat, edit a demo message (which removes later sample messages), copy, the composer, attachment list, drag-and-drop, and image paste. Files are not uploaded or read.
+- Collapse panels; resize them with the mouse or keyboard arrows while the divider is focused. The right panel contains sample files, changes, tasks, and previews.
+- Interface language (Russian/English), zoom, text size, code wrapping, Enter behavior, and reduced motion. Russian is the default language. Layout settings, drafts, and selected demo-module states are saved in the browser's **localStorage**. Do not enter API keys, passwords, or sensitive data in the demo chat. Demo messages and other wizard selections are not saved after reload. Use Settings for a full reset of settings and demo modules.
+- The nine screens of the introductory wizard. Import, hardware scans, and all model settings are **non-functional**.
 
-Обычный и расширенный режимы пока различаются только подписью панели контекста; это не готовые политики доступа. Полноэкранный режим зависит от разрешений браузера. На небольших размерах окна панель ресурсов скрывается адаптивно.
+Standard and advanced modes differ only in the context-panel label; they are not real access policies. Full-screen behavior depends on browser permissions. The resource panel is adaptively hidden at smaller window sizes.
 
-## Тесты
+## Tests
 
 ```text
 python -m unittest discover -s windows_app/tests -p "test_*.py"
 node --check windows_app/frontend/app.js
 ```
 
-Для функционального теста нужен локальный Chromium/Chrome и пакет `playwright-core`; зависимости теста не требуются интерфейсу. Запустите сервер из инструкции выше; затем в PowerShell (путь к браузеру укажите свой):
+Functional tests require a local Chromium/Chrome installation and `playwright-core`; these test dependencies are not required by the interface. Start the server using the instructions above, then run the following in PowerShell (set the browser path to your installation):
 
 ```powershell
 npm install --prefix windows_app/.cache --no-save --no-package-lock playwright-core@1.56.1
@@ -41,47 +41,51 @@ node windows_app/tests/browser_acceptance.cjs
 node windows_app/tests/capture_previews.cjs --check
 ```
 
-Тест запускает headless Chromium. Для штатного Edge можно указать путь к `msedge.exe`, но это не равно проверке PyWebView/WebView2 в составе приложения. В Linux для текущей среды применялся временный `@sparticuz/chromium` с его библиотеками. Снимки экранов находятся в `previews/`. `--check` сравнивает точные пиксели/PNG с этими эталонами и требует тот же браузер, ОС и шрифты; различия окружения тоже вызывают несовпадение. На текущей Linux-среде использовался Chromium 141 через @sparticuz/chromium 141.0.0.
+The tests run headless Chromium. You can set the path to `msedge.exe` for standard Edge, but that is not the same as testing PyWebView/WebView2 inside the application. The current Linux environment used a temporary `@sparticuz/chromium` package and its libraries. Screenshots are in `previews/`. `--check` compares exact PNG pixels against those reference images and requires the same browser, OS, and fonts; environment differences also cause a mismatch. The current Linux setup used Chromium 141 through `@sparticuz/chromium` 141.0.0.
 
-## Что не готово
+## What is not implemented
 
-Настоящий поток ответа, повторная генерация, редактирование реальной истории, реальные вложения/файлы, дерево файлов, настоящий diff, система задач, настройки моделей и оборудования, Blender, API, затраты и лимиты ещё не подключены. Демо-таймеры не запускают модели, процессы или команды. Статус обрыва и повтор — только иллюстрация; автоматических повторных запросов нет.
+Real response streaming, regeneration, editing real history, real attachments/files, a real file tree, a real diff, task management, model and hardware settings, Blender, APIs, costs, and limits are not connected. Demo timers do not run models, processes, or commands. Stream interruption and retry are illustrations only; automatic retries are not performed.
 
-Рендеринг Markdown использует локальные Marked 18.4.2 и DOMPurify 3.5.1, подсветку — highlight.js 11.13.0 (Python, JavaScript, JSON, Bash, XML, CSS и SQL). Поддерживаются обычный Markdown/GFM, списки, таблицы и блоки кода. HTML отображается как текст, изображения не загружаются, ссылки показаны как текст без перехода; формулы и интерактивные элементы Markdown не поддерживаются. Это намеренные ограничения безопасности, а не полная совместимость со всеми расширениями Markdown. Исходник сборки и лицензии — в `vendor-src/` и `vendor-licenses/`, пакет `frontend/vendor/markdown.js` работает автономно без CDN. Для обновления установите точные версии зависимостей и esbuild 0.25.12 во временный каталог и пересоберите: `NODE_PATH=windows_app/.cache/node_modules windows_app/.cache/node_modules/.bin/esbuild windows_app/vendor-src/markdown.js --bundle --format=esm --minify --legal-comments=none --outfile=windows_app/frontend/vendor/markdown.js`. После обновления нужна повторная проверка безопасности и тестов.
+Markdown rendering uses local Marked 18.4.2 and DOMPurify 3.5.1; syntax highlighting uses highlight.js 11.13.0 (Python, JavaScript, JSON, Bash, XML, CSS, and SQL). Standard Markdown/GFM, lists, tables, and code blocks are supported. HTML is displayed as text, images are not loaded, and links are shown as text without navigation. Math and interactive Markdown are unsupported. These are intentional safety limitations, not full compatibility with every Markdown extension. Source and licenses are in `vendor-src/` and `vendor-licenses/`; `frontend/vendor/markdown.js` runs offline without a CDN. To update, install exact dependency versions and esbuild 0.25.12 into a temporary folder and rebuild:
 
-Windows-приложение, PyWebView, WebView2, EXE, сборка, установка и система уведомлений не реализованы и не проверены. Не запускайте платные API до отдельного завершения финансовой защиты.
+```text
+NODE_PATH=windows_app/.cache/node_modules windows_app/.cache/node_modules/.bin/esbuild windows_app/vendor-src/markdown.js --bundle --format=esm --minify --legal-comments=none --outfile=windows_app/frontend/vendor/markdown.js
+```
 
-[Архитектура и план](ARCHITECTURE_RU.md)
+After an update, repeat security and test checks.
 
-## Модульность · проект
+The Windows application, PyWebView, WebView2, EXE, installer, and notification system are not implemented or verified in this prototype. Do not use paid APIs until financial safeguards have been reviewed separately.
 
-Мастер и раздел «Модули» показывают выбор профилей и компонентов и частичный предпросмотр меню. Это не проверка установки: выбор сохраняется в localStorage браузера, размер загрузки неизвестен, ничего не скачивается и не удаляется. Обоснование будущих границ, безопасности и управления зависимостями — в [MODULES_RU.md](MODULES_RU.md). Генерация изображений удалена из агента и не предлагается в демонстрационном каталоге; YOLO-авторазметки в проекте нет.
+[Architecture and plan](ARCHITECTURE_RU.md) · [Module design](MODULES_RU.md) · [Stage A audit](AUDIT_STAGE_A_RU.md) · [B1 progress](B1_PROGRESS_RU.md). These developer-only references remain in Russian.
 
-В демонстрационном менеджере можно отдельно переключить три состояния, активацию для двух примерных проектов и условное разрешение. Они не влияют на реальные файлы, инструменты или права. Требования по изоляции зависимостей и будущей сборке PyInstaller описаны в `MODULES_RU.md`.
+## Module prototype
 
-[Аудит этапа A и границы проверки](AUDIT_STAGE_A_RU.md)
+The wizard and **Modules** section show profile/component selection and a partial menu preview. This does not check whether anything is installed: selections are saved in browser localStorage, download size is unknown, and nothing is downloaded or removed. The rationale for future boundaries, safety, and dependency management is in [MODULES_RU.md](MODULES_RU.md), which remains a developer reference in Russian. Image generation has been removed from the agent and is not offered in the demo catalog; YOLO auto-labeling is not part of the project.
 
-## Проверка основного Desktop с тестовым ядром B1
+The demo manager can separately toggle three states, activation for two sample projects, and a conditional permission. These choices do not affect real files, tools, or permissions. Dependency-isolation and future PyInstaller requirements are described in the developer reference.
 
-Утверждённая оболочка `frontend/` также может работать с реальным агентским циклом через локальный `BackendAdapter`. В этом режиме только чат подключён; остальные экраны остаются явно обозначенным демо. Это браузерный режим, не сборка WebView2/EXE. Для безопасной проверки используйте **отдельную копию проекта** без пользовательских данных. Никакая реальная модель и платный API не нужны.
+## Main Desktop with the B1 test core
 
-В первом окне PowerShell из корня копии:
+The approved `frontend/` shell can also run a real agent cycle through the local `BackendAdapter`. In this mode, only chat is connected; the other screens remain explicitly marked as demos. This is browser mode, not a WebView2/EXE build. For safe testing, use a **separate project copy** without user data. No real model or paid API is needed.
+
+In the first PowerShell window, from the copy's root folder, run:
 
 ```powershell
 python windows_app/tests/fake_provider.py --port 5012
 ```
 
-Во втором окне из того же каталога:
+In a second window, from the same folder, run:
 
 ```powershell
 $env:AI_DESKTOP_B1='1'
 $env:AI_WORK_MODE='chat'
 $env:LLM_BASE_URL='http://127.0.0.1:5012/v1'
-$env:AI_DATA_DIR=Join-Path $env:TEMP 'Ai-lokai-B1-test'
+$env:AI_DATA_DIR=Join-Path $env:TEMP 'AI-lokai-B1-test'
 $env:AI_WEB_NO_BROWSER='1'
 python web_app.py
 ```
 
-Откройте напечатанный адрес `http://127.0.0.1:.../desktop/`. Для автоматического открытия браузера удалите переменную `AI_WEB_NO_BROWSER`. Тестовый провайдер выдаёт синтетический ответ на любое сообщение; сообщение `main_simple` отдаёт ответ частями, `cancel` позволяет проверить остановку, `permission` показывает запрос разрешения (выберите **Отклонить**). Он не обращается к интернету и не является моделью. Для остановки серверов нажмите Ctrl+C в обоих окнах. Опция `AI_DESKTOP_B1` отключена по умолчанию; штатный старый Web UI и автономный деморежим сохранены.
+Open the printed `http://127.0.0.1:.../desktop/` address. To launch the browser automatically, remove `AI_WEB_NO_BROWSER`. The test provider returns a synthetic response for any message; `main_simple` streams a response in pieces, `cancel` tests cancellation, and `permission` shows a permission request (choose **Deny**). It does not access the internet and is not a model. Press Ctrl+C in both windows to stop the servers. `AI_DESKTOP_B1` is disabled by default; the old standard Web UI and standalone demo mode remain available.
 
-Для полностью автоматической проверки см. `tests/run_live_e2e.py` и [инструкцию Windows](B1_WINDOWS_CHECK_RU.md). Отсутствует exactly-once после аварийного перезапуска; при неизвестном результате не повторяйте действие до проверки. Прочие незавершённые требования B1 перечислены в [B1_PROGRESS_RU.md](B1_PROGRESS_RU.md).
+For automated end-to-end testing, see `tests/run_live_e2e.py` and the [Windows check guide](B1_WINDOWS_CHECK_RU.md), which remains in Russian. Exactly-once behavior after an unexpected restart is not guaranteed; if an outcome is unknown, verify it before retrying. Other unfinished B1 requirements are listed in [B1_PROGRESS_RU.md](B1_PROGRESS_RU.md), also in Russian.

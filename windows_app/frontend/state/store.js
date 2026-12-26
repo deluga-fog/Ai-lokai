@@ -20,6 +20,7 @@ export const defaults = {
   footerVisible: true,
   resourceInterval: 1,
   settingsTab: "interface",
+  language: "ru",
   pagePanels: {},
   resourceMetrics: {cpu:true, ram:true, gpu:true, vram:true, shared:true, temp:true, compute:true, power:true, app:true, speed:true},
   mode: "simple",
@@ -46,6 +47,7 @@ function load() {
       resourceMetrics: {...defaults.resourceMetrics, ...(raw.resourceMetrics && typeof raw.resourceMetrics === "object" ? raw.resourceMetrics : {})},
       resourceInterval: [1,2,5,10].includes(Number(raw.resourceInterval)) ? Number(raw.resourceInterval) : 1,
       settingsTab: ["interface","connection","generation","telemetry","workspace"].includes(raw.settingsTab) ? raw.settingsTab : "interface",
+      language: ["ru", "en"].includes(raw.language) ? raw.language : defaults.language,
       pagePanels: raw.pagePanels && typeof raw.pagePanels === "object" && !Array.isArray(raw.pagePanels) ? raw.pagePanels : {},
     };
   } catch {
@@ -110,6 +112,7 @@ export function applySettings() {
   s.composerWidth = ["normal", "wide", "full"].includes(s.composerWidth) ? s.composerWidth : "normal";
   s.editorWrap = s.editorWrap !== false;
   const root = document.documentElement;
+  root.lang = s.language === "en" ? "en" : "ru";
   const zoom = s.scale / 100;
   const viewportWidth = Math.max(0, (window.innerWidth || root.clientWidth || 0) / zoom);
   const liveLayout = Boolean(document.querySelector('meta[name="b1-csrf"]'));

@@ -410,7 +410,7 @@ def _http_ready(port: int, timeout: float = 0.25) -> bool:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for path in ('/v1/models', '/api/v1/model', '/'):
         request = urllib.request.Request(
-            f'http://127.0.0.1:{port}{path}', headers={'User-Agent': 'Ai-lokai-desktop-model-manager'})
+            f'http://127.0.0.1:{port}{path}', headers={'User-Agent': 'AI-lokai-desktop-model-manager'})
         try:
             with opener.open(request, timeout=timeout) as response:
                 if 200 <= response.status < 400:
@@ -704,7 +704,7 @@ class LocalModelLifecycle:
                 if self._readiness_probe(port):
                     return {'state': 'running_owned', 'origin': 'ai_lokai', 'port': port,
                             'model_name': self._owned_model, 'can_start': False, 'can_stop': True,
-                            'message': 'KoboldCpp запущен этим экземпляром Ai-lokai.'}
+                            'message': 'KoboldCpp запущен этим экземпляром AI-lokai.'}
                 if time.monotonic() >= self._startup_deadline:
                     self._last_failure = 'KoboldCpp не стал готов за отведённое время; останавливаю только дерево процесса, запущенное этим Desktop.'
                     self._terminate_owned(timeout=2)
@@ -712,7 +712,7 @@ class LocalModelLifecycle:
                             'can_start': False, 'can_stop': False, 'message': self._last_failure}
                 return {'state': 'starting', 'origin': 'ai_lokai', 'port': port,
                         'model_name': self._owned_model, 'can_start': False, 'can_stop': True,
-                        'message': 'Ai-lokai запустил KoboldCpp; ожидается готовность API.'}
+                        'message': 'AI-lokai запустил KoboldCpp; ожидается готовность API.'}
             return self._endpoint_state(current_base_url)
 
     def _validate_model_path(self, model_path: Path) -> Path:
@@ -734,7 +734,7 @@ class LocalModelLifecycle:
         with self._lock:
             current = self.status(current_base_url)
             if current['state'] == 'running_owned' or current['state'] == 'starting':
-                raise RuntimeError('Экземпляр Ai-lokai уже запустил сервер. Остановите его перед новым запуском модели.')
+                raise RuntimeError('Экземпляр AI-lokai уже запустил сервер. Остановите его перед новым запуском модели.')
             if current['state'] != 'stopped':
                 raise RuntimeError(current.get('message') or 'Сервер или порт уже занят; второй экземпляр не запускается.')
             directory = self.models_directory().resolve(strict=True)
@@ -752,7 +752,7 @@ class LocalModelLifecycle:
             flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if self._platform == 'nt' else 0
             try:
                 with log_path.open('ab', buffering=0) as log_stream:
-                    log_stream.write(f'\n--- Ai-lokai-owned launch {time.strftime("%Y-%m-%d %H:%M:%S")} ---\n'.encode('ascii'))
+                    log_stream.write(f'\n--- AI-lokai-owned launch {time.strftime("%Y-%m-%d %H:%M:%S")} ---\n'.encode('ascii'))
                     process = self._popen(args, cwd=str(self.data_directory), stdout=log_stream,
                                           stderr=subprocess.STDOUT, close_fds=True, creationflags=flags)
             except OSError as exc:
@@ -817,16 +817,16 @@ class LocalModelLifecycle:
             if self._owned_process is None:
                 raise RuntimeError('Этот Desktop не удерживает Popen-процесс сервера; внешний или неидентифицированный процесс не остановлен.')
             if not self._terminate_owned():
-                raise RuntimeError('Не удалось остановить дерево процесса Ai-lokai; внешний или неидентифицированный процесс не затронут.')
+                raise RuntimeError('Не удалось остановить дерево процесса AI-lokai; внешний или неидентифицированный процесс не затронут.')
             if not _wait_for_port_release(self._port_probe, PRIMARY_PORT):
                 ready = self._readiness_probe(PRIMARY_PORT)
                 return {'state': 'running_external' if ready else 'port_in_use_unmanaged',
                         'origin': 'external_or_unmanaged', 'port': PRIMARY_PORT,
                         'can_stop': False, 'can_start': False,
-                        'message': 'Дерево процессов Ai-lokai завершено, но порт 5001 всё ещё занят. Оставшийся или внешний сервер не остановлен автоматически.'}
+                        'message': 'Дерево процессов AI-lokai завершено, но порт 5001 всё ещё занят. Оставшийся или внешний сервер не остановлен автоматически.'}
             return {'state': 'stopped', 'origin': 'none', 'can_stop': False,
                     'can_start': True,
-                    'message': 'Остановлено дерево процессов, запущенное этим экземпляром Ai-lokai.'}
+                    'message': 'Остановлено дерево процессов, запущенное этим экземпляром AI-lokai.'}
 
     def close(self, *, stop_process: bool = True) -> bool:
         """Release ownership; return whether shutdown succeeded or preservation was requested."""

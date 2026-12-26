@@ -220,7 +220,7 @@ finally:
             with opener.open(origin + '/desktop/', timeout=5) as response:
                 self.assertEqual(response.status, 200)
                 page = response.read().decode('utf-8')
-                self.assertIn('Ai-lokai Desktop', page)
+                self.assertIn('AI-lokai Desktop', page)
                 self.assertIn('text/html', response.headers['Content-Type'])
                 token = re.search(r'name="b1-csrf" content="([^"]+)"', page).group(1)
             with opener.open(origin + '/desktop/app.js', timeout=5) as response:

@@ -153,7 +153,7 @@ def main():
                 csrf_match = re.search(r'<meta name="b1-csrf" content="([^"]+)"', desktop_html)
                 assert csrf_match, 'approved Desktop shell should carry its per-runtime CSRF token'
                 csrf_token = csrf_match.group(1)
-                for asset in ('features/voice/index.js', 'features/voice/api.js', 'features/voice/voice.css'):
+                for asset in ('i18n.js', 'features/voice/index.js', 'features/voice/api.js', 'features/voice/voice.css'):
                     connection=http.client.HTTPConnection('127.0.0.1',port,timeout=5)
                     connection.request('GET', '/desktop/' + asset)
                     response=connection.getresponse()

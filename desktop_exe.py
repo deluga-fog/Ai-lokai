@@ -18,7 +18,7 @@ from desktop_data import desktop_data_directory
 
 def _message(text):
     if os.name == 'nt':
-        ctypes.windll.user32.MessageBoxW(None, str(text), 'Ai-lokai', 0x10)
+        ctypes.windll.user32.MessageBoxW(None, str(text), 'AI-lokai', 0x10)
     else:
         print(text, file=sys.stderr)
 
@@ -29,13 +29,24 @@ _MB_YESNO = 0x00000004
 _MB_ICONQUESTION = 0x00000020
 _MB_DEFBUTTON1 = 0x00000000
 _MB_SETFOREGROUND = 0x00010000
-_STOP_SERVER_DIALOG_TITLE = 'Ai-lokai'
+_STOP_SERVER_DIALOG_TITLE = 'AI-lokai'
 _STOP_SERVER_DIALOG_TEXT = (
     'Завершить работу сервера?\n\n'
     'Да — остановить сервер, запущенный этим экземпляром.\n'
     'Нет — закрыть окно, оставив этот сервер работать.\n'
     'Внешние и неидентифицированные серверы не завершаются.'
 )
+_GWL_STYLE = -16
+_WS_CAPTION = 0x00C00000
+_WS_THICKFRAME = 0x00040000
+_WS_SYSMENU = 0x00080000
+_WS_MINIMIZEBOX = 0x00020000
+_WS_MAXIMIZEBOX = 0x00010000
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
+_SWP_NOZORDER = 0x0004
+_SWP_NOACTIVATE = 0x0010
+_SWP_FRAMECHANGED = 0x0020
 _WM_KEYDOWN = 0x0100
 _WM_USER = 0x0400
 _DM_SETDEFID = _WM_USER + 1
@@ -149,7 +160,7 @@ def _confirm_stop_local_model_server() -> bool:
         result = _native_yes_no_dialog(_STOP_SERVER_DIALOG_TEXT, _STOP_SERVER_DIALOG_TITLE)
     except Exception as exc:
         _message(f'Не удалось показать подтверждение закрытия ({type(exc).__name__}); '
-                 'будет остановлен только сервер, запущенный этим экземпляром Ai-lokai.')
+                 'будет остановлен только сервер, запущенный этим экземпляром AI-lokai.')
         return True
     # Only an explicit No preserves the server; errors/other results keep Yes as the safe default.
     return result != _IDNO
@@ -162,15 +173,53 @@ def _confirm_close_if_owned_server_running(backend) -> bool:
     return _confirm_stop_local_model_server()
 
 
+def _frameless_resize_style(style: int) -> int:
+    """Keep the native resize frame/system menu, but remove the caption from a frameless window."""
+    return ((style & ~_WS_CAPTION) | _WS_THICKFRAME | _WS_SYSMENU
+            | _WS_MINIMIZEBOX | _WS_MAXIMIZEBOX)
+
+
+def _apply_frameless_resize_style(window, *, user32=None) -> int:
+    """Restore Win32 edge resizing after PyWebView applies FormBorderStyle.None."""
+    native = getattr(window, 'native', None)
+    handle = getattr(native, 'Handle', None)
+    if handle is None:
+        raise RuntimeError('Не удалось получить дескриптор безрамочного окна.')
+    hwnd = int(handle.ToInt64()) if hasattr(handle, 'ToInt64') else int(handle)
+    if not hwnd:
+        raise RuntimeError('Некорректный дескриптор безрамочного окна.')
+
+    user32 = user32 or ctypes.windll.user32
+    get_style = user32.GetWindowLongW
+    set_style = user32.SetWindowLongW
+    set_window_pos = user32.SetWindowPos
+    get_style.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    get_style.restype = ctypes.c_long
+    set_style.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_long]
+    set_style.restype = ctypes.c_long
+    set_window_pos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int,
+                               ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+    set_window_pos.restype = ctypes.c_int
+
+    style = int(get_style(hwnd, _GWL_STYLE))
+    updated_style = _frameless_resize_style(style)
+    set_style(hwnd, _GWL_STYLE, updated_style)
+    flags = _SWP_NOSIZE | _SWP_NOMOVE | _SWP_NOZORDER | _SWP_NOACTIVATE | _SWP_FRAMECHANGED
+    if not set_window_pos(hwnd, None, 0, 0, 0, 0, flags):
+        raise OSError('Не удалось применить рамку изменения размера окна.')
+    return updated_style
+
+
 def claim_mutex():
     kernel = ctypes.windll.kernel32
     kernel.CreateMutexW.restype = ctypes.c_void_p
+    # Stable cross-version mutex name: keep older and renamed builds single-instance.
     handle = kernel.CreateMutexW(None, False, 'Local\\Ai-lokai-B21-Desktop')
     if not handle:
         raise OSError('Не удалось создать блокировку экземпляра.')
     if kernel.GetLastError() == 183:
         kernel.CloseHandle(ctypes.c_void_p(handle))
-        raise RuntimeError('Ai-lokai уже запущен.')
+        raise RuntimeError('AI-lokai уже запущен.')
     return handle
 
 
@@ -182,8 +231,57 @@ class DesktopNativeApi:
         self._manager = manager
         self._agent_core = agent_core_module
         self._window = None
+        self._maximized = False
         self._platform_name = platform_name or os.name
         self._open_folder = open_folder
+
+    def minimize_window(self):
+        """Minimize the native desktop window through its custom titlebar control."""
+        window = self._window
+        if window is None:
+            return False
+        try:
+            window.minimize()
+            return True
+        except Exception:
+            return False
+
+    def toggle_maximize_window(self):
+        """Toggle maximized/restored state and return the state for the UI control."""
+        window = self._window
+        if window is None:
+            return False
+        maximized = not self._maximized
+        try:
+            if maximized:
+                window.maximize()
+            else:
+                window.restore()
+        except Exception:
+            return self._maximized
+        self._maximized = maximized
+        return self._maximized
+
+    def is_window_maximized(self):
+        """Return the last native maximize/restore state observed by the shell."""
+        return self._maximized
+
+    def close_window(self):
+        """Close through PyWebView so the existing owned-server confirmation still runs."""
+        window = self._window
+        if window is None:
+            return False
+        try:
+            window.destroy()
+            return True
+        except Exception:
+            return False
+
+    def _mark_window_maximized(self):
+        self._maximized = True
+
+    def _mark_window_restored(self):
+        self._maximized = False
 
     def choose_model_directory(self):
         window = self._window
@@ -337,7 +435,7 @@ class DesktopBackend:
             try:
                 self.web.agent_core._release_agent_instance()
             except Exception:
-                self.close_error = self.close_error or 'Не удалось освободить блокировку ядра Ai-lokai.'
+                self.close_error = self.close_error or 'Не удалось освободить блокировку ядра AI-lokai.'
             self.claimed = False
         return self.close_error is None
 
@@ -387,11 +485,16 @@ def main():
         backend = DesktopBackend(web_app)
         url = backend.start()
         webview.settings['OPEN_EXTERNAL_LINKS_IN_BROWSER'] = False
+        webview.settings['DRAG_REGION_SELECTOR'] = '.pywebview-drag-region'
+        webview.settings['DRAG_REGION_DIRECT_TARGET_ONLY'] = True
         geometry = data / 'window.json'
         native_api = DesktopNativeApi(webview, backend.manager, web_app.agent_core)
-        window = webview.create_window('Ai-lokai', url, min_size=(800, 600), js_api=native_api,
-                                       **_geometry(geometry))
+        window = webview.create_window('AI-lokai', url, min_size=(800, 600), js_api=native_api,
+                                       frameless=True, easy_drag=False, **_geometry(geometry))
         native_api._window = window
+        window.events.shown += lambda: _apply_frameless_resize_style(window)
+        window.events.maximized += native_api._mark_window_maximized
+        window.events.restored += native_api._mark_window_restored
         def save_window():
             try:
                 geometry.write_text(json.dumps({'x':window.x, 'y':window.y, 'width':window.width, 'height':window.height}), encoding='utf-8')
@@ -399,7 +502,8 @@ def main():
                 pass
         def confirm_close():
             nonlocal stop_local_model
-            save_window()
+            if not native_api.is_window_maximized():
+                save_window()
             stop_local_model = _confirm_close_if_owned_server_running(backend)
             return True
 
@@ -413,7 +517,7 @@ def main():
         try:
             if backend is not None and not backend.close(stop_local_model=stop_local_model):
                 _message(backend.close_error or
-                         'Не удалось подтвердить остановку принадлежащего Ai-lokai сервера; он может продолжить работу.')
+                         'Не удалось подтвердить остановку принадлежащего AI-lokai сервера; он может продолжить работу.')
         finally:
             if mutex:
                 ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(mutex))

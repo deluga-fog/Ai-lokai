@@ -93,6 +93,7 @@ class Fix4SourceArchiveTests(unittest.TestCase):
                 "windows_app/backend/arena_provider.py", "windows_app/backend/credential_store.py",
                 "windows_app/backend/optional_dictionary.py", "windows_app/backend/blender_lifecycle.py",
                 "windows_app/frontend/index.html", "windows_app/frontend/app.js",
+                "windows_app/frontend/i18n.js",
                 "windows_app/frontend/services/desktop-live.js", "windows_app/frontend/services/activity.mjs",
                 "windows_app/frontend/styles/main-live.css", "windows_app/frontend/styles/dictionary.css",
                 "windows_app/tests/verify_fix4_011.py",
@@ -123,7 +124,7 @@ class Fix4SourceArchiveTests(unittest.TestCase):
             self.assertNotIn("B21_BUILD_SOURCE.zip", shipped)
 
             manifest = json.loads(archive.read(BUILDER.MANIFEST_NAME))
-            self.assertEqual(manifest["archive_kind"], "Ai-lokai Desktop Fix4 source snapshot")
+            self.assertEqual(manifest["archive_kind"], "AI-lokai Desktop Fix4 source snapshot")
             self.assertEqual(manifest["build_label"], 4)
             entries = {row["path"]: row for row in manifest["files"]}
             self.assertEqual(set(entries) | {BUILDER.MANIFEST_NAME}, shipped)

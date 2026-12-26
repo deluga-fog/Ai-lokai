@@ -11,6 +11,7 @@ import {
   resetDemoModules,
 } from "./state/store.js";
 import { shell } from "./components/layout.js";
+import { applyLanguage, watchLanguage } from "./i18n.js";
 import { workPanel } from "./components/work-panel.js";
 import { chatPage } from "./pages/chat.js";
 import { sectionPage, titleFor, liveMemoryPage } from "./pages/sections.js";
@@ -26,6 +27,7 @@ import {
   closeModal,
   modal,
   notice,
+  icon,
   escapeHtml,
   renderMessageText,
   numberSetting,
@@ -37,7 +39,10 @@ if (!desktopLive) {
 }
 applySettings();
 const app = document.getElementById("app");
+watchLanguage(() => state.settings.language);
 let viewportResizeRaf = 0;
+let nativeWindowStateSyncTimer = 0;
+window.addEventListener('pywebviewready', syncNativeWindowControls);
 window.addEventListener('resize', () => {
   if (viewportResizeRaf) cancelAnimationFrame(viewportResizeRaf);
   viewportResizeRaf = requestAnimationFrame(() => {
@@ -45,6 +50,7 @@ window.addEventListener('resize', () => {
     applySettings();
     syncResponsivePanelOverlay();
   });
+  scheduleNativeWindowStateSync();
 }, {passive:true});
 let workspaceFileCache = new Map();
 let workspaceFileListRequest = 0;
@@ -57,6 +63,7 @@ let dictionaryMenu = null, dictionaryDialog = null, dictionaryReturnFocus = null
 
 function renderShell() {
   app.innerHTML = shell();
+  syncNativeWindowControls();
   const leftToggle = app.querySelector('.topbar [data-action="toggle-left"]');
   leftToggle?.setAttribute('aria-label', state.settings.sidebarOpen ? 'Свернуть навигацию' : 'Открыть навигацию');
   leftToggle?.setAttribute('aria-expanded', String(state.settings.sidebarOpen));
@@ -69,7 +76,7 @@ function renderShell() {
     const version = document.querySelector('meta[name="app-version"]')?.content || 'Desktop';
     app.querySelector('.brand-version').textContent = `${version} · локально`;
     app.querySelector('.preview-badge').textContent = `${version} · ЛОКАЛЬНЫЙ ЧАТ`;
-    document.title = `Ai-lokai Desktop · ${version}`;
+    document.title = `AI-lokai Desktop · ${version}`;
     app.querySelector('.side-status strong').textContent = 'Локальное ядро';
     app.querySelector('.side-status small').textContent = 'Провайдер проверяется в чате';
     app.querySelector('.footer-right').textContent = 'Локальное подключение';
@@ -79,8 +86,61 @@ function renderShell() {
   renderPanel();
   setupResizers();
   syncResponsivePanelOverlay();
+  applyLanguage(document, state.settings.language);
   if (desktopLive) refreshLiveBlenderGate();
 }
+function setNativeWindowMaximizeControl(maximized) {
+  const button = app.querySelector('[data-action="window-toggle-maximize"]');
+  if (!button) return;
+  const label = maximized ? 'Восстановить окно' : 'Развернуть окно';
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.dataset.maximized = String(Boolean(maximized));
+  button.innerHTML = icon(maximized ? 'restore' : 'maximize');
+}
+async function refreshNativeWindowMaximizeState() {
+  const readState = window.pywebview?.api?.is_window_maximized;
+  if (typeof readState !== 'function') return;
+  try { setNativeWindowMaximizeControl(await readState()); }
+  catch (_) { /* Native window state is a cosmetic enhancement, not an app dependency. */ }
+}
+function syncNativeWindowControls() {
+  const controls = app.querySelector('.window-controls');
+  if (!controls) return;
+  const api = window.pywebview?.api;
+  const available = desktopLive && [
+    'minimize_window', 'toggle_maximize_window', 'is_window_maximized', 'close_window',
+  ].every(method => typeof api?.[method] === 'function');
+  controls.hidden = !available;
+  document.body.classList.toggle('native-window', available);
+  if (available) void refreshNativeWindowMaximizeState();
+}
+function scheduleNativeWindowStateSync() {
+  if (nativeWindowStateSyncTimer) clearTimeout(nativeWindowStateSyncTimer);
+  nativeWindowStateSyncTimer = setTimeout(() => {
+    nativeWindowStateSyncTimer = 0;
+    void refreshNativeWindowMaximizeState();
+  }, 100);
+}
+async function invokeNativeWindowApi(method) {
+  const operation = window.pywebview?.api?.[method];
+  if (typeof operation !== 'function') return undefined;
+  try { return await operation(); }
+  catch (_) {
+    notice('Не удалось выполнить действие с окном.');
+    return undefined;
+  }
+}
+async function toggleNativeWindowMaximized() {
+  const maximized = await invokeNativeWindowApi('toggle_maximize_window');
+  if (typeof maximized === 'boolean') setNativeWindowMaximizeControl(maximized);
+}
+document.addEventListener('dblclick', event => {
+  if (!desktopLive || !(event.target instanceof Element)
+      || !event.target.matches('.window-drag-region')) return;
+  event.preventDefault();
+  void toggleNativeWindowMaximized();
+});
 function liveSettings() {
   const {snapshot, provider} = liveTelemetry();
   const c = snapshot?.state?.connection || {}, g = snapshot?.state?.generation_options || {};
@@ -95,10 +155,10 @@ function liveSettings() {
   const tabs = [['interface','Интерфейс'],['connection','Подключение'],['generation','Генерация'],['telemetry','Телеметрия'],['workspace','Папки и права']];
   const models = [...new Set([localModel, ...(provider?.provider === 'koboldcpp' ? (provider?.models || []) : [])].filter(Boolean))];
   return `<section class="section-screen live-settings"><h1>Настройки</h1><div class="settings-tabs" role="tablist" aria-label="Разделы настроек">${tabs.map(([id,label]) => `<button type="button" role="tab" data-settings-tab="${id}" aria-selected="${tab === id}">${label}</button>`).join('')}</div><div class="settings-grid">
-  <section class="settings-card" ${pane("interface")}><h2>Интерфейс</h2><p>Язык: русский. Другие языки и темы — в разработке.</p><form id="live-default-chat-mode"><label>Режим по умолчанию для новых чатов <select name="mode"><option value="Chat" ${(snapshot?.state?.default_interaction_mode || 'Chat') === 'Chat' ? 'selected' : ''}>Chat</option><option value="Agent" ${(snapshot?.state?.default_interaction_mode || 'Chat') === 'Agent' ? 'selected' : ''}>Agent</option></select></label><button type="submit">Сохранить режим по умолчанию</button><small>Существующие чаты не меняются.</small></form><label>Ширина сообщений и поля ввода <select data-setting="composerWidth"><option value="normal" ${state.settings.composerWidth === 'normal' ? 'selected' : ''}>Обычная · до 1024 px</option><option value="wide" ${state.settings.composerWidth === 'wide' ? 'selected' : ''}>Широкая · до 1240 px</option><option value="full" ${state.settings.composerWidth === 'full' ? 'selected' : ''}>Вся доступная ширина</option></select></label><label>Масштаб <output id="scale-value">${state.settings.scale}%</output><input type="range" data-setting="scale" min="80" max="150" step="5" value="${state.settings.scale}"></label><label>Размер текста <output id="textSize-value">${state.settings.textSize} px</output><input type="range" data-setting="textSize" min="14" max="24" value="${state.settings.textSize}"></label><p>Обычный режим: Enter отправляет, Shift+Enter — новая строка. В развёрнутом редакторе Enter переносит, Ctrl+Enter отправляет. Ctrl+Shift+F разворачивает редактор.</p></section>
+  <section class="settings-card" ${pane("interface")}><h2>Интерфейс</h2><label>Язык интерфейса <select data-setting="language"><option value="ru" ${state.settings.language === 'ru' ? 'selected' : ''}>Русский</option><option value="en" ${state.settings.language === 'en' ? 'selected' : ''}>English</option></select></label><p>Выбор языка сохраняется в настройках этого приложения.</p><form id="live-default-chat-mode"><label>Режим по умолчанию для новых чатов <select name="mode"><option value="Chat" ${(snapshot?.state?.default_interaction_mode || 'Chat') === 'Chat' ? 'selected' : ''}>Chat</option><option value="Agent" ${(snapshot?.state?.default_interaction_mode || 'Chat') === 'Agent' ? 'selected' : ''}>Agent</option></select></label><button type="submit">Сохранить режим по умолчанию</button><small>Существующие чаты не меняются.</small></form><label>Ширина сообщений и поля ввода <select data-setting="composerWidth"><option value="normal" ${state.settings.composerWidth === 'normal' ? 'selected' : ''}>Обычная · до 1024 px</option><option value="wide" ${state.settings.composerWidth === 'wide' ? 'selected' : ''}>Широкая · до 1240 px</option><option value="full" ${state.settings.composerWidth === 'full' ? 'selected' : ''}>Вся доступная ширина</option></select></label><label>Масштаб <output id="scale-value">${state.settings.scale}%</output><input type="range" data-setting="scale" min="80" max="150" step="5" value="${state.settings.scale}"></label><label>Размер текста <output id="textSize-value">${state.settings.textSize} px</output><input type="range" data-setting="textSize" min="14" max="24" value="${state.settings.textSize}"></label><p>Обычный режим: Enter отправляет, Shift+Enter — новая строка. В развёрнутом редакторе Enter переносит, Ctrl+Enter отправляет. Ctrl+Shift+F разворачивает редактор.</p></section>
   <section class="settings-card" ${pane("connection")}><h2>Локальный KoboldCpp</h2><p>Этот адрес хранится отдельно от облачного профиля Arena. B1 принимает только loopback HTTP с портом и путём /v1.</p><form id="live-connection"><label>Локальный адрес API <input name="base_url" required value="${escapeHtml(localUrl)}"></label><label>Идентификатор локальной модели <input name="model" required maxlength="300" value="${escapeHtml(localModel)}"></label><button type="submit">Сохранить локальное подключение</button> <button type="button" id="live-refresh">Проверить выбранный провайдер</button></form><p id="live-provider-status">${provider?.ready ? `Выбранный провайдер отвечает. ${escapeHtml(provider.model_id || '')}` : escapeHtml(provider?.message || 'Состояние будет проверено при отправке или вручную.')}</p><p>Облачное подключение Arena настраивается отдельно в разделе «Облачные модели».</p></section>
   <section class="settings-card" ${pane("generation")}><h2>Генерация</h2><p>Пустое поле — параметр сервера. Поддержка значений зависит от KoboldCpp.</p><form id="live-generation">${number('max_tokens','Максимум токенов',1,131072,1,1024,'Верхний предел токенов ответа; пустое поле оставляет решение серверу.')} ${number('temperature','Temperature',0,2,0.01,0.3,'Регулирует случайность выбора токенов.')} ${number('top_p','Top-p',0.001,1,0.001,0.9,'Ограничивает выбор по суммарной вероятности.')} ${number('top_k','Top-k',0,1000,1,40,'Ограничивает число кандидатов; ноль зависит от сервера.')} ${number('repetition_penalty','Repeat penalty',0.5,2,0.01,1.1,'Меняет штраф за повторение токенов; поддержка зависит от сервера.')}<label><input name="stream" type="checkbox" ${g.stream !== false ? 'checked' : ''}> Потоковая генерация</label><button type="submit">Сохранить</button></form><form id="live-prompt-profile"><label>Профиль системного промта <select name="profile"><option value="auto" ${promptProfile.configured === 'auto' ? 'selected' : ''}>Авто · провайдер и размер модели</option><option value="small" ${promptProfile.configured === 'small' ? 'selected' : ''}>small · компактный</option><option value="medium" ${promptProfile.configured === 'medium' ? 'selected' : ''}>medium · подробный</option><option value="api" ${promptProfile.configured === 'api' ? 'selected' : ''}>api · внешний провайдер</option></select></label><p>Сейчас используется: <strong>${escapeHtml(promptProfile.active || 'medium')}</strong> · ${escapeHtml(promptProfile.selection_reason || '')}. В режиме «Авто» API получает профиль api; локально профиль выбирается по размеру модели, а при неизвестном размере используется medium.</p><button type="submit">Сохранить профиль</button><small>Влияет на следующие запросы; доступность инструментов, права и подтверждения по-прежнему проверяет ядро.</small></form><form id="b2-limit"><label for="b2-limit-value">Жёсткий лимит ответа ядра (токены)</label><input id="b2-limit-value" type="number" min="1" max="131072" placeholder="Не задано" value="${snapshot?.state?.generation_limit ?? ''}"><button type="submit">Сохранить лимит ответа</button><p class="muted">Пустое поле снимает лимит ядра; серверный предел остаётся неизвестным. Это ограничение не меняет контекст KoboldCpp.</p></form></section>
-  <section class="settings-card" ${pane("telemetry")}><h2>Телеметрия</h2><label><input type="checkbox" data-setting="footerVisible" ${state.settings.footerVisible ? 'checked' : ''}> Показывать нижнюю строку</label><label>Обновление экрана <select data-setting="resourceInterval">${[1,2,5,10].map(v=>`<option value="${v}" ${Number(state.settings.resourceInterval) === v ? 'selected' : ''}>${v} с</option>`).join('')}</select></label><p>Сбор выполняется раз в секунду, настройка меняет частоту отображения.</p>${Object.entries({cpu:'CPU',ram:'RAM',gpu:'GPU',vram:'VRAM',shared:'Shared GPU',temp:'Температура',compute:'Compute',power:'Мощность GPU',app:'Процесс Ai-lokai',speed:'Скорость генерации'}).map(([k,label])=>`<label><input type="checkbox" data-metric="${k}" ${state.settings.resourceMetrics[k] ? 'checked' : ''}> ${label}</label>`).join('')}</section>
+  <section class="settings-card" ${pane("telemetry")}><h2>Телеметрия</h2><label><input type="checkbox" data-setting="footerVisible" ${state.settings.footerVisible ? 'checked' : ''}> Показывать нижнюю строку</label><label>Обновление экрана <select data-setting="resourceInterval">${[1,2,5,10].map(v=>`<option value="${v}" ${Number(state.settings.resourceInterval) === v ? 'selected' : ''}>${v} с</option>`).join('')}</select></label><p>Сбор выполняется раз в секунду, настройка меняет частоту отображения.</p>${Object.entries({cpu:'CPU',ram:'RAM',gpu:'GPU',vram:'VRAM',shared:'Shared GPU',temp:'Температура',compute:'Compute',power:'Мощность GPU',app:'Процесс AI-lokai',speed:'Скорость генерации'}).map(([k,label])=>`<label><input type="checkbox" data-metric="${k}" ${state.settings.resourceMetrics[k] ? 'checked' : ''}> ${label}</label>`).join('')}</section>
   <section class="settings-card" ${pane("workspace")}><h2>Рабочая папка и инструменты</h2><p>Текущая папка: ${escapeHtml(snapshot?.state?.workspace_dir || 'неизвестна')}</p><p>Для новых чатов создаётся отдельная подпапка с ID. Существующие чаты и файлы не перемещаются. В указанной папке агент может автоматически выполнять некоторые операции; это не песочница ОС.</p><form id="live-workspace"><label>Корень рабочих папок для новых чатов <input name="root" value="${escapeHtml(snapshot?.state?.default_workspace_root || '')}" placeholder="Абсолютный путь к существующей папке"></label><button type="submit">Сохранить папку</button><button type="button" id="live-workspace-default">Использовать папку данных</button></form><p>Для текущего чата можно ограничить компоненты; включение не отменяет общих правил и подтверждений.</p><form id="live-components">${Object.entries({coding:'Код и файловые инструменты',web:'Интернет',vision:'Изображения',blender:'Blender'}).filter(([key])=>!globallyDisabled.has(key)).map(([key,label])=>`<label><input name="${key}" type="checkbox" ${!(snapshot?.state?.disabled_components || []).includes(key) ? 'checked' : ''}> ${label}</label>`).join('')}<button type="submit">Сохранить доступные компоненты для чата</button></form><p>Дополнительно отключено политикой: ${escapeHtml((snapshot?.state?.effective_disabled_components || []).join(', ') || 'нет')}</p><pre>${escapeHtml(snapshot?.state?.permission_summary || '')}</pre><h3>Постоянные правила ядра · установка</h3><p>Сохраняются глобально для приложения. Проверка ядра: deny → ask → allow; системные запреты и разовые подтверждения имеют приоритет. Здесь можно только добавлять ограничения ask/deny и отзывать allow; удалять deny/ask или добавлять новые разрешения Desktop не позволяет.</p><form id="live-permission-restrict"><label>Действие <select name="effect"><option value="ask">Спрашивать каждый раз</option><option value="deny">Запретить</option></select></label><label>Класс команды <select name="rule">${[['read','Чтение'],['check','Проверка'],['write','Запись'],['net','Сеть'],['exec','Выполнение кода'],['delete','Удаление'],['danger','Опасные команды']].map(([id,label])=>`<option value="class:${id}">${label}</option>`).join('')}</select></label><button type="submit">Добавить ограничение</button></form><p id="live-permission-status" role="status"></p>${['deny','ask','allow'].map(k=>`<p><strong>${k === 'deny' ? 'Запреты' : k === 'ask' ? 'Всегда спрашивать' : 'Постоянно разрешено'}:</strong></p><ul class="live-policy-list">${(snapshot?.state?.permission_policy?.[k] || []).map(rule=>`<li><code>${escapeHtml(rule)}</code>${k === 'allow' ? ` <button type="button" data-permission-revoke="${escapeHtml(rule)}">Отозвать разрешение</button>` : ''}</li>`).join('') || '<li>нет</li>'}</ul>`).join('')}<p>Постоянные запреты, заданные защитой ядра, нельзя переопределить или удалить отсюда. Редактирование разрешённых Bash-шаблонов выполняется только отзывом точного сохранённого правила.</p></section></div></section>`;
 }
 const projectComponents = {coding:'Код и файлы', web:'Интернет', vision:'Изображения', blender:'Blender'};
@@ -167,7 +227,7 @@ function liveLocalModelsPage() {
       </form>
       <div id="live-local-model-details"></div>
       <div id="live-local-plan-result" role="status" aria-live="polite"></div>
-      <section class="local-model-server" aria-live="polite"><h3>Жизненный цикл KoboldCpp</h3><p id="live-local-server-status">Проверка локального сервера…</p><button type="button" id="live-local-server-refresh">Обновить статус</button> <button type="button" id="live-local-server-stop" disabled>Остановить только экземпляр Ai-lokai</button></section>
+      <section class="local-model-server" aria-live="polite"><h3>Жизненный цикл KoboldCpp</h3><p id="live-local-server-status">Проверка локального сервера…</p><button type="button" id="live-local-server-refresh">Обновить статус</button> <button type="button" id="live-local-server-stop" disabled>Остановить только экземпляр AI-lokai</button></section>
       <p class="local-models-caveat">Авторасчёт памяти остаётся доступен и применяется при запуске, если включён авто-offload. Запуск — только по явному нажатию, при свободном локальном порту и найденном KoboldCpp.exe. Если сервер уже отвечает или порт занят, второй экземпляр не запускается. Остановить можно только дерево процессов KoboldCpp, запущенное этим Desktop и привязанное к его Popen handle; сервер по имени, PID-файлу или внешнему порту не определяется и не завершается. При закрытии Desktop завершается только такое собственное дерево процессов. Оценка GGUF не доказывает полноту весов, совместимость mmproj, наличие GPU или успешную загрузку.</p>
     </section>
   </section>`;
@@ -637,7 +697,7 @@ function liveDictionaryCard() {
   }
   return `<section class="settings-card dictionary-card"><div class="dictionary-heading"><div><h2>Англо-русский технический словарь</h2><p>Опциональные текстовые данные. Поиск локальный: без LLM, сетевого запроса и записи в историю чата.</p></div><span class="dictionary-badge">${enabled ? 'ВКЛЮЧЁН' : installed ? 'ВЫКЛЮЧЕН' : 'НЕ УСТАНОВЛЕН'}</span></div>
   <p>Источник: <a href="${source}" target="_blank" rel="noreferrer">English-Russian Dictionary For Programmers and Software Engineers</a> · ${escapeHtml(module?.attribution || 'vzakaznikov')} · MIT. Закреплённый commit и SHA-256 проверяются до установки; обновлений автоматически нет.</p>
-  <p>Дополнение Ai-lokai содержит только короткие общеупотребительные UI-термины и распространяется по лицензии репозитория MIT. Пакет не является исполняемым кодом, не входит в обязательную установку и хранится отдельно от чатов.</p>
+  <p>Дополнение AI-lokai содержит только короткие общеупотребительные UI-термины и распространяется по лицензии репозитория MIT. Пакет не является исполняемым кодом, не входит в обязательную установку и хранится отдельно от чатов.</p>
   ${controls}<p id="dictionary-action-status" role="status">${escapeHtml(dictionaryUiMessage)}</p>
   <details><summary>Атрибуция, лицензия и приватность</summary><p>Данные upstream и текст MIT License сохраняются рядом с базой. Версия источника: ${escapeHtml(module?.upstream_commit || 'cfc90b26428a735ce616abf189a505cf077e14db')}. Установка обращается только к GitHub после явного согласия. Поиск использует локальный файл установленного модуля; выделенный текст не попадает в чат.</p></details></section>`;
 }
@@ -1268,7 +1328,7 @@ function syncResponsivePanelOverlay() {
   rightToggle?.setAttribute('aria-expanded', String(state.settings.rightOpen));
 }
 function rememberPanels() {
-  if (!desktopLive) return;
+  if (!desktopLive) { saveSettings(); return; }
   state.settings.pagePanels[state.page] = {sidebarOpen:state.settings.sidebarOpen, rightOpen:state.settings.rightOpen,
     sidebarWidth:state.settings.sidebarWidth, rightWidth:state.settings.rightWidth, rightTab:state.rightTab};
   saveSettings();
@@ -1488,6 +1548,7 @@ function updateSetting(field) {
         : field.value;
   if (key === "resourceInterval") { state.settings[key] = Number(field.value); resetResourceTimer(); }
   applySettings();
+  if (key === "language") applyLanguage(document, state.settings.language);
   if (key === "scale") syncResponsivePanelOverlay();
   if (key === "footerVisible") { const footer = app.querySelector('.footer'); if (footer) footer.hidden = !field.checked; }
   if (!saveSettings()) notice("Браузер не разрешил сохранить настройки");
@@ -1610,6 +1671,9 @@ document.addEventListener("click", async (event) => {
     renderShell();
   } else if (action === "toggle-left") togglePanel("left");
   else if (action === "toggle-right") togglePanel("right");
+  else if (action === "window-minimize") await invokeNativeWindowApi('minimize_window');
+  else if (action === "window-toggle-maximize") await toggleNativeWindowMaximized();
+  else if (action === "window-close") await invokeNativeWindowApi('close_window');
   else if (action === "close-panels") {
     state.settings.sidebarOpen = false;
     state.settings.rightOpen = false;
@@ -1700,13 +1764,6 @@ document.addEventListener("click", async (event) => {
       closeModal();
       renderContent();
       notice("Изменено только в демо-чате");
-    }
-  } else if (action === "fullscreen") {
-    try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else await document.documentElement.requestFullscreen();
-    } catch {
-      notice("Полный экран недоступен в этом окружении");
     }
   } else if (["copy-message", "copy-code", "copy-file"].includes(action)) {
     const text =
@@ -2380,7 +2437,7 @@ function dictionaryDialogUi() {
   const query = document.createElement('p'); query.className = 'dictionary-query';
   const status = document.createElement('p'); status.className = 'dictionary-lookup-status'; status.setAttribute('role', 'status');
   const result = document.createElement('pre'); result.className = 'dictionary-result-text'; result.tabIndex = 0;
-  const attribution = document.createElement('small'); attribution.textContent = 'Источник: vzakaznikov · MIT; дополнения Ai-lokai · MIT. Поиск локальный; в историю чата не записывается.';
+  const attribution = document.createElement('small'); attribution.textContent = 'Источник: vzakaznikov · MIT; дополнения AI-lokai · MIT. Поиск локальный; в историю чата не записывается.';
   const footer = document.createElement('div'); footer.className = 'dictionary-dialog-actions';
   const copy = document.createElement('button'); copy.type = 'button'; copy.className = 'button-primary'; copy.textContent = 'Копировать результат'; copy.disabled = true;
   const copyStatus = document.createElement('span'); copyStatus.setAttribute('role', 'status');

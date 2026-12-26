@@ -80,7 +80,7 @@ def _manifest(files: tuple[str, ...]) -> bytes:
         data = (ROOT / name).read_bytes()
         entries.append({"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
     value = {
-        "archive_kind": "Ai-lokai Desktop Fix4 source snapshot",
+        "archive_kind": "AI-lokai Desktop Fix4 source snapshot",
         "build_label": 4,
         "manifest_version": 1,
         "includes_current_working_tree": True,

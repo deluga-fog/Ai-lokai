@@ -56,6 +56,50 @@ body {
 .desktop-main .topbar {
   padding: 0 23px;
 }
+.desktop-main .topbar .window-drag-region {
+  align-self: stretch;
+  flex: 1 1 auto;
+  min-width: 12px;
+  user-select: none;
+}
+body.native-window .desktop-main .topbar .window-drag-region {
+  cursor: move;
+}
+body.native-window .desktop-main .topbar .window-drag-region:active {
+  cursor: grabbing;
+}
+.window-controls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.window-controls[hidden] {
+  display: none !important;
+}
+.window-control {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #c8c1b9;
+}
+.window-control svg {
+  width: 14px;
+  height: 14px;
+}
+.window-control:hover {
+  background: #302e2b;
+  color: var(--text);
+}
+.window-control[data-action="window-close"]:hover {
+  background: #b83d3d;
+  color: #fff;
+}
 .resize-handle {
   width: 5px;
   flex: none;

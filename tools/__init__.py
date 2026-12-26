@@ -1,1 +1,1 @@
-"""Ai-lokai built-in tool packages. Runtime discovery is manifest-driven."""
+"""AI-lokai built-in tool packages. Runtime discovery is manifest-driven."""

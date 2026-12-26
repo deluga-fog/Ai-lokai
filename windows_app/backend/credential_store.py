@@ -10,6 +10,7 @@ import ctypes
 import os
 
 
+# Stable Windows Credential Manager key: changing its spelling would strand saved keys.
 TARGET_NAME = "Ai-lokai.Desktop.Arena.ApiKey"
 CRED_TYPE_GENERIC = 1
 CRED_PERSIST_LOCAL_MACHINE = 2
@@ -119,7 +120,7 @@ class WindowsCredentialStore:
         record.CredentialBlobSize = len(raw)
         record.CredentialBlob = ctypes.cast(blob, ctypes.POINTER(ctypes.c_ubyte))
         record.Persist = CRED_PERSIST_LOCAL_MACHINE
-        record.UserName = "Ai-lokai Desktop"
+        record.UserName = "AI-lokai Desktop"
         if not write(ctypes.byref(record), 0):
             raise CredentialStoreError("Не удалось сохранить ключ в Windows Credential Manager.")
 

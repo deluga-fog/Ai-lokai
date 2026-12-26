@@ -321,7 +321,7 @@ class VoiceHTTPRouteTests(unittest.TestCase):
             with patch.dict(os.environ, {"AI_DESKTOP_B1": "1"}):
                 with urllib.request.urlopen(origin + "/desktop/", timeout=3) as response:
                     page = response.read().decode("utf-8")
-                    self.assertIn("Ai-lokai Desktop", page)
+                    self.assertIn("AI-lokai Desktop", page)
                     self.assertIn('name="b1-csrf" content="test-csrf-token"', page)
                     self.assertIn("script-src 'self';", response.headers['Content-Security-Policy'])
                     self.assertNotIn("'unsafe-inline'", response.headers['Content-Security-Policy'])

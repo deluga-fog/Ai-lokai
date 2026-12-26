@@ -392,5 +392,27 @@ class B21Tests(unittest.TestCase):
             path.write_text('{"x":4,"y":8,"width":1200,"height":800}')
             self.assertEqual(desktop_exe._geometry(path)['x'], 4)
 
+    def test_frameless_resize_style_removes_caption_and_keeps_window_controls(self):
+        window = mock.Mock()
+        window.native.Handle.ToInt64.return_value = 321
+        user32 = mock.Mock()
+        user32.GetWindowLongW.return_value = 0x00CF0000
+        user32.SetWindowPos.return_value = 1
+
+        style = desktop_exe._apply_frameless_resize_style(window, user32=user32)
+
+        self.assertEqual(user32.GetWindowLongW.call_args.args, (321, desktop_exe._GWL_STYLE))
+        self.assertEqual(user32.SetWindowLongW.call_args.args[2], style)
+        self.assertEqual(style & desktop_exe._WS_CAPTION, 0)
+        self.assertTrue(style & desktop_exe._WS_THICKFRAME)
+        self.assertTrue(style & desktop_exe._WS_SYSMENU)
+        self.assertTrue(style & desktop_exe._WS_MINIMIZEBOX)
+        self.assertTrue(style & desktop_exe._WS_MAXIMIZEBOX)
+        user32.SetWindowPos.assert_called_once_with(
+            321, None, 0, 0, 0, 0,
+            desktop_exe._SWP_NOSIZE | desktop_exe._SWP_NOMOVE | desktop_exe._SWP_NOZORDER
+            | desktop_exe._SWP_NOACTIVATE | desktop_exe._SWP_FRAMECHANGED,
+        )
+
 
 if __name__ == '__main__': unittest.main()

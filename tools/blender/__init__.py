@@ -1,1 +1,1 @@
-"""Built-in Ai-lokai tool package."""
+"""Built-in AI-lokai tool package."""

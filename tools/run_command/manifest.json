@@ -30,7 +30,7 @@
   "availability": {},
   "output_kind": "command",
   "prompt_example": {
-    "command": "echo Ai-lokai example"
+    "command": "echo AI-lokai example"
   },
   "dependencies": {
     "python": [],
