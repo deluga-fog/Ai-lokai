@@ -1,5 +1,7 @@
 import base64
 import json
+import os
+import urllib.error
 import tempfile
 import threading
 import unittest
@@ -26,7 +28,6 @@ def manager_for_test(workspace: Path):
         "uploaded_files": [],
     }
     manager.busy = False
-    manager.translation_busy = False
     manager.closed = False
     manager.shutdown_requested = False
     manager.model = "test-model"
@@ -82,7 +83,6 @@ class WebUploadAndMultiImageTests(unittest.TestCase):
             {"name": "report.txt", "full_path": str((self.workspace / "report.txt").resolve())},
         ]
         with mock.patch.object(agent, "list_sessions", return_value=[]), \
-             mock.patch.object(agent, "_reviewer_config", return_value={"enabled": False, "model": "", "port": 5002}), \
              mock.patch.object(agent, "workspace_size_bytes", return_value=0), \
              mock.patch.object(agent, "workspace_size_level", return_value="ok"), \
              mock.patch.object(agent, "is_vision_enabled", return_value=False):
@@ -109,8 +109,33 @@ class WebUploadAndMultiImageTests(unittest.TestCase):
                     f"multipart/form-data; boundary={boundary}",
                     multipart_body(boundary, [("big.bin", b"12345", "application/octet-stream")]),
                 )
+        with mock.patch.object(web_app, "MAX_UPLOAD_BATCH_BYTES", 3):
+            with self.assertRaisesRegex(ValueError, "100 МБ"):
+                web_app._parse_multipart_uploads(
+                    f"multipart/form-data; boundary={boundary}",
+                    multipart_body(boundary, [("one.bin", b"12", "application/octet-stream"),
+                                              ("two.bin", b"34", "application/octet-stream")]),
+                )
+        with mock.patch.object(web_app, "MAX_UPLOAD_FILES", 1):
+            with self.assertRaisesRegex(ValueError, "не более 1 файлов"):
+                web_app._parse_multipart_uploads(
+                    f"multipart/form-data; boundary={boundary}",
+                    multipart_body(boundary, [("one.bin", b"1", "application/octet-stream"),
+                                              ("two.bin", b"2", "application/octet-stream")]),
+                )
         with self.assertRaisesRegex(ValueError, "multipart/form-data"):
             web_app._parse_multipart_uploads("application/json", b"{}")
+
+    def test_desktop_upload_rejects_stale_session_before_writing(self):
+        manager = manager_for_test(self.workspace)
+        with mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace), \
+             mock.patch.object(agent, "save_session", return_value=True):
+            with self.assertRaisesRegex(ValueError, "сессия изменилась"):
+                manager.upload_files([{"name": "stale.txt", "data": b"no"}], expected_session_id="another")
+            self.assertFalse((self.workspace / "stale.txt").exists())
+            result = manager.upload_files([{"name": "ok.txt", "data": b"ok"}], expected_session_id="web-upload-test")
+            self.assertEqual(result["session_id"], "web-upload-test")
+            self.assertEqual((self.workspace / "ok.txt").read_bytes(), b"ok")
 
     def test_uploads_are_saved_to_active_workspace_without_overwriting_existing_files(self):
         manager = manager_for_test(self.workspace)
@@ -155,39 +180,49 @@ class WebUploadAndMultiImageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "25 МБ"):
             manager.upload_files([{"name": "x.bin", "data": b"x" * (web_app.MAX_UPLOAD_FILE_BYTES + 1)}])
 
-    def test_http_upload_route_accepts_browser_multipart_and_saves_files(self):
+    def test_desktop_upload_enforces_file_count_and_batch_bytes_before_writing(self):
+        manager = manager_for_test(self.workspace)
+        with mock.patch.object(web_app, "MAX_UPLOAD_FILES", 2):
+            with self.assertRaisesRegex(ValueError, "не более 2 файлов"):
+                manager.upload_files([
+                    {"name": "one.txt", "data": b"1"},
+                    {"name": "two.txt", "data": b"2"},
+                    {"name": "three.txt", "data": b"3"},
+                ])
+        with mock.patch.object(web_app, "MAX_UPLOAD_FILE_BYTES", 10), \
+             mock.patch.object(web_app, "MAX_UPLOAD_BATCH_BYTES", 5):
+            with self.assertRaisesRegex(ValueError, "100 МБ"):
+                manager.upload_files([
+                    {"name": "one.txt", "data": b"123"},
+                    {"name": "two.txt", "data": b"456"},
+                ])
+        self.assertEqual(list(self.workspace.iterdir()), [], "invalid uploads must be rejected before writing any files")
+
+    def test_desktop_http_upload_rejects_stale_identity_and_accepts_current_session(self):
         manager = manager_for_test(self.workspace)
         server = web_app.LocalHTTPServer(("127.0.0.1", 0), web_app.RequestHandler)
-        server.manager, server.csrf_token = manager, "upload-test-csrf"
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        boundary = "----WebKitFormBoundaryupload"
-        body = multipart_body(boundary, [("picture.png", PNG_A, "image/png"), ("report.txt", b"hello", "text/plain")])
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{server.server_port}/api/upload",
-            data=body,
-            headers={
-                "Content-Type": f"multipart/form-data; boundary={boundary}",
-                "X-CSRF-Token": server.csrf_token,
-                "Origin": f"http://127.0.0.1:{server.server_port}",
-            },
-            method="POST",
-        )
+        server.manager, server.csrf_token = manager, "desktop-upload-csrf"
+        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+        boundary = "----DesktopBoundary"
+        body = multipart_body(boundary, [("picture.png", PNG_A, "image/png")])
+        def request(sid):
+            return urllib.request.Request(f"http://127.0.0.1:{server.server_port}/api/b1-upload", data=body,
+                headers={"Content-Type": f"multipart/form-data; boundary={boundary}",
+                         "X-CSRF-Token": server.csrf_token, "X-Desktop-Session": sid,
+                         "Origin": f"http://127.0.0.1:{server.server_port}"}, method="POST")
         try:
-            with mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace), \
+            with mock.patch.dict(os.environ, {"AI_DESKTOP_B1":"1"}), \
+                 mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace), \
                  mock.patch.object(agent, "save_session", return_value=True):
-                with urllib.request.urlopen(request, timeout=3) as response:
-                    result = json.loads(response.read().decode("utf-8"))
-            self.assertTrue(result["ok"])
-            self.assertEqual([item["stored_name"] for item in result["files"]], ["picture.png", "report.txt"])
-            self.assertEqual(result["files"][0]["full_path"], str((self.workspace / "picture.png").resolve()))
-            self.assertEqual(result["files"][1]["full_path"], str((self.workspace / "report.txt").resolve()))
-            self.assertEqual((self.workspace / "picture.png").read_bytes(), PNG_A)
-            self.assertEqual((self.workspace / "report.txt").read_bytes(), b"hello")
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    urllib.request.urlopen(request('stale'), timeout=3)
+                self.assertEqual(caught.exception.code, 400)
+                self.assertFalse((self.workspace / 'picture.png').exists())
+                with urllib.request.urlopen(request('web-upload-test'), timeout=3) as response:
+                    self.assertEqual(json.load(response)['session_id'], 'web-upload-test')
+                self.assertEqual((self.workspace / 'picture.png').read_bytes(), PNG_A)
         finally:
-            server.shutdown()
-            server.server_close()
-            thread.join(2)
+            server.shutdown(); server.server_close(); thread.join(2)
 
     def test_send_accepts_multiple_images_with_verified_full_paths_in_model_context(self):
         manager = manager_for_test(self.workspace)
@@ -207,8 +242,7 @@ class WebUploadAndMultiImageTests(unittest.TestCase):
             def start(self):
                 pass
 
-        with mock.patch.object(agent, "PROMPT_MODE", False), \
-             mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace), \
+        with mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace), \
              mock.patch.object(agent, "save_session", return_value=True), \
              mock.patch.object(agent, "_set_agent_activity"), \
              mock.patch.object(web_app.threading, "Thread", DummyThread):
@@ -248,8 +282,7 @@ class WebUploadAndMultiImageTests(unittest.TestCase):
         inside = self.workspace / "inside.png"
         inside.write_bytes(PNG_A)
         base = {"name": "inside.png", "type": "image/png", "data": encoded}
-        with mock.patch.object(agent, "PROMPT_MODE", False), \
-             mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace):
+        with mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace):
             with self.assertRaisesRegex(ValueError, "каждого прикреплённого"):
                 manager.send("Review", images=[{**base, "full_path": str(inside.resolve())}, base])
             with self.assertRaisesRegex(ValueError, "рабочей папке активного чата"):
@@ -272,8 +305,7 @@ class WebUploadAndMultiImageTests(unittest.TestCase):
             def start(self):
                 pass
 
-        with mock.patch.object(agent, "PROMPT_MODE", False), \
-             mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace), \
+        with mock.patch.object(agent, "_prepare_session_workspace", return_value=self.workspace), \
              mock.patch.object(agent, "save_session", return_value=True), \
              mock.patch.object(agent, "_set_agent_activity"), \
              mock.patch.object(web_app.threading, "Thread", DummyThread):
@@ -293,19 +325,22 @@ class WebUploadAndMultiImageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "не распознано"):
             manager.send("bad", images=[bad])
 
-    def test_http_send_route_passes_the_images_array(self):
+    def test_b1_http_send_passes_multiple_images_and_attachments_to_adapter(self):
         captured = {}
+        manager = manager_for_test(self.workspace)
+        manager._desktop_model_target_allowed = lambda: True
 
-        class CapturingManager:
-            def send(self, text, image=None, images=None, attachments=None):
-                captured.update({"text": text, "image": image, "images": images, "attachments": attachments})
-                return {"ok": True, "session_id": "route-test"}
+        def capture_send(text, images=None, attachments=None, expected_session_id=None):
+            captured.update(text=text, images=images, attachments=attachments,
+                            session_id=expected_session_id)
+            return {"session_id": expected_session_id, "request_id": "request-test", "event_cursor": 0}
 
+        manager.send = capture_send
         server = web_app.LocalHTTPServer(("127.0.0.1", 0), web_app.RequestHandler)
-        server.manager, server.csrf_token = CapturingManager(), "send-test-csrf"
+        server.manager, server.csrf_token = manager, "send-test-csrf"
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        data = {"text": "Review these", "images": [
+        data = {"action": "send", "session_id": "web-upload-test", "text": "Review these", "images": [
             {"name": "one.png", "full_path": "/tmp/work/one.png", "type": "image/png", "data": "abc"},
             {"name": "two.png", "full_path": "/tmp/work/two.png", "type": "image/png", "data": "def"},
         ], "attachments": [
@@ -314,7 +349,7 @@ class WebUploadAndMultiImageTests(unittest.TestCase):
         ]}
         body = json.dumps(data).encode("utf-8")
         request = urllib.request.Request(
-            f"http://127.0.0.1:{server.server_port}/api/send",
+            f"http://127.0.0.1:{server.server_port}/api/b1",
             data=body,
             headers={
                 "Content-Type": "application/json",
@@ -324,12 +359,15 @@ class WebUploadAndMultiImageTests(unittest.TestCase):
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=3) as response:
-                result = json.loads(response.read().decode("utf-8"))
-            self.assertEqual(response.status, 202)
+            with mock.patch.dict(os.environ, {"AI_DESKTOP_B1": "1"}):
+                with urllib.request.urlopen(request, timeout=3) as response:
+                    result = json.loads(response.read().decode("utf-8"))
+            self.assertEqual(response.status, 200)
             self.assertTrue(result["ok"])
+            self.assertEqual(result["session_id"], "web-upload-test")
+            self.assertEqual(result["request_id"], "request-test")
             self.assertEqual(captured["text"], "Review these")
-            self.assertIsNone(captured["image"])
+            self.assertEqual(captured["session_id"], "web-upload-test")
             self.assertEqual(len(captured["images"]), 2)
             self.assertEqual([item["full_path"] for item in captured["images"]], [
                 "/tmp/work/one.png", "/tmp/work/two.png",

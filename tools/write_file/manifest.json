@@ -1,0 +1,62 @@
+{
+  "manifest_version": 1,
+  "id": "write_file",
+  "component": "coding",
+  "handler": "handler.py",
+  "entrypoint": "handle",
+  "permission": "Запись только внутри workspace через проверки путей, правил и снимков ядра.",
+  "schema": {
+    "type": "function",
+    "function": {
+      "name": "write_file",
+      "description": "Создать или записать UTF-8 текстовый файл только внутри рабочей папки текущего чата; не запускает код. Используй для обычной записи текста, а не run_command с оболочкой.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "относительный путь файла внутри папки чата"
+          },
+          "content": {
+            "type": "string",
+            "description": "точное содержимое, включая переносы строк"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "overwrite",
+              "append"
+            ],
+            "description": "overwrite по умолчанию или append"
+          }
+        },
+        "required": [
+          "path",
+          "content"
+        ]
+      }
+    }
+  },
+  "skills": [],
+  "availability": {},
+  "output_kind": "file",
+  "prompt_example": {
+    "path": "example.txt",
+    "content": "example",
+    "mode": "overwrite"
+  },
+  "dependencies": {
+    "python": [],
+    "program_files": []
+  },
+  "prompts": {
+    "small": "prompts/small.md",
+    "medium": "prompts/medium.md",
+    "api": "prompts/api.md"
+  },
+  "parser": {
+    "preserve_whitespace": [
+      "content"
+    ]
+  }
+}

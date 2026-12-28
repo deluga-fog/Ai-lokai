@@ -1,0 +1,84 @@
+{
+  "manifest_version": 1,
+  "id": "blender",
+  "component": "blender",
+  "handler": "handler.py",
+  "entrypoint": "handle",
+  "permission": "Core Blender policy validates the operation and obtains per-operation confirmation.",
+  "schema": {
+    "type": "function",
+    "function": {
+      "name": "blender",
+      "description": "Blender: Python API, сведения о сцене, preview-атлас с выбранными ракурсами и камерами, отдельный финальный рендер активной камеры, версии. Каждая операция требует подтверждения в чате. Выбирай action и поддерживаемый движок; разрешение, samples, denoise, CPU/GPU и лимиты берутся только из пользовательских настроек Desktop.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "python",
+              "render",
+              "final_render",
+              "inspect",
+              "snapshot",
+              "snapshot_packed",
+              "restore",
+              "versions"
+            ],
+            "description": "render = preview-атлас; final_render = отдельный PNG с активной камерой сцены"
+          },
+          "blend": {
+            "type": "string",
+            "description": "путь существующего .blend; для новой сцены при Python оставить пустым"
+          },
+          "code": {
+            "type": "string",
+            "description": "Python-код для bpy при action=python"
+          },
+          "version": {
+            "type": "string",
+            "description": "ID версии для action=restore"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "solid",
+              "eevee",
+              "cycles"
+            ],
+            "description": "выбранный движок для render/final_render; ядро проверит, поддерживается ли он Blender"
+          },
+          "views": {
+            "type": "string",
+            "description": "только для preview-атласа render: ракурсы через запятую; все камеры сцены добавляются автоматически"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
+    }
+  },
+  "skills": [],
+  "availability": {
+    "requires_blender_mode": true
+  },
+  "output_kind": "blender",
+  "prompt_example": {
+    "action": "inspect",
+    "blend": "example.blend"
+  },
+  "dependencies": {
+    "python": [],
+    "program_files": [
+      "blender_tools.py",
+      "blender_render.py",
+      "blender_inspect.py"
+    ]
+  },
+  "prompts": {
+    "small": "prompts/small.md",
+    "medium": "prompts/medium.md",
+    "api": "prompts/api.md"
+  }
+}

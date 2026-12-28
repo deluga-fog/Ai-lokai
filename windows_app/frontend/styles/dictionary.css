@@ -1,0 +1,26 @@
+.is-live .dictionary-card { display:grid; gap:10px; }
+.is-live .dictionary-heading { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; }
+.is-live .dictionary-heading h2 { margin:0; }
+.is-live .dictionary-heading p { margin:6px 0 0; }
+.is-live .dictionary-badge { flex:0 0 auto; padding:4px 8px; border:1px solid #42634e; border-radius:999px; color:#aee0bd; font-size:11px; letter-spacing:.04em; }
+.is-live .dictionary-card a { color:#9ddcb0; text-decoration:underline; text-underline-offset:2px; }
+.is-live .dictionary-card .dictionary-consent { display:flex; align-items:flex-start; gap:9px; margin:5px 0; color:#d2dfd5; }
+.is-live .dictionary-card .dictionary-consent input { flex:0 0 auto; margin-top:3px; }
+.is-live .dictionary-card .dictionary-state { color:#d3e4d7; }
+.is-live .dictionary-context-menu { position:fixed; z-index:10000; width:max-content; max-width:min(280px, calc(100vw - 16px)); padding:4px; border:1px solid #557563; border-radius:7px; background:#17231b; box-shadow:0 8px 28px #000b; }
+.is-live .dictionary-context-menu [role="menuitem"] { display:block; width:100%; min-height:38px; padding:8px 12px; border:0; border-radius:4px; background:transparent; color:#e2eee5; text-align:left; cursor:pointer; }
+.is-live .dictionary-context-menu [role="menuitem"]:hover,
+.is-live .dictionary-context-menu [role="menuitem"]:focus-visible { background:#294735; outline:2px solid #8fd2a2; outline-offset:-2px; }
+.is-live .dictionary-result-dialog { width:min(620px, calc(100vw - 32px)); max-height:min(78vh, 760px); padding:20px; overflow:auto; border:1px solid #557563; border-radius:10px; background:#17201a; color:#e2ece4; box-shadow:0 20px 70px #000c; }
+.is-live .dictionary-result-dialog::backdrop { background:#050907c9; }
+.is-live .dictionary-dialog-heading { display:flex; justify-content:space-between; align-items:center; gap:14px; }
+.is-live .dictionary-dialog-heading h2 { margin:0; font-size:18px; }
+.is-live .dictionary-query { margin:14px 0 6px; color:#b8c9bd; overflow-wrap:anywhere; user-select:text; }
+.is-live .dictionary-lookup-status { color:#aee0bd; }
+.is-live .dictionary-result-text { max-height:48vh; min-height:64px; overflow:auto; margin:10px 0; padding:12px; border:1px solid #3d5144; border-radius:6px; background:#111813; color:#f0f5f1; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; }
+.is-live .dictionary-dialog-actions { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin-top:14px; }
+.is-live .dictionary-result-dialog small { display:block; color:#b5c3b8; }
+@media (prefers-reduced-motion: reduce) {
+  .is-live .dictionary-context-menu,
+  .is-live .dictionary-result-dialog { scroll-behavior:auto; }
+}

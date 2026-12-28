@@ -9,7 +9,6 @@ from pathlib import Path
 from unittest import mock
 
 import agent
-import pick_model
 import web_app
 
 
@@ -44,15 +43,6 @@ class CommandTreeTests(unittest.TestCase):
                 agent._run_live('cmd', os.environ.copy(), tmp)
         kill.assert_called_once_with(proc)
         self.assertEqual(popen.call_args.kwargs['start_new_session'], os.name != 'nt')
-
-
-class ContextFileTests(unittest.TestCase):
-    def test_save_context_exact_crlf_and_read_back(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pick_model, 'ROOT', Path(tmp)):
-            pick_model.save_context(16384)
-            self.assertEqual((Path(tmp) / 'agent_context.bat').read_bytes(), b'@set "AI_CONTEXT=16384"\r\n')
-            self.assertEqual(pick_model.load_last_context(), 16384)
-
 
 class WorkspaceCacheTests(unittest.TestCase):
     def setUp(self):

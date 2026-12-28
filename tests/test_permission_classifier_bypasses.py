@@ -125,7 +125,7 @@ class RedirectAndCertutilTests(unittest.TestCase):
 
 
 class _MinimalManager:
-    """Минимальный менеджер для HTTP-тестов: нужны только атрибуты и /api/new."""
+    """Minimal manager; these checks reject requests before route dispatch."""
 
     def __init__(self):
         self.hub = web_app.EventHub()
@@ -153,7 +153,7 @@ class EarlyRejectionKeepAliveTests(unittest.TestCase):
     def _raw_post_with_body(self, headers: dict) -> http.client.HTTPResponse:
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
         body = json.dumps({"text": "x" * 500}).encode("utf-8")
-        connection.request("POST", "/api/new", body=body, headers={
+        connection.request("POST", "/api/b1", body=body, headers={
             "Content-Type": "application/json",
             "Origin": f"http://127.0.0.1:{self.port}",
             **headers,
@@ -177,11 +177,11 @@ class EarlyRejectionKeepAliveTests(unittest.TestCase):
         # соединение и не должен разбирать остаток первого тела как второй запрос.
         body = json.dumps({"text": "x" * 200}).encode("utf-8")
         raw = (
-            b"POST /api/new HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            b"POST /api/b1 HTTP/1.1\r\nHost: 127.0.0.1\r\n"
             + f"Origin: http://127.0.0.1:{self.port}\r\n".encode()
             + b"X-CSRF-Token: wrong\r\nContent-Type: application/json\r\n"
             + f"Content-Length: {len(body)}\r\n\r\n".encode() + body
-            + b"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            + b"GET /api/resources HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
         )
         with socket.create_connection(("127.0.0.1", self.port), timeout=3) as sock:
             sock.sendall(raw)
@@ -197,7 +197,7 @@ class EarlyRejectionKeepAliveTests(unittest.TestCase):
 
     def test_bad_host_with_body_closes_connection(self):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
-        connection.putrequest("POST", "/api/new", skip_host=True)
+        connection.putrequest("POST", "/api/b1", skip_host=True)
         connection.putheader("Host", "evil.example")
         connection.putheader("X-CSRF-Token", "test-csrf-token")
         connection.putheader("Content-Type", "application/json")
@@ -209,22 +209,6 @@ class EarlyRejectionKeepAliveTests(unittest.TestCase):
         try:
             self.assertEqual(response.status, 403)
             self.assertEqual((response.getheader("Connection") or "").lower(), "close")
-        finally:
-            connection.close()
-
-    def test_event_stream_announces_connection_close(self):
-        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
-        try:
-            connection.request("GET", "/api/events", headers={
-                "Origin": f"http://127.0.0.1:{self.port}",
-            })
-            response = connection.getresponse()
-            self.assertEqual(response.status, 200)
-            self.assertEqual((response.getheader("Connection") or "").lower(), "close")
-            self.server.manager.closed = True
-            self.server.manager.hub.publish({"type": "ping"})
-            body = response.read()  # завершается по закрытию соединения
-            self.assertIn(b": connected", body)
         finally:
             connection.close()
 

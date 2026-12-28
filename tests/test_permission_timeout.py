@@ -1,7 +1,6 @@
 import json
 import os
 import select
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -9,7 +8,6 @@ import threading
 import time
 import types
 import unittest
-import urllib.error
 import urllib.request
 from pathlib import Path
 from unittest import mock
@@ -26,6 +24,7 @@ def manager_for_test():
     manager.closed = False
     manager.lock = threading.RLock()
     manager.busy = True
+    manager.active_request = ('test-session', 'test-request')
     manager.hub = web_app.EventHub()
     manager.collected = []
     manager.request_published = threading.Event()
@@ -46,8 +45,10 @@ def analysis():
 
 def start_request(manager):
     outcome = {}
-    worker = threading.Thread(target=lambda: outcome.setdefault(
-        "choice", manager.ask_permission("python example.py", analysis(), "script")), daemon=True)
+    def ask():
+        with agent.web_request_scope(manager.active_request):
+            outcome["choice"] = manager.ask_permission("python example.py", analysis(), "script")
+    worker = threading.Thread(target=ask, daemon=True)
     worker.start()
     if not manager.request_published.wait(2):
         raise AssertionError("permission event was not published")
@@ -72,7 +73,7 @@ class PermissionTimeoutTests(unittest.TestCase):
             self.assertFalse(manager.resolve_permission(request["id"], "y"))
             self.assertEqual(manager.pending_permissions, {})
         closed = [item for item in manager.collected if item["type"] == "permission_closed"]
-        self.assertEqual(closed, [{"type": "permission_closed", "id": request["id"], "reason": "timed_out"}])
+        self.assertEqual(closed, [{"type": "permission_closed", "id": request["id"], "reason": "timed_out", "approved": False, "session_id": "test-session", "request_id": "test-request"}])
 
     def test_late_click_is_rejected_even_before_waiting_worker_cleans_up(self):
         manager = manager_for_test()
@@ -116,7 +117,7 @@ class PermissionTimeoutTests(unittest.TestCase):
         closed = [e for e in manager.collected if e["type"] == "permission_closed"]
         self.assertEqual(closed[-1]["reason"], "cancelled")
 
-    def test_late_http_post_returns_409(self):
+    def test_late_b1_permission_response_is_rejected_without_approving(self):
         manager = manager_for_test()
         server = web_app.LocalHTTPServer(("127.0.0.1", 0), web_app.RequestHandler)
         server.manager = manager
@@ -125,24 +126,28 @@ class PermissionTimeoutTests(unittest.TestCase):
         server_thread.start()
         port = server.server_port
         try:
-            with mock.patch.object(agent, "PERMISSION_TIMEOUT_SECONDS", 0.06), \
+            with mock.patch.dict(os.environ, {"AI_DESKTOP_B1": "1"}), \
+                 mock.patch.object(agent, "PERMISSION_TIMEOUT_SECONDS", 0.06), \
                  mock.patch.object(agent, "WEB_CANCEL_EVENT", threading.Event()):
-                worker, result, request = start_request(manager)
+                worker, outcome, request = start_request(manager)
                 worker.join(2)
-                self.assertEqual(result["choice"], "timeout")
-                body = json.dumps({"id": request["id"], "choice": "y"}).encode()
-                req = urllib.request.Request(f"http://127.0.0.1:{port}/api/permission", data=body,
+                self.assertEqual(outcome["choice"], "timeout")
+                body = json.dumps({"action": "permission", "request_id": "test-request",
+                                   "permission_id": request["id"], "choice": "y"}).encode()
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/api/b1", data=body,
                     headers={"Content-Type": "application/json", "X-CSRF-Token": server.csrf_token,
                              "Origin": f"http://127.0.0.1:{port}"}, method="POST")
-                with self.assertRaises(urllib.error.HTTPError) as err:
-                    urllib.request.urlopen(req, timeout=2)
-                self.assertEqual(err.exception.code, 409)
+                with urllib.request.urlopen(req, timeout=2) as response:
+                    self.assertEqual(response.status, 200)
+                    result = json.load(response)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error"]["code"], "stale_permission")
         finally:
             server.shutdown()
             server.server_close()
             server_thread.join(2)
 
-    def test_timely_http_approval_is_single_use(self):
+    def test_timely_b1_permission_approval_is_single_use(self):
         manager = manager_for_test()
         server = web_app.LocalHTTPServer(("127.0.0.1", 0), web_app.RequestHandler)
         server.manager, server.csrf_token = manager, "test-csrf-token"
@@ -150,21 +155,28 @@ class PermissionTimeoutTests(unittest.TestCase):
         thread.start()
         port = server.server_port
         try:
-            with mock.patch.object(agent, "PERMISSION_TIMEOUT_SECONDS", 1), \
+            with mock.patch.dict(os.environ, {"AI_DESKTOP_B1": "1"}), \
+                 mock.patch.object(agent, "PERMISSION_TIMEOUT_SECONDS", 1), \
                  mock.patch.object(agent, "WEB_CANCEL_EVENT", threading.Event()):
-                worker, result, permission = start_request(manager)
-                body = json.dumps({"id": permission["id"], "choice": "y"}).encode()
+                worker, outcome, permission = start_request(manager)
+                body = json.dumps({"action": "permission", "request_id": "test-request",
+                                   "permission_id": permission["id"], "choice": "y"}).encode()
+
                 def request():
-                    return urllib.request.Request(f"http://127.0.0.1:{port}/api/permission", data=body,
+                    return urllib.request.Request(f"http://127.0.0.1:{port}/api/b1", data=body,
                         headers={"Content-Type": "application/json", "X-CSRF-Token": server.csrf_token,
                                  "Origin": f"http://127.0.0.1:{port}"}, method="POST")
+
                 with urllib.request.urlopen(request(), timeout=2) as response:
                     self.assertEqual(response.status, 200)
+                    first = json.load(response)
+                self.assertTrue(first["ok"])
                 worker.join(2)
-                self.assertEqual(result["choice"], "y")
-                with self.assertRaises(urllib.error.HTTPError) as error:
-                    urllib.request.urlopen(request(), timeout=2)
-                self.assertEqual(error.exception.code, 409)
+                self.assertEqual(outcome["choice"], "y")
+                with urllib.request.urlopen(request(), timeout=2) as response:
+                    second = json.load(response)
+                self.assertFalse(second["ok"])
+                self.assertEqual(second["error"]["code"], "stale_permission")
         finally:
             server.shutdown()
             server.server_close()
@@ -210,7 +222,8 @@ class PermissionTimeoutTests(unittest.TestCase):
              mock.patch.object(agent, "WEB_CANCEL_EVENT", threading.Event()), \
              mock.patch.object(agent, "WEB_PERMISSION_HANDLER", side_effect=manager.ask_permission), \
              mock.patch.object(agent, "_load_policy", return_value={"allow": [], "ask": [], "deny": []}), \
-             mock.patch.object(agent, "_run_live") as shell:
+             mock.patch.object(agent, "_run_live") as shell, \
+             agent.web_request_scope(manager.active_request):
             result = agent.tool_run_command("python example.py", False, workspace_dir=Path(tmp))
         self.assertIn("ТАЙМ-АУТ", result)
         self.assertIn("не ответил", result)
@@ -240,7 +253,6 @@ class PermissionTimeoutTests(unittest.TestCase):
                  mock.patch.object(agent, "call_model", side_effect=model), \
                  mock.patch.object(agent, "_compact_history", return_value=0), \
                  mock.patch.object(agent, "_auto_compact", return_value=""), \
-                 mock.patch.object(agent, "_reviewer_config", return_value={"enabled": False}), \
                  mock.patch.object(agent, "_INTERRUPTED", {"flag": False, "reason": ""}), \
                  mock.patch.object(agent, "INJECT", {"buf": bytearray(), "queue": [], "cut": False, "was_cut": False, "after_cr": False}):
                 agent.chat_turn("unused", "fake-model", messages, False, workspace)
@@ -279,10 +291,10 @@ class PermissionTimeoutTests(unittest.TestCase):
                  mock.patch.object(agent, "_run_live") as shell, \
                  mock.patch.object(agent, "call_model", side_effect=fake_model), \
                  mock.patch.object(agent, "_compact_history", return_value=0), \
-                 mock.patch.object(agent, "_auto_compact", return_value=""), \
-                 mock.patch.object(agent, "_reviewer_config", return_value={"enabled": False}):
+                 mock.patch.object(agent, "_auto_compact", return_value=""):
                 manager = web_app.WebManager()
                 manager.model_readiness = lambda: {"ready": True, "message": "test model"}
+                manager.set_session_interaction_mode(str(manager.session["id"]), "Agent")
                 manager.send("Создай result.txt")
                 thread = manager.turn_thread
                 self.assertIsNotNone(thread)
@@ -301,13 +313,7 @@ class PermissionTimeoutTests(unittest.TestCase):
                 self.assertEqual((workspace / "result.txt").read_text(encoding="utf-8"), "alternative")
                 self.assertIn("Готово", manager.session["messages"][-1]["content"])
                 shell.assert_not_called()
-
-    @unittest.skipUnless(shutil.which("node"), "optional Node runtime not installed")
-    def test_actual_ui_functions_keep_new_permission_open_after_old_response(self):
-        script = Path(__file__).with_name("ui_permission_race.js")
-        result = subprocess.run([shutil.which("node"), str(script)], capture_output=True, text=True, timeout=5)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("race: OK", result.stdout)
+                manager.close()
 
     def test_windows_key_polling_times_out_without_reader_thread(self):
         fake = types.SimpleNamespace(kbhit=lambda: False, getwch=lambda: self.fail("no key expected"))

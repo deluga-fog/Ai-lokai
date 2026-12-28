@@ -12,17 +12,68 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import workspace_ops
+import arena_security
 
 VIEWS = {'front', 'back', 'left', 'right', 'top', 'bottom',
          'front_left', 'front_right', 'back_left', 'back_right'}
 LEVELS = {'solid', 'eevee', 'cycles'}
+DEFAULT_RENDER_SETTINGS = {
+    'preview': {
+        'width': 512, 'height': 512, 'resolution_percentage': 100,
+        'samples': 16, 'denoise': False, 'device': 'CPU', 'time_limit_seconds': 300,
+    },
+    'final': {
+        'width': 1920, 'height': 1080, 'resolution_percentage': 100,
+        'samples': 64, 'denoise': True, 'device': 'CPU', 'time_limit_seconds': 1800,
+    },
+}
+_RENDER_SETTING_KEYS = {'width', 'height', 'resolution_percentage', 'samples',
+                        'denoise', 'device', 'time_limit_seconds'}
 
 
-def prepare(args, workspace: Path, executable: Path):
+def normalize_render_settings(value=None):
+    """Validate module-owned render budgets; model tool arguments never set these."""
+    if value is None:
+        value = {}
+    if not isinstance(value, dict) or set(value) - {'preview', 'final'}:
+        raise ValueError('Ожидались отдельные настройки preview и final.')
+    normalized = {}
+    for mode in ('preview', 'final'):
+        supplied = value.get(mode, {})
+        if not isinstance(supplied, dict) or set(supplied) - _RENDER_SETTING_KEYS:
+            raise ValueError(f'Некорректные настройки Blender {mode}.')
+        settings = {**DEFAULT_RENDER_SETTINGS[mode], **supplied}
+        dimension_min, dimension_max = ((128, 2048) if mode == 'preview' else (256, 8192))
+        for key in ('width', 'height'):
+            number = settings[key]
+            if not isinstance(number, int) or isinstance(number, bool) or not dimension_min <= number <= dimension_max:
+                raise ValueError(f'{mode}.{key} должен быть целым числом от {dimension_min} до {dimension_max}.')
+        max_pixels = 4_194_304 if mode == 'preview' else 33_554_432
+        if settings['width'] * settings['height'] > max_pixels:
+            raise ValueError(f'Суммарное разрешение {mode} превышает безопасный предел.')
+        for key, low, high in (('resolution_percentage', 10, 100), ('samples', 1, 4096),
+                               ('time_limit_seconds', 15, 1800)):
+            number = settings[key]
+            if not isinstance(number, int) or isinstance(number, bool) or not low <= number <= high:
+                raise ValueError(f'{mode}.{key} должен быть целым числом от {low} до {high}.')
+        if not isinstance(settings['denoise'], bool):
+            raise ValueError(f'{mode}.denoise должен быть логическим значением.')
+        if not isinstance(settings['device'], str) or settings['device'] not in {'CPU', 'GPU'}:
+            raise ValueError(f'{mode}.device должен быть CPU или GPU.')
+        normalized[mode] = settings
+    return normalized
+
+
+def prepare(args, workspace: Path, executable: Path, render_settings=None):
+    if not isinstance(args, dict):
+        raise ValueError('Ожидался объект параметров Blender.')
+    allowed = {'action', 'blend', 'code', 'version', 'level', 'views'}
+    if set(args) - allowed:
+        raise ValueError('Параметры качества и устройства задаются только в настройках модуля Blender.')
     action = args.get('action')
-    if action not in ('python', 'render', 'inspect', 'snapshot', 'snapshot_packed', 'restore', 'versions'):
-        raise ValueError('action должен быть python, render, inspect, snapshot, snapshot_packed, restore или versions')
-    if action in ('python', 'render', 'inspect', 'snapshot_packed') and (
+    if action not in ('python', 'render', 'final_render', 'inspect', 'snapshot', 'snapshot_packed', 'restore', 'versions'):
+        raise ValueError('action должен быть python, render, final_render, inspect, snapshot, snapshot_packed, restore или versions')
+    if action in ('python', 'render', 'final_render', 'inspect', 'snapshot_packed') and (
             not executable.is_absolute() or executable.name.lower() != 'blender.exe' or not executable.is_file()):
         raise ValueError('Blender не найден: заново выбери режим и укажи путь к blender.exe')
     if action == 'versions':
@@ -55,13 +106,20 @@ def prepare(args, workspace: Path, executable: Path):
     level = args.get('level', 'solid')
     if level not in LEVELS:
         raise ValueError('level: solid, eevee или cycles')
+    settings = normalize_render_settings(render_settings)
+    if action == 'final_render':
+        if 'views' in args:
+            raise ValueError('Финальный рендер использует только активную камеру сцены; ракурсы не задаются.')
+        return {'action': action, 'blend': blend_path, 'level': level,
+                'render_settings': settings['final']}
     raw_views = args.get('views', 'front,back,left,right,top')
     if not isinstance(raw_views, str):
         raise ValueError('views должен быть строкой с именами ракурсов через запятую')
     views = list(dict.fromkeys(x.strip().lower() for x in raw_views.split(',') if x.strip()))
     if any(view not in VIEWS for view in views) or len(views) > 10:
         raise ValueError('неизвестный ракурс; разрешены: ' + ', '.join(sorted(VIEWS)))
-    return {'action': action, 'blend': blend_path, 'level': level, 'views': views}
+    return {'action': action, 'blend': blend_path, 'level': level, 'views': views,
+            'render_settings': settings['preview']}
 
 
 def _new_directory(workspace: Path, category: str):
@@ -203,16 +261,23 @@ def execute(plan, workspace: Path, executable: Path, cancel, kill_tree, timeout=
             _, output = _new_directory(workspace, 'blender_reports')
             args += ['--python', str(Path(__file__).resolve().with_name('blender_inspect.py')),
                      '--', json.dumps({'output': str(output)}, ensure_ascii=True)]
-        else:
+        elif action in {'render', 'final_render'}:
             _, output = _new_directory(workspace, 'blender_renders')
             script = Path(__file__).resolve().with_name('blender_render.py')
-            config = {'level': plan['level'], 'views': plan['views'], 'output': str(output), 'temp': str(tmp)}
+            config = {
+                'action': action, 'level': plan['level'],
+                'render_settings': plan['render_settings'],
+                'output': str(output), 'temp': str(tmp),
+            }
+            if action == 'render':
+                config['views'] = plan['views']
             args += ['--python', str(script), '--', json.dumps(config, ensure_ascii=True)]
+            timeout = min(timeout, plan['render_settings']['time_limit_seconds'])
         log_path = tmp / 'blender.log'
         with log_path.open('w+b') as log:
             try:
                 proc = subprocess.Popen(args, cwd=str(workspace), stdout=log, stderr=subprocess.STDOUT,
-                                        start_new_session=(os.name != 'nt'))
+                                        env=arena_security.scrub_child_env(os.environ), start_new_session=(os.name != 'nt'))
             except OSError as exc:
                 return prefix + f'Blender не запущен: {exc}'
             started = time.monotonic()
@@ -222,10 +287,14 @@ def execute(plan, workspace: Path, executable: Path, cancel, kill_tree, timeout=
                         code = proc.wait(timeout=0.25)
                         break
                     except subprocess.TimeoutExpired:
-                        if cancel() or time.monotonic() - started > timeout:
+                        if cancel():
                             kill_tree(proc)
                             proc.wait()
-                            return prefix + 'Blender остановлен или превысил лимит 30 минут.'
+                            return prefix + 'Операция Blender отменена пользователем; исходная сцена не сохранена.'
+                        if time.monotonic() - started > timeout:
+                            kill_tree(proc)
+                            proc.wait()
+                            return prefix + f'Лимит времени Blender ({timeout} с) превышен; процесс остановлен.'
             except BaseException:
                 if proc.poll() is None:
                     kill_tree(proc)
@@ -264,8 +333,13 @@ def execute(plan, workspace: Path, executable: Path, cancel, kill_tree, timeout=
         result = prefix + f'exit_code={code}\nBlender завершился с кодом {code}.'
         if output and action == 'render':
             atlas = output / 'atlas.png'
-            result += f'\nАтлас: {atlas}' if atlas.is_file() else f'\nАтлас не создан. Папка: {output}'
+            result += f'\nАтлас: {atlas}' if code == 0 and atlas.is_file() else f'\nАтлас не создан. Папка: {output}'
             labels = output / 'atlas_labels.json'
-            if labels.is_file():
+            if code == 0 and labels.is_file():
                 result += f'\nМетки камер и видов: {labels}'
+        elif output and action == 'final_render':
+            image = output / 'final.png'
+            result += f'\nФинальный рендер с активной камеры сцены: {image}' if code == 0 and image.is_file() else f'\nФинальный рендер не создан. Папка: {output}'
+        if code != 0:
+            result = 'Ошибка Blender: ' + result
         return result + '\n' + tail[-12000:]

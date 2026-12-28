@@ -17,5 +17,6 @@ jobs:
         with:
           node-version: '20'
       - run: python -m unittest discover -s tests
-      - run: node --check web/static/app.js
-      - run: node tests/ui_permission_race.js
+      - run: python -m unittest discover -s tools -p 'test_package.py'
+      - run: node --check windows_app/frontend/app.js
+      - run: node --check windows_app/frontend/services/desktop-live.js

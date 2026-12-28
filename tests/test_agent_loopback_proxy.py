@@ -51,7 +51,7 @@ class AgentLoopbackProxyTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=2)
 
-    def test_repeated_503_keeps_tool_support_and_exposes_server_body(self):
+    def test_503_does_not_retry_or_expose_server_body(self):
         def unavailable(req, _timeout):
             raise urllib.error.HTTPError(
                 req.full_url, 503, "Service Unavailable", {},
@@ -70,9 +70,10 @@ class AgentLoopbackProxyTests(unittest.TestCase):
                     "http://127.0.0.1:5001/v1", "test-model",
                     [{"role": "user", "content": "hello"}],
                 )
-            self.assertIn("proxy or endpoint unavailable", str(caught.exception))
+            self.assertNotIn("proxy or endpoint unavailable", str(caught.exception))
+            self.assertIn("повтор отключён", str(caught.exception))
             self.assertTrue(agent.NATIVE_TOOLS_OK)
-            self.assertEqual(request.call_count, 4)
+            self.assertEqual(request.call_count, 1)
 
 
 if __name__ == "__main__":

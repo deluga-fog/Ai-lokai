@@ -1,0 +1,48 @@
+{
+  "manifest_version": 1,
+  "id": "download_file",
+  "component": "web",
+  "handler": "handler.py",
+  "entrypoint": "handle",
+  "permission": "Сетевая загрузка и запись только после core policy; публичный HTTP(S), DNS pinning и revalidation redirects.",
+  "schema": {
+    "type": "function",
+    "function": {
+      "name": "download_file",
+      "description": "Скачать публичный HTTP(S) файл прямо в рабочую папку текущего чата без запуска оболочки. Проверяются DNS и перенаправления; иные адреса не скачиваются этим инструментом.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "публичный HTTP(S) URL"
+          },
+          "path": {
+            "type": "string",
+            "description": "относительный путь назначения внутри папки чата"
+          }
+        },
+        "required": [
+          "url",
+          "path"
+        ]
+      }
+    }
+  },
+  "skills": [],
+  "availability": {},
+  "output_kind": "file",
+  "prompt_example": {
+    "url": "https://example.invalid/example.txt",
+    "path": "example.txt"
+  },
+  "dependencies": {
+    "python": [],
+    "program_files": []
+  },
+  "prompts": {
+    "small": "prompts/small.md",
+    "medium": "prompts/medium.md",
+    "api": "prompts/api.md"
+  }
+}

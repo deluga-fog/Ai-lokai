@@ -1,0 +1,48 @@
+{
+  "manifest_version": 1,
+  "id": "web_search",
+  "component": "web",
+  "handler": "handler.py",
+  "entrypoint": "handle",
+  "permission": "Core network policy and provider safeguards remain authoritative.",
+  "schema": {
+    "type": "function",
+    "function": {
+      "name": "web_search",
+      "description": "Поиск в интернете. Возвращает список результатов с ссылками.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "запрос"
+          },
+          "read": {
+            "type": "string",
+            "description": "1 = сразу прочитать лучшую страницу"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    }
+  },
+  "skills": [
+    "web_search/SKILL.md"
+  ],
+  "availability": {},
+  "output_kind": "web",
+  "prompt_example": {
+    "query": "пример поискового запроса"
+  },
+  "dependencies": {
+    "python": [],
+    "program_files": []
+  },
+  "prompts": {
+    "small": "prompts/small.md",
+    "medium": "prompts/medium.md",
+    "api": "prompts/api.md"
+  }
+}

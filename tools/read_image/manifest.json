@@ -1,0 +1,51 @@
+{
+  "manifest_version": 1,
+  "id": "read_image",
+  "component": "vision",
+  "handler": "handler.py",
+  "entrypoint": "handle",
+  "permission": "Core validates image path, policy, vision capability and external-read consent before reading.",
+  "schema": {
+    "type": "function",
+    "function": {
+      "name": "read_image",
+      "description": "Прочитать локальное изображение и передать его содержимое vision-модели, если vision включено. Файл не меняется. Внутри папки текущего чата — без подтверждения; вне неё — обязательное разовое подтверждение даже в --yolo.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "путь к PNG/JPEG/WebP/GIF"
+          },
+          "question": {
+            "type": "string",
+            "description": "необязательный вопрос по изображению",
+            "maxLength": 2000
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  "skills": [
+    "read_image/SKILL.md"
+  ],
+  "availability": {
+    "requires_vision": true
+  },
+  "output_kind": "image",
+  "prompt_example": {
+    "path": "example.png"
+  },
+  "dependencies": {
+    "python": [],
+    "program_files": []
+  },
+  "prompts": {
+    "small": "prompts/small.md",
+    "medium": "prompts/medium.md",
+    "api": "prompts/api.md"
+  }
+}

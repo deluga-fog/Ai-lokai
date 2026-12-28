@@ -1,0 +1,18 @@
+.is-live .live-voice .settings-card { max-width:1000px; padding:20px; margin:12px 0; }
+.is-live .live-voice label { display:block; margin:8px 0; color:#cbd9ce; }
+.is-live .live-voice textarea { width:100%; min-height:88px; resize:vertical; }
+.is-live .live-voice .live-voice-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.is-live .live-voice #live-voice-audio { display:block; width:min(640px,100%); margin-top:10px; }
+.is-live .live-voice #live-voice-audio[hidden] { display:none; }
+.is-live .live-voice .voice-experimental-note {
+  max-width:1000px;
+  margin:12px 0;
+  padding:12px 14px;
+  border:1px solid #84714d;
+  border-left:4px solid #d5b36a;
+  border-radius:7px;
+  background:#282318;
+  color:#e8ddc5;
+}
+.is-live .live-voice .voice-experimental-note strong { color:#f0d797; }
+.is-live .live-voice .voice-experimental-note p { margin:6px 0 0; line-height:1.5; color:#d5c7a8; }
