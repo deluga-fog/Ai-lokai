@@ -28,7 +28,10 @@ class ToolPackageTests(unittest.TestCase):
         for profile in ("small", "medium", "api"):
             prompt_path = PACKAGE / manifest["prompts"][profile]
             self.assertTrue(prompt_path.is_file(), profile)
-            self.assertTrue(prompt_path.read_text(encoding="utf-8").strip(), profile)
+            prompt = prompt_path.read_text(encoding="utf-8").strip()
+            self.assertTrue(prompt, profile)
+            self.assertIn("ShaderNodeBsdfPrincipled", prompt, profile)
+            self.assertIn("точный путь", prompt, profile)
 
 
 if __name__ == "__main__":

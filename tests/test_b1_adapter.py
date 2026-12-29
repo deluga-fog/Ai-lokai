@@ -1177,6 +1177,53 @@ class AdapterTests(unittest.TestCase):
         self.assertTrue(self.adapter.select_session(source_session)['ok'])
         self.assertEqual(self.adapter.snapshot()['terminal']['reasoning'], 'source turn provider reasoning')
 
+    def test_repeated_blender_errors_publish_terminal_and_clear_busy_state(self):
+        session = self.adapter.state()['state']['session_id']
+        tool_replies = [
+            '<tool>' + json.dumps({
+                'name':'blender', 'args':{'action':'python', 'code':f'print({index})'},
+            }) + '</tool>'
+            for index in range(agent.MAX_CONSECUTIVE_TOOL_ERRORS)
+        ]
+        replies = iter(tool_replies)
+        executions = []
+
+        def fake_model(*_args, **_kwargs):
+            return next(replies)
+
+        def failed_blender_tool(call, *_args, **_kwargs):
+            index = len(executions)
+            tool_id = f'synthetic-blender-{index}'
+            executions.append(call)
+            result = 'Ошибка Blender: synthetic failure'
+            agent._ui_event('tool_start', id=tool_id, name=call['name'], args=call['args'])
+            agent._ui_event('tool_end', id=tool_id, name=call['name'], result=result,
+                            elapsed=0.01, status='error')
+            return result
+
+        with mock.patch.object(agent, 'call_model', side_effect=fake_model), \
+             mock.patch.object(agent, 'run_tool', side_effect=failed_blender_tool):
+            request = self.adapter.send(session, 'Create a Blender scene.')
+            self.assertTrue(request['ok'], request)
+            self.wait_turn()
+
+        events = self.adapter.events(session, request['request_id'])['events']
+        failures = [event for event in events if event['type'] == 'tool_end']
+        model_errors = [event for event in events if event['type'] == 'model_error']
+        terminals = [event for event in events if event['type'] == 'turn_done']
+        self.assertEqual(len(executions), agent.MAX_CONSECUTIVE_TOOL_ERRORS)
+        self.assertEqual(len(failures), agent.MAX_CONSECUTIVE_TOOL_ERRORS)
+        self.assertTrue(all(event['status'] == 'error' for event in failures))
+        self.assertEqual(len(model_errors), 1)
+        self.assertIn('ошибка выполнения запроса', model_errors[0]['error'].lower())
+        self.assertEqual(len(terminals), 1)
+        self.assertEqual(terminals[0]['status'], 'failed')
+        snapshot = self.adapter.snapshot()
+        self.assertFalse(snapshot['state']['busy'])
+        self.assertIsNone(snapshot['active'])
+        self.assertEqual(snapshot['terminal']['status'], 'failed')
+        self.assertIn('последовательных ошибок', str(self.adapter.history(session)).lower())
+
     def test_exception_ends_request_once_and_does_not_expose_internal_error_in_contract(self):
         session = self.adapter.state()['state']['session_id']
         with mock.patch.object(agent, 'chat_turn', side_effect=RuntimeError('dummy-private-value')):

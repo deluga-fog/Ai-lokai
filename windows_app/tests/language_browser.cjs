@@ -84,7 +84,7 @@ const chromiumBinary = process.env.CHROMIUM_PATH ? null : require('@sparticuz/ch
   }
   await page.locator('.desktop-nav [data-page="chat"]').click();
   await page.locator('.topbar [data-action="toggle-right"]').click();
-  for (const tab of ['context', 'files', 'changes', 'preview', 'resources']) {
+  for (const tab of ['context', 'files', 'changes', 'preview', 'resources', 'logs']) {
     await page.locator(`.work-panel [data-tab="${tab}"]`).click();
     await page.waitForTimeout(40);
     await assertEnglishChrome(`${tab} work-panel tab`);
@@ -93,6 +93,9 @@ const chromiumBinary = process.env.CHROMIUM_PATH ? null : require('@sparticuz/ch
   await page.reload({waitUntil:'networkidle'});
   await page.waitForFunction(() => document.documentElement.lang === 'en'
     && document.querySelector('.desktop-nav [data-page="chat"] span')?.textContent.trim() === 'Chat');
+  await page.locator('.panel-tabs [data-tab="logs"]').waitFor();
+  assert.equal(await page.locator('.panel-tabs [data-tab="logs"]').getAttribute('aria-selected'), 'true',
+    'the selected Logs tab survives a reload');
   await page.locator('.desktop-nav [data-page="settings"]').click();
   const languageAfterReload = page.locator('[data-setting="language"]');
   await languageAfterReload.waitFor();

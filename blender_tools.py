@@ -132,6 +132,15 @@ def _new_directory(workspace: Path, category: str):
     return ident, path
 
 
+def _remove_empty_scene_directory(scene_output: Path | None) -> None:
+    if scene_output is None:
+        return
+    try:
+        scene_output.parent.rmdir()
+    except OSError:
+        pass  # Keep partial files or any other content; never clean user data here.
+
+
 def _copy_checked(source: Path, dest: Path, cancel, expected_hash=None):
     """Stream to a new file and remove it on errors; never overwrite an existing file."""
     digest = hashlib.sha256()
@@ -235,8 +244,13 @@ def execute(plan, workspace: Path, executable: Path, cancel, kill_tree, timeout=
     if action == 'python' and plan['blend']:
         # Save before executing user-approved arbitrary code; abort on copy failure.
         version = snapshot(workspace, plan['blend'], cancel)
+    scene_output = None
+    if action == 'python':
+        _, scene_directory = _new_directory(workspace, 'blender_scenes')
+        scene_output = scene_directory / 'scene.blend'
     prefix = (f"Версия до изменения: {version['id']}\n" if version else
-              'Перед новой пустой сценой копировать нечего.\n' if action == 'python' else '')
+              'Новая сцена: исходного .blend нет, резервная копия не требуется.\n'
+              if action == 'python' else '')
     with tempfile.TemporaryDirectory(prefix='.blender_job_', dir=workspace) as tmp:
         tmp = Path(tmp)
         args = [str(executable), '--background', '--factory-startup', '--disable-autoexec']
@@ -247,7 +261,20 @@ def execute(plan, workspace: Path, executable: Path, cancel, kill_tree, timeout=
         if action == 'python':
             script = tmp / 'agent_script.py'
             script.write_text(plan['code'], encoding='utf-8')
-            args += ['--python', str(script)]
+            wrapper = tmp / 'agent_wrapper.py'
+            wrapper.write_text(
+                'import bpy\n'
+                'from pathlib import Path\n'
+                f'_LOKAI_USER_SCRIPT = {str(script)!r}\n'
+                f'_LOKAI_SCENE_OUTPUT = {str(scene_output)!r}\n'
+                '_lokai_scope = {"__name__": "__main__", "__file__": _LOKAI_USER_SCRIPT}\n'
+                '_lokai_source = Path(_LOKAI_USER_SCRIPT).read_text(encoding="utf-8")\n'
+                'exec(compile(_lokai_source, _LOKAI_USER_SCRIPT, "exec"), _lokai_scope, _lokai_scope)\n'
+                '_lokai_saved = bpy.ops.wm.save_as_mainfile(filepath=_LOKAI_SCENE_OUTPUT, copy=True)\n'
+                'if "FINISHED" not in _lokai_saved:\n'
+                '    raise RuntimeError("saving the generated scene failed")\n',
+                encoding='utf-8')
+            args += ['--python', str(wrapper)]
         elif action == 'snapshot_packed':
             script = tmp / 'pack.py'
             packed = tmp / 'packed.blend'
@@ -279,6 +306,7 @@ def execute(plan, workspace: Path, executable: Path, cancel, kill_tree, timeout=
                 proc = subprocess.Popen(args, cwd=str(workspace), stdout=log, stderr=subprocess.STDOUT,
                                         env=arena_security.scrub_child_env(os.environ), start_new_session=(os.name != 'nt'))
             except OSError as exc:
+                _remove_empty_scene_directory(scene_output)
                 return prefix + f'Blender не запущен: {exc}'
             started = time.monotonic()
             try:
@@ -290,15 +318,21 @@ def execute(plan, workspace: Path, executable: Path, cancel, kill_tree, timeout=
                         if cancel():
                             kill_tree(proc)
                             proc.wait()
-                            return prefix + 'Операция Blender отменена пользователем; исходная сцена не сохранена.'
+                            _remove_empty_scene_directory(scene_output)
+                            stopped = ('Операция Blender отменена пользователем; новая версия сцены не сохранена.'
+                                       if action == 'python' else
+                                       'Операция Blender отменена пользователем; исходная сцена не сохранена.')
+                            return prefix + stopped
                         if time.monotonic() - started > timeout:
                             kill_tree(proc)
                             proc.wait()
+                            _remove_empty_scene_directory(scene_output)
                             return prefix + f'Лимит времени Blender ({timeout} с) превышен; процесс остановлен.'
             except BaseException:
                 if proc.poll() is None:
                     kill_tree(proc)
                     proc.wait()
+                _remove_empty_scene_directory(scene_output)
                 raise
             log.flush()
             log.seek(0, os.SEEK_END)
@@ -330,7 +364,15 @@ def execute(plan, workspace: Path, executable: Path, cancel, kill_tree, timeout=
             if not info or not report.is_file():
                 return 'Ошибка: Blender не вернул данные сцены или отчёт.'
             return prefix + 'Данные сцены без рендера:\n' + info + f'\nПолный отчёт: {report}'
-        result = prefix + f'exit_code={code}\nBlender завершился с кодом {code}.'
+        if action == 'python' and (code != 0 or scene_output is None or not scene_output.is_file()):
+            _remove_empty_scene_directory(scene_output)
+        if action == 'python' and code == 0:
+            if scene_output is not None and scene_output.is_file() and scene_output.stat().st_size > 0:
+                result = prefix + f'Сцена сохранена в новый файл: {scene_output}\nexit_code=0\nBlender завершился с кодом 0.'
+            else:
+                result = prefix + f'Ошибка Blender: файл результата сцены не сохранён: {scene_output}\nexit_code=0'
+        else:
+            result = prefix + f'exit_code={code}\nBlender завершился с кодом {code}.'
         if output and action == 'render':
             atlas = output / 'atlas.png'
             result += f'\nАтлас: {atlas}' if code == 0 and atlas.is_file() else f'\nАтлас не создан. Папка: {output}'

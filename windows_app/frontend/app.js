@@ -1238,10 +1238,11 @@ function renderPanel() {
   const panel = document.getElementById("work-panel");
   if (!panel) return;
   const scrollTop = panel.scrollTop;
-  const openDetails = new Set(Array.from(panel.querySelectorAll('details[open]'), node => node.querySelector('summary')?.textContent || ''));
+  const detailKey = node => node.dataset.key || node.querySelector('summary')?.textContent || '';
+  const openDetails = new Set(Array.from(panel.querySelectorAll('details[open]'), detailKey));
   panel.innerHTML = workPanel();
   for (const node of panel.querySelectorAll('details')) {
-    if (openDetails.has(node.querySelector('summary')?.textContent || '')) node.open = true;
+    if (openDetails.has(detailKey(node))) node.open = true;
   }
   panel.scrollTop = scrollTop;
   if (desktopLive && state.rightTab === 'files') mountLiveWorkspaceFiles();
@@ -1341,7 +1342,7 @@ function restorePanels(page) {
     : typeof saved.rightOpen === 'boolean' ? saved.rightOpen : false;
   state.settings.sidebarWidth = clamp(saved.sidebarWidth,190,330,238);
   state.settings.rightWidth = clamp(saved.rightWidth,260,480,310);
-  state.rightTab = ['context','files','resources'].includes(saved.rightTab) ? saved.rightTab : 'context';
+  state.rightTab = ['context','files','resources','logs'].includes(saved.rightTab) ? saved.rightTab : 'context';
   applySettings();
   const shell = document.querySelector('.desktop-shell');
   shell?.classList.toggle('left-collapsed', !state.settings.sidebarOpen);

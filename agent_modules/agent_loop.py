@@ -647,6 +647,17 @@ def _local_nudge(bad_tool, image_task: bool = False):
 
 _CHAT_TURN_LOCK = threading.Lock()
 
+MAX_TOOL_CALLS_PER_TURN = 24
+MAX_BLOCKED_TOOL_REPEATS = 2
+MAX_CONSECUTIVE_TOOL_ERRORS = 3
+
+
+def _stop_tool_loop(messages: list[dict], error: str) -> None:
+    messages.append({"role": "assistant", "content": error})
+    _ui_event("model_error", error=error)
+    print(_paint("[ОСТАНОВЛЕНО] " + error, "33"), flush=True)
+
+
 def chat_turn(base_url, model, messages, yolo, workspace_dir: Path | str | None = None,
               session_context: dict | None = None):
     """Reject simultaneous use of the legacy process-wide state; scope restrictions."""
@@ -687,7 +698,8 @@ def _chat_turn_impl(base_url, model, messages, yolo, workspace_dir: Path | str |
                 local_image_task = _is_local_image_request(request_text)
                 local_task = local_image_task or _is_local_task(request_text)
                 break
-    blocked_repeats = 0  # сколько точных повторов уже отбили
+    blocked_repeats = 0  # подряд заблокированные точные повторы
+    consecutive_tool_errors = 0
     action_nudges = 0    # сколько раз переспросили "выполни сам, а не советуй"
     wrong_tool = 0       # сколько раз возвращали из web_search в run_command
     tools_run = 0        # сколько инструментов реально выполнено в этом ходе
@@ -699,7 +711,7 @@ def _chat_turn_impl(base_url, model, messages, yolo, workspace_dir: Path | str |
             messages[-1]["content"] = content[2:].strip()
     turn_compacts = 0
     tool_format_errors = 0
-    while True:  # без лимита количества шагов: ход заканчивается ответом, таймаутом или Esc / Ctrl+C
+    while True:  # bounded by tool-call, repeat, and malformed-call guards below
         saved = 0 if _REQUEST_MODE.get() == "Chat" else _compact_history(messages)
         if saved > 200:
             print(_paint(f"[сжал историю: -{saved} ток, чтобы ход не длился вечность]", "90"),
@@ -867,10 +879,28 @@ def _chat_turn_impl(base_url, model, messages, yolo, workspace_dir: Path | str |
         # Анти-цикл: тот же инструмент с теми же аргументами повторно не выполняем.
         sig = json.dumps(call, ensure_ascii=False, sort_keys=True, default=str)
         if sig in seen_calls:
-            blocked_repeats += 1  # повтор не выполняем и подсказываем модели; останавливает только Esc / Ctrl+C
-            messages.append({"role": "user", "content": "Этот вызов с теми же аргументами уже выполнялся ранее, повторно он не запускается. Можешь вызвать инструмент с другими аргументами или продолжить работу."})
+            blocked_repeats += 1
+            # Не сохраняем неподтверждённую моделью повторную команду как действующий вызов.
+            messages.pop()
+            if blocked_repeats >= MAX_BLOCKED_TOOL_REPEATS:
+                error = (
+                    "Ход остановлен: модель повторно запросила уже выполненный вызов инструмента. "
+                    "Повтор не запускался. Проверьте результаты операций и уточните, как продолжить."
+                )
+                _stop_tool_loop(messages, error)
+                return
+            messages.append({"role": "user", "content": "Этот вызов с теми же аргументами уже выполнялся, повторно он не запускается. Можешь вызвать инструмент с другими аргументами или продолжить работу."})
             continue
+        if tools_run >= MAX_TOOL_CALLS_PER_TURN:
+            messages.pop()  # the next operation was not run
+            error = (
+                f"Ход остановлен: достигнут лимит {MAX_TOOL_CALLS_PER_TURN} вызовов инструментов за запрос. "
+                "Последнее действие не выполнялось; проверьте результаты выше и уточните, как продолжить."
+            )
+            _stop_tool_loop(messages, error)
+            return
         seen_calls.add(sig)
+        blocked_repeats = 0  # новая операция означает прогресс после заблокированного повтора
         # Приводим вызов в истории к каноническому <tool>{...}</tool> виду:
         # иначе модель закрепляет диалект вроде run_command("ls") и повторяет его.
         messages[-1] = {"role": "assistant",
@@ -892,5 +922,15 @@ def _chat_turn_impl(base_url, model, messages, yolo, workspace_dir: Path | str |
                       else "[команда/ход остановлены пользователем]")
             messages.append({"role": "assistant", "content": marker})
             _ui_event("turn_interrupted", reason=reason)
+            return
+        result_text = result.display if isinstance(result, ReadImageToolResult) else str(result or "")
+        status = _tool_event_status(str(call.get("name") or "инструмент"), result_text)
+        consecutive_tool_errors = consecutive_tool_errors + 1 if status == "error" else 0
+        if consecutive_tool_errors >= MAX_CONSECUTIVE_TOOL_ERRORS:
+            error = (
+                f"Ход остановлен после {MAX_CONSECUTIVE_TOOL_ERRORS} последовательных ошибок инструментов. "
+                "Проверьте результаты операций и уточните, как продолжить."
+            )
+            _stop_tool_loop(messages, error)
             return
 

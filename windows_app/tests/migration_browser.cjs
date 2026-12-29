@@ -375,7 +375,11 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    const panel = page.locator('#work-panel');
    await panel.waitFor({state:'visible'});
    assert.deepEqual(await panel.locator('.panel-tabs [data-tab]').evaluateAll(nodes => nodes.map(node => node.dataset.tab)),
-    ['context','files','resources'], 'the live panel is reduced to chat overview, files and statistics');
+    ['context','files','resources','logs'], 'the live panel includes overview, files, statistics and chat logs');
+   await panel.locator('.panel-tabs [data-tab=logs]').click();
+   await panel.locator('.chat-logs').waitFor();
+   assert.equal(await panel.locator('.panel-tabs [data-tab=logs]').getAttribute('aria-selected'), 'true');
+   await panel.locator('.panel-tabs [data-tab=context]').click();
    const pathNode = page.locator('#live-chat-workspace-path');
    await pathNode.waitFor();
    assert.equal(await pathNode.textContent(), expectedWorkspacePath, 'the complete path is present, not shortened');
@@ -574,6 +578,22 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
    assert.ok(activityText.includes('provider returned this exact synthetic reasoning'),
     'the activity panel must display the exact provider text without fabricating or replacing it');
    assert.ok(activityText.includes('[СКРЫТО]') || activityText.includes('[СКРЫТЫЙ КЛЮЧ]'));
+   await page.locator('.topbar [data-action=toggle-right]').click();
+   const logPanel = page.locator('#work-panel');
+   await logPanel.locator('.panel-tabs [data-tab=logs]').click();
+   const activeLogs = logPanel.locator('.chat-log-entry[data-active=true]');
+   assert.equal(await activeLogs.count(), 9,
+    'the Logs tab includes each current-chat tool event, including failures and pending work');
+   await activeLogs.evaluateAll(nodes => nodes.forEach(node => { node.open = true; }));
+   const chatLogText = await activeLogs.innerText();
+   for (const secret of ['SYNTHETIC-ARG-SECRET','SYNTHETIC-FILE-SECRET',
+    'SYNTHETIC-BEARER-SECRET','SYNTHETIC-KEY-SECRET','SYNTHETIC-ENV-SECRET','SYNTHETIC-RESULT-SECRET'])
+    assert.ok(!chatLogText.includes(secret), `chat logs must redact ${secret}: ${chatLogText}`);
+   assert.ok(chatLogText.includes('[СКРЫТО]') || chatLogText.includes('[СКРЫТЫЙ КЛЮЧ]'));
+   assert.equal(await activeLogs.locator('[data-status=error]').count(), 1);
+   assert.equal(await activeLogs.locator('[data-status=blocked]').count(), 1);
+   assert.equal(await activeLogs.locator('[data-status=running]').count(), 1);
+   await page.locator('.topbar [data-action=toggle-right]').click();
    await page.emulateMedia({reducedMotion:'reduce'});
    const reducedMotion = await page.evaluate(() => ({
     spinner:getComputedStyle(document.querySelector('#b1-activity-spinner')).animationName,

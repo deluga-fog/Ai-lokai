@@ -1229,6 +1229,8 @@ function applyEvents(events) {
         .filter(key => Number.isInteger(event[key]) && event[key] >= 0).map(key => [key,event[key]]))};
     } else if (event.type === 'generation_live_metrics') {
       active.live_metrics = {completion_tokens:event.completion_tokens, current_tps:event.current_tps, _receivedAt:performance.now()};
+    } else if (event.type === 'model_error') {
+      active.model_error = typeof event.error === 'string' ? event.error.slice(0, 1000) : 'Ошибка модели';
     } else if (event.type === 'tool_start') {
       active.tools = [...(active.tools || []), {id:event.id, name:event.name, args:event.args, status:'running',
         started_at:performance.now(), activity_segment:Number.isInteger(active.activity_segment) ? active.activity_segment : 0}];

@@ -29,11 +29,11 @@
           },
           "blend": {
             "type": "string",
-            "description": "путь существующего .blend; для новой сцены при Python оставить пустым"
+            "description": "путь существующего .blend для изменения; для новой сцены оставить пустым. Успешный python возвращает путь автоматически сохранённой новой сцены"
           },
           "code": {
             "type": "string",
-            "description": "Python-код для bpy при action=python"
+            "description": "код bpy для action=python; при успехе ядро сохраняет результат в отдельный .blend в рабочей папке чата"
           },
           "version": {
             "type": "string",

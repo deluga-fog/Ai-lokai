@@ -178,6 +178,61 @@ body.native-window .desktop-main .topbar .window-drag-region:active {
   font-weight: 500;
   text-align: right;
 }
+.chat-logs { min-width:0; }
+.chat-log-note, .chat-log-count, .chat-log-live-status {
+  margin:0 0 9px;
+  color:#aab5ad;
+  font-size:11px;
+  line-height:1.5;
+}
+.chat-log-live-status {
+  padding:8px 9px;
+  border-left:2px solid #668d78;
+  border-radius:3px;
+  background:#1a211d;
+}
+.chat-log-list { display:grid; gap:7px; min-width:0; }
+.chat-log-entry {
+  min-width:0;
+  overflow:hidden;
+  border:1px solid #303a34;
+  border-radius:6px;
+  background:#111713;
+}
+.chat-log-entry > summary {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:6px 8px;
+  min-height:32px;
+  padding:7px 9px;
+  cursor:pointer;
+  list-style:none;
+  color:#d5e0d8;
+  font-size:11px;
+}
+.chat-log-entry > summary::-webkit-details-marker { display:none; }
+.chat-log-title { flex:1 1 100px; min-width:0; overflow-wrap:anywhere; }
+.chat-log-status { font-size:10px; }
+.chat-log-status--done { color:#82d2a0; }
+.chat-log-status--error { color:#e6948c; }
+.chat-log-status--blocked, .chat-log-status--unknown { color:#e0c58e; }
+.chat-log-status--stopped { color:#c4b895; }
+.chat-log-status--running { color:#a9d8bc; }
+.chat-log-elapsed, .chat-log-approval { color:#aab5ad; font-size:10px; }
+.chat-log-entry > pre {
+  max-height:220px;
+  overflow:auto;
+  margin:0;
+  padding:8px 9px;
+  border-top:1px solid #303a34;
+  background:#0d130f;
+  color:#d5e0d8;
+  font:10px/1.5 var(--mono);
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  user-select:text;
+}
 .file-row {
   display: flex;
   align-items: center;

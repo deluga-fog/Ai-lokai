@@ -1,4 +1,5 @@
 import copy
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,7 +17,7 @@ class SmartCacheToolCallGuardTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def _run_chat(self, replies, messages):
+    def _run_chat(self, replies, messages, *, tool_result=None):
         inputs = []
         replies = iter(replies)
 
@@ -34,6 +35,8 @@ class SmartCacheToolCallGuardTests(unittest.TestCase):
              mock.patch.object(agent, "INJECT", {"buf": bytearray(), "queue": [], "cut": False,
                                                    "was_cut": False, "after_cr": False}), \
              mock.patch.object(agent, "_INTERRUPTED", {"flag": False, "reason": ""}):
+            if tool_result is not None:
+                run_tool.return_value = tool_result
             agent.chat_turn("http://127.0.0.1:5001/v1", "test-model", messages,
                             yolo=False, workspace_dir=self.workspace)
         return inputs, run_tool
@@ -82,6 +85,66 @@ class SmartCacheToolCallGuardTests(unittest.TestCase):
         self.assertIn("автоматический повтор отключён", messages[-1]["content"])
         self.assertNotEqual(messages[-1]["content"], "")
         run_tool.assert_not_called()
+
+    def test_repeated_blender_call_stops_instead_of_reasking_forever(self):
+        call = '<tool>{"name":"blender","args":{"action":"python","code":"print(1)"}}</tool>'
+        messages = [
+            {"role": "system", "content": "test"},
+            {"role": "user", "content": "create a Blender scene"},
+        ]
+
+        inputs, run_tool = self._run_chat(
+            [call, call, call, "This reply must never be requested."], messages,
+            tool_result="Ошибка Blender: synthetic failure",
+        )
+
+        self.assertEqual(len(inputs), 3)
+        run_tool.assert_called_once()
+        self.assertEqual(messages[-1]["role"], "assistant")
+        self.assertIn("модель повторно запросила", messages[-1]["content"].lower())
+        self.assertNotIn("<tool>", messages[-1]["content"])
+        self.assertIn("уже выполнялся", "\n".join(
+            str(item.get("content", "")) for item in inputs[-1]
+        ))
+
+    def test_consecutive_tool_errors_stop_the_turn_with_a_saved_explanation(self):
+        def blender_call(index):
+            payload = {"name": "blender", "args": {"action": "python", "code": f"print({index})"}}
+            return "<tool>" + json.dumps(payload) + "</tool>"
+
+        messages = [
+            {"role": "system", "content": "test"},
+            {"role": "user", "content": "create a Blender scene"},
+        ]
+        replies = [blender_call(index) for index in range(agent.MAX_CONSECUTIVE_TOOL_ERRORS)]
+        replies.append("This reply must never be requested.")
+
+        inputs, run_tool = self._run_chat(
+            replies, messages, tool_result="Ошибка Blender: synthetic failure",
+        )
+
+        self.assertEqual(len(inputs), agent.MAX_CONSECUTIVE_TOOL_ERRORS)
+        self.assertEqual(run_tool.call_count, agent.MAX_CONSECUTIVE_TOOL_ERRORS)
+        self.assertEqual(messages[-1]["role"], "assistant")
+        self.assertIn("последовательных ошибок инструментов", messages[-1]["content"].lower())
+
+    def test_distinct_tool_calls_are_bounded_per_turn(self):
+        def blender_call(index):
+            payload = {"name": "blender", "args": {"action": "python", "code": f"print({index})"}}
+            return "<tool>" + json.dumps(payload) + "</tool>"
+
+        messages = [
+            {"role": "system", "content": "test"},
+            {"role": "user", "content": "create a Blender scene"},
+        ]
+        replies = [blender_call(index) for index in range(agent.MAX_TOOL_CALLS_PER_TURN + 1)]
+
+        inputs, run_tool = self._run_chat(replies, messages, tool_result="Операция выполнена.")
+
+        self.assertEqual(len(inputs), agent.MAX_TOOL_CALLS_PER_TURN + 1)
+        self.assertEqual(run_tool.call_count, agent.MAX_TOOL_CALLS_PER_TURN)
+        self.assertEqual(messages[-1]["role"], "assistant")
+        self.assertIn(f"лимит {agent.MAX_TOOL_CALLS_PER_TURN} вызовов", messages[-1]["content"].lower())
 
 
 if __name__ == "__main__":

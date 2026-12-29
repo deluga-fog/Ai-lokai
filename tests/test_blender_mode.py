@@ -171,6 +171,82 @@ class BlenderModeTests(unittest.TestCase):
             self.assertIn('ЗАПРЕЩЕНО', agent.tool_blender(args, self.root))
             ask.assert_not_called()
 
+    def test_python_action_auto_saves_a_new_blend_in_the_chat_workspace(self):
+        plan = blender_tools.prepare({'action':'python', 'code':'print("scene built")'}, self.root, self.exe)
+        launched = []
+
+        def fake_popen(args, *, cwd, stdout, **_kwargs):
+            self.assertIn('--factory-startup', args)
+            self.assertIn('--disable-autoexec', args)
+            wrapper = Path(args[args.index('--python') + 1])
+            wrapper_text = wrapper.read_text(encoding='utf-8')
+            self.assertIn('exec(compile(', wrapper_text)
+            self.assertIn('bpy.ops.wm.save_as_mainfile', wrapper_text)
+            self.assertEqual((wrapper.parent / 'agent_script.py').read_text(encoding='utf-8'),
+                             'print("scene built")')
+            directories = list((Path(cwd) / 'blender_scenes').glob('*'))
+            self.assertEqual(len(directories), 1)
+            scene_file = directories[0] / 'scene.blend'
+            self.assertIn(repr(str(scene_file)), wrapper_text)
+            scene_file.write_bytes(b'BLENDER saved scene')
+            stdout.write(b'BLENDER_FAKE_SUCCESS\\n')
+            launched.append(scene_file)
+            process = mock.Mock()
+            process.wait.return_value = 0
+            return process
+
+        with mock.patch.object(blender_tools.subprocess, 'Popen', side_effect=fake_popen):
+            result = blender_tools.execute(plan, self.root, self.exe, lambda:False, lambda p:p.kill())
+
+        self.assertEqual(len(launched), 1)
+        self.assertTrue(launched[0].is_file())
+        self.assertIn('Новая сцена: исходного .blend нет', result)
+        self.assertIn(f'Сцена сохранена в новый файл: {launched[0]}', result)
+        self.assertIn('BLENDER_FAKE_SUCCESS', result)
+
+    def test_python_action_failure_does_not_publish_a_scene_file(self):
+        plan = blender_tools.prepare({'action':'python', 'code':'node_tree.nodes.new("ShaderNodeBsdf")'},
+                                     self.root, self.exe)
+
+        def fake_popen(_args, *, stdout, **_kwargs):
+            stdout.write(b"RuntimeError: Node type ShaderNodeBsdf undefined\\n")
+            process = mock.Mock()
+            process.wait.return_value = 1
+            return process
+
+        with mock.patch.object(blender_tools.subprocess, 'Popen', side_effect=fake_popen):
+            result = blender_tools.execute(plan, self.root, self.exe, lambda:False, lambda p:p.kill())
+
+        self.assertIn('Ошибка Blender', result)
+        self.assertIn('ShaderNodeBsdf undefined', result)
+        self.assertFalse(list((self.root / 'blender_scenes').rglob('*.blend')))
+        self.assertEqual(list((self.root / 'blender_scenes').iterdir()), [])
+
+    def test_python_action_saves_a_new_result_without_overwriting_input(self):
+        plan = blender_tools.prepare({'action':'python', 'blend':'scene.blend', 'code':'print("edit")'},
+                                     self.root, self.exe)
+        scene_files = []
+
+        def fake_popen(_args, *, cwd, **_kwargs):
+            directories = list((Path(cwd) / 'blender_scenes').glob('*'))
+            self.assertEqual(len(directories), 1)
+            scene_file = directories[0] / 'scene.blend'
+            scene_file.write_bytes(b'BLENDER edited copy')
+            scene_files.append(scene_file)
+            process = mock.Mock()
+            process.wait.return_value = 0
+            return process
+
+        with mock.patch.object(blender_tools.subprocess, 'Popen', side_effect=fake_popen):
+            result = blender_tools.execute(plan, self.root, self.exe, lambda:False, lambda p:p.kill())
+
+        self.assertEqual(self.blend.read_bytes(), b'BLENDER')
+        self.assertEqual(len(scene_files), 1)
+        self.assertIn(str(scene_files[0]), result)
+        snapshots = list((self.root / 'blender_versions').glob('*/snapshot.blend'))
+        self.assertEqual(len(snapshots), 1)
+        self.assertEqual(snapshots[0].read_bytes(), b'BLENDER')
+
     def test_interrupted_process_is_killed(self):
         plan = blender_tools.prepare({'action':'python', 'code':'print(1)'}, self.root, self.exe)
         proc = mock.Mock(pid=123)

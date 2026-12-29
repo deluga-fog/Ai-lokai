@@ -372,6 +372,12 @@ html.ui-compact-height .is-live #b1-chat .composer-note { margin-top:4px; }
 .is-live .chat-resource-details { border-color:var(--border); }
 .is-live .chat-resource-details > summary { color:var(--text); }
 .is-live .chat-workspace-path { background:#292825; border-color:#524C47; color:#F4F0EB; }
+.is-live .chat-log-note, .is-live .chat-log-count, .is-live .chat-log-live-status,
+.is-live .chat-log-elapsed, .is-live .chat-log-approval { color:#C4BCB4; }
+.is-live .chat-log-live-status { border-left-color:var(--accent); background:#302E2B; }
+.is-live .chat-log-entry { background:#2E2C29; border-color:#524C47; }
+.is-live .chat-log-entry > summary { color:#F0ECE6; }
+.is-live .chat-log-entry > pre { border-top-color:var(--line); background:#211f1d; color:#EEE9E2; }
 .is-live .b1-private-thinking[open] > .b1-thought-content,
 .is-live .b1-activity-tool, .is-live .b1-activity-group {
   background:#2E2C29; border-color:#524C47; color:#E1DBD4;
