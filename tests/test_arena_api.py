@@ -137,10 +137,16 @@ class ArenaTests(unittest.TestCase):
         state = object.__new__(web_app.WebManager)
         state.base_url = 'https://api.arena.ai/v1'
         opener = mock.Mock()
-        opener.open.return_value = Response(b'{}')
+        advertised = ['arena-auto', 'arena-reasoning-synthetic']
+        opener.open.return_value = Response(json.dumps({
+            'data': [{'id': model} for model in advertised],
+        }).encode())
         with mock.patch.object(agent, '_ARENA_API_KEY', 'test-secret'), \
              mock.patch.object(web_app.urllib.request, 'build_opener', return_value=opener):
-            self.assertTrue(state.model_readiness()['ready'])
+            readiness = state.model_readiness()
+        self.assertTrue(readiness['ready'])
+        self.assertEqual(readiness['models'], advertised)
+        self.assertEqual(readiness['model_id'], advertised[0])
         request = opener.open.call_args.args[0]
         self.assertEqual(request.get_header('Authorization'), 'Bearer test-secret')
         self.assertEqual(request.get_header('User-agent'), agent.ARENA_USER_AGENT)
