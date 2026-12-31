@@ -42,10 +42,43 @@ class ArenaTests(unittest.TestCase):
         req, payload = calls[0]
         self.assertEqual(req.full_url, 'https://api.arena.ai/v1/chat/completions')
         self.assertEqual(req.get_header('Authorization'), 'Bearer test-secret')
+        self.assertEqual(req.get_header('User-agent'), agent.ARENA_USER_AGENT)
         self.assertEqual(payload['model'], 'arena-auto')
         self.assertNotIn('max_tokens', payload)
         self.assertNotIn('cache_prompt', payload)
         self.assertIn('tools', payload)
+
+    def test_arena_user_agent_is_scoped_to_official_api(self):
+        self.assertEqual(agent._request_headers('https://api.arena.ai/v1'),
+                         {'User-Agent': agent.ARENA_USER_AGENT})
+        for url in ('http://api.arena.ai/v1', 'https://api.arena.ai.evil.test/v1',
+                    'http://127.0.0.1:5001/v1'):
+            with self.subTest(url=url):
+                self.assertEqual(agent._request_headers(url), {})
+
+    def test_stream_request_uses_arena_user_agent(self):
+        observed = []
+        cancel = mock.Mock(hit=False, reason='')
+        cancel.start.return_value = cancel
+        progress = mock.Mock()
+
+        def read(request, _timeout, _progress, _cancel):
+            observed.append(request)
+            return 'synthetic answer', ''
+
+        with (
+            mock.patch.object(agent, 'WEB_MODE', False),
+            mock.patch.object(agent, '_ARENA_API_KEY', 'test-secret'),
+            mock.patch.object(agent, '_Cancel', return_value=cancel),
+            mock.patch.object(agent, '_stream_chat_read', side_effect=read),
+        ):
+            self.assertEqual(agent._stream_chat(
+                'https://api.arena.ai/v1', 'arena-auto', [], 10, progress, with_tools=False),
+                ('synthetic answer', ''))
+
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(observed[0].get_header('User-agent'), agent.ARENA_USER_AGENT)
+        self.assertEqual(observed[0].get_header('Authorization'), 'Bearer test-secret')
 
     def test_stream_response_and_native_tool(self):
         events = [
@@ -108,7 +141,9 @@ class ArenaTests(unittest.TestCase):
         with mock.patch.object(agent, '_ARENA_API_KEY', 'test-secret'), \
              mock.patch.object(web_app.urllib.request, 'build_opener', return_value=opener):
             self.assertTrue(state.model_readiness()['ready'])
-        self.assertEqual(opener.open.call_args.args[0].get_header('Authorization'), 'Bearer test-secret')
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.get_header('Authorization'), 'Bearer test-secret')
+        self.assertEqual(request.get_header('User-agent'), agent.ARENA_USER_AGENT)
 
 
 if __name__ == '__main__': unittest.main()

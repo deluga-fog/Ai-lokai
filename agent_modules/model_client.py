@@ -381,7 +381,7 @@ def _stream_chat(base_url: str, model: str, messages: list, timeout: int,
     # Credential retrieval and the fail-closed consent/quota reservation both
     # happen before constructing or opening the billable POST.
     headers = {"Content-Type": "application/json", "Accept": "text/event-stream",
-               **_auth_headers(base_url)}
+               **_request_headers(base_url), **_auth_headers(base_url)}
     arena_reservation = _arena_guard_request(payload, base_url)
     arena_usage = None
     arena_error = None
@@ -776,7 +776,8 @@ def _call_model_plain(base_url: str, model: str, messages: list, timeout: int = 
         payload["tools"] = _tools_schema_for_mode()
         payload["tool_choice"] = "auto"
 
-    headers = {"Content-Type": "application/json", **_auth_headers(base_url)}
+    headers = {"Content-Type": "application/json",
+               **_request_headers(base_url), **_auth_headers(base_url)}
     arena_reservation = _arena_guard_request(payload, base_url)
     arena_usage = None
     arena_error = None
@@ -949,6 +950,14 @@ def _arena_finish_request(reservation, usage=None, error: str | None = None,
     except Exception:
         # The Desktop guard sees the unresolved reservation and blocks later paid calls.
         pass
+
+ARENA_USER_AGENT = f"AI-lokai-Desktop/{DESKTOP_VERSION}"
+
+
+def _request_headers(base_url: str = "") -> dict:
+    """Identify this client to Arena without changing headers for local model servers."""
+    return {"User-Agent": ARENA_USER_AGENT} if _is_arena_api(base_url) else {}
+
 
 def _auth_headers(base_url: str = "") -> dict:
     """Arena key is scoped to the official HTTPS origin; never sent to local services."""

@@ -1283,7 +1283,9 @@ class WebManager:
         base_url = self.base_url
         endpoint = base_url.rstrip("/") + "/models"
         try:
-            headers = {"Accept": "application/json", **agent_core._auth_headers(base_url)}
+            headers = {"Accept": "application/json",
+                       **agent_core._request_headers(base_url),
+                       **agent_core._auth_headers(base_url)}
         except agent_core.ModelError:
             return {"ready": False, "provider": provider_mode, "arena": arena_status,
                     "message": "Ключ Arena недоступен в Windows Credential Manager."}
